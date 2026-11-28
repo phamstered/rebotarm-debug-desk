@@ -37,6 +37,8 @@ def peer(scenario):
     state.velocity_limit_max = [1.] * 7
     state.last_command_sequence = 1
     due = None
+    attempts = 0
+    recovery_operation = None
 
     def stop(msg):
         nonlocal due
@@ -55,11 +57,22 @@ def peer(scenario):
         raise AssertionError('Recovery published a motion command')
 
     def service(req, response):
-        nonlocal due
+        nonlocal due, attempts, recovery_operation
         assert req.action == 5 and req.control_mode == 0 and req.lease_id == 0
         assert req.boot_id == 42 and req.expected_control_epoch == state.control_epoch
         assert req.active_joint_mask == 4 and req.disable_sequence == state.last_command_sequence
         assert state.fault_code == 7 and not state.enabled_joint_mask
+        attempts += 1
+        if recovery_operation is None:
+            recovery_operation = req.operation_id
+        assert recovery_operation == req.operation_id, 'Retry changed operation identity'
+        response.operation_id = req.operation_id
+        response.control_epoch = state.control_epoch
+        if scenario == 'delayed_stop' and attempts <= 2:
+            response.accepted = False
+            response.error_code = 3
+            return response
+        assert attempts == (3 if scenario == 'delayed_stop' else 1), 'Reissued accepted recovery'
         state.operation_id = req.operation_id
         state.operation_state = 1
         state.switching = True
@@ -75,10 +88,10 @@ def peer(scenario):
         nonlocal due
         if due and time.monotonic() >= due and scenario != 'timeout':
             state.switching = False
-            state.operation_state = 2 if scenario == 'success' else 3
-            state.error_code = 0 if scenario == 'success' else 8
-            state.fault_code = 0 if scenario == 'success' else 7
-            state.disabled_verified = scenario == 'success'
+            state.operation_state = 2 if scenario in ('success', 'delayed_stop') else 3
+            state.error_code = 0 if scenario in ('success', 'delayed_stop') else 8
+            state.fault_code = 0 if scenario in ('success', 'delayed_stop') else 7
+            state.disabled_verified = scenario in ('success', 'delayed_stop')
             state.control_epoch += 1
             state.owner_source_id = 0
             state.selected_joint_mask = 0
@@ -137,7 +150,7 @@ def scenario(binary, name):
             # Set the same fault-related STOP barrier that occurs after a live fault.
             assert client.request('joint_command', mode=3)['op'] == 'joint_command_ack'
             result = client.request('motor_recover_fault', **fields, support_confirmation='SUPPORTED')
-            if name == 'success':
+            if name in ('success', 'delayed_stop'):
                 assert result['op'] == 'motor_recover_fault_result' and result['terminal'], result
                 recovered = result['motor_control']
                 assert recovered['disabled_verified'] and recovered['fault_code'] == 0
@@ -169,5 +182,5 @@ if __name__ == '__main__':
     if sys.argv[1] == '--peer':
         peer(sys.argv[2])
     else:
-        for name in ('success', 'fault_remains', 'timeout'):
+        for name in ('success', 'delayed_stop', 'fault_remains', 'timeout'):
             scenario(sys.argv[1], name)

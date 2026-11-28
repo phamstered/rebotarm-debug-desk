@@ -839,3 +839,5 @@ Bridge 保留互斥，先发布 DISABLE 并等待源时间、序列号推进，�
 只有新鲜且匹配 boot/operation 的终态返回 `{op:"motor_recover_fault_result", request_id, terminal:true, motor_control}`；必须满足 `operation_state=2,error_code=0,fault_code=0,mode=3,disabled_verified=true,enabled_joint_mask=0,lease_id=0,owner_source_id="0",selected_joint_mask=0`，且 epoch/源时间推进。服务 accepted 不是恢复成功。失败/超时保留停止门禁并继续 DISABLE；显式停止、断连撤销未完成恢复，旧响应不复活任务。
 
 原生任务将其记为 `fault_recovery`，与其他控制任务互斥；同页面持有的已停止 Motor 任务可以转入恢复，保留原占用直到证明完成。重连或重启桌面后，必须连接身份与原记录一致并重新明确提交恢复，才将该停止任务绑定到新连接；重连本身不发清错。恢复不能接管其他页面或其他机器人任务。持久化仅保存恢复核验元数据，重启不重发 FB/目标。成功后 UI 撤销安全确认、清空旧目标，重新运动必须显式配置并确认。
+
+清故障的 STOP 序列确认可能先于 CAN 停止及新反馈完成。仅当固件明确返回未受理的 `NOT_DISABLED`（3），且 operation、epoch 和零租约匹配时，Bridge 在原有 4 秒期限内每隔至少 100 ms 重试同一恢复请求，不重发 STOP、不更新操作编号。已受理、结果不明、其他错误或身份变化均不自动重试；实际清故障仍需固件完整安全核验。

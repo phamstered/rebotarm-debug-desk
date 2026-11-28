@@ -139,7 +139,7 @@ struct Transaction {
   uint32_t epoch{}, mask{}, operation{}, disable_sequence{}, admitted_lease{};
   bool configure_then_release{};
   Stage stage{Stage::Stop};
-  Time deadline{};
+  Time deadline{}, service_retry_at{};
   void validate_start(const Cache &cache, Time now) const {
     cache.require_identity(boot, epoch, now);
     const auto &s = cache.status;
@@ -156,8 +156,19 @@ struct Transaction {
     if (action == 3 && (requested_mode != mit || !s.actual(all_joints, mit) || s.owner_source_id != source))
       throw std::runtime_error("释放许可前需由本连接恢复 MIT 并读回确认");
   }
+  // A definite admission rejection proves FB was not sent. Reuse the same
+  // operation/STOP sequence; never retry an accepted or ambiguous service call.
+  bool retry_stop_proof(bool accepted, uint16_t error, uint32_t reply_operation,
+                        uint32_t reply_epoch, uint32_t reply_lease, Time now) {
+    if (action != 5 || stage != Stage::Service || accepted || error != 3 ||
+        reply_operation != operation || reply_epoch != epoch || reply_lease ||
+        now + std::chrono::milliseconds(100) >= deadline) return false;
+    service_retry_at = now + std::chrono::milliseconds(100);
+    stage = Stage::Stop;
+    return true;
+  }
   bool stopped(const Cache &cache, Time now) const {
-    return cache.fresh(now) && cache.status.boot_id == boot && cache.status.control_epoch == epoch &&
+    return now >= service_retry_at && cache.fresh(now) && cache.status.boot_id == boot && cache.status.control_epoch == epoch &&
         cache.status.stamp_ns > initial_stamp && (action == 5 ? cache.status.recovery_ready() : (cache.status.disabled() && !cache.status.fault_code)) &&
         cache.status.last_command_sequence == disable_sequence;
   }

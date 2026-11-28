@@ -64,11 +64,23 @@ static void check_fault_recovery() {
   Transaction t;t.action=5;t.boot=123;t.epoch=7;t.source=55;t.mask=4;t.operation=9;t.disable_sequence=12;t.initial_stamp=s.stamp_ns;
   t.validate_start(c,now);assert(!t.stopped(c,now));
   s.stamp_ns++;s.last_command_sequence=12;assert(c.observe(s,now));assert(t.stopped(c,now));
+  t.deadline=now+std::chrono::seconds(4);t.stage=Stage::Service;
+  for(int i=0;i<9;++i) {
+    auto bad=t;
+    if(i==0)bad.action=1;if(i==1)bad.stage=Stage::Readback;
+    if(i==8)bad.deadline=now+std::chrono::milliseconds(100);
+    assert(!bad.retry_stop_proof(i==2,i==3?8:3,i==4?10:9,i==5?8:7,i==6?1:0,
+        i==7?now+std::chrono::seconds(4):now));
+  }
+  assert(t.retry_stop_proof(false,3,9,7,0,now));
+  assert(t.stage==Stage::Stop && !t.stopped(c,now+std::chrono::milliseconds(99)));
+  assert(t.stopped(c,now+std::chrono::milliseconds(100)));
+  assert(t.operation==9 && t.disable_sequence==12 && t.deadline==now+std::chrono::seconds(4));
   for(int i=0;i<7;++i) {
     auto bad=c;
     if(i==0)bad.status.protocol_version=2;if(i==1)bad.status.mode=1;if(i==2)bad.status.fault_code=11;
     if(i==3)bad.status.enabled_joint_mask=4;if(i==4)bad.status.lease_id=1;if(i==5)bad.status.switching=true;if(i==6)bad.have=false;
-    assert(rejects([&]{t.validate_start(bad,now);}));assert(!t.stopped(bad,now));
+    assert(rejects([&]{t.validate_start(bad,now);}));assert(!t.stopped(bad,now+std::chrono::milliseconds(100)));
   }
   assert(rejects([&]{t.validate_start(c,now+std::chrono::seconds(1));}));
   s.stamp_ns++;s.control_epoch++;s.fault_code=0;s.disabled_verified=true;s.operation_id=9;s.operation_state=2;
