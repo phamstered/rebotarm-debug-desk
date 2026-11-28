@@ -252,6 +252,8 @@ struct MotorControl::Impl {
       service_request.reset();
       try {
         const auto response = future.get(); auto &t = pending->transaction;
+        if (t.retry_stop_proof(response->accepted, response->error_code,
+            response->operation_id, response->control_epoch, response->lease_id, Clock::now())) return;
         if (!response->accepted || response->operation_id != t.operation) throw std::runtime_error("固件拒绝 V2 操作，error_code=" + std::to_string(response->error_code));
         t.admitted_lease = response->lease_id; t.stage = Stage::Readback;
       } catch (const std::exception &e) { stop(std::string("V2 服务结果未确认：") + e.what()); }
