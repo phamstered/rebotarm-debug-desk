@@ -2360,7 +2360,7 @@ mod tests {
         }
         // No more page confirmations. ACKs/native sends cannot renew its 250 ms deadline.
         tokio::time::timeout(timeout,async {while !seen.lock().unwrap().iter().any(|m|m["mode"]==3) {tokio::task::yield_now().await;}}).await.unwrap();
-        assert!(hub.tasks.snapshot().unwrap().message.contains("页面续期超时"));
+        assert!(hub.tasks.snapshot().unwrap().message.contains("页面续期超时"), "unexpected stop state: {:?}", hub.tasks.snapshot());
         let stopped=seen.lock().unwrap().iter().filter(|m|m["mode"]==1).count();
         assert!(hub.request("page-motor",&motor,"control",target,timeout).await.is_err());
         tokio::time::sleep(Duration::from_millis(80)).await;
