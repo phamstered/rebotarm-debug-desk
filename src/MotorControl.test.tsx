@@ -502,6 +502,10 @@ describe("Motor continuous retargeting", () => {
     for (let i=0;i<4;i++) await feed(0.309);
     expect(screen.getByLabelText("目标到位状态")).toHaveTextContent("已到位·保持中");
     expect(screen.getByLabelText("joint1 Position · rad")).toBeEnabled();
+    // A new out-of-band sample must clear arrival before the 100 ms silence timer.
+    rerender(<MotorControl {...props} jointState={{header:{stamp:{sec:2,nanosec:(ms+1)*1e6}},name:["joint1","joint2"],position:[0.311,9],velocity:[0,9]}} />);
+    expect(screen.getByLabelText("目标到位状态")).toHaveTextContent("目标跟踪中");
+    for(let i=0;i<4;i++) await feed(0.309);
     target("0.5"); await feed(0.309);
     expect(screen.getByLabelText("目标到位状态")).toHaveTextContent("已到位·保持中");
     expect(bridge.send).toHaveBeenLastCalledWith(expect.objectContaining({position:[0.3,0,0,0,0,0,0]}));

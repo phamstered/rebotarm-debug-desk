@@ -238,26 +238,31 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
     }
   }), [bridge, statusTopic]);
 
+  function refreshArrival() {
+    const payload = streamRef.current?.payload;
+    if (!payload || !hasArrivalTarget(payload)) return;
+    if (pendingRef.current || !canRunRef.current) { resetArrival(); return; }
+    const caps = capsRef.current;
+    const tracking = caps?.supported ? caps.fresh && caps.fault_code === 0 && caps.mode === 1
+      && (caps.enabled_joint_mask & Number(payload.active_joint_mask)) === payload.active_joint_mask
+      : hardwareFeedback.current?.mode === 1 && hardwareFeedback.current.fault_code === 0;
+    if (!tracking) arrivalTracker.current.reset(jointFeedback.current);
+    const next = tracking ? arrivalTracker.current.observe(payload, jointFeedback.current, performance.now()) : "waiting";
+    if (next === arrivalRef.current) return;
+    if (next === "arrived" || arrivalRef.current === "arrived") {
+      terminalPublish({ source: "Motor", level: "info", message: next === "arrived"
+        ? "已到位·保持中：所有已下发轴位置误差 ≤0.01 rad、速度 ≤0.01 rad/s，连续稳定 300 ms；继续保持输出。"
+        : next === "waiting" ? "到位状态待核验：关节反馈缺失、无效或过期；未改变已下发目标。" : "已离开到位条件，继续跟踪已下发目标。" });
+    }
+    arrivalRef.current = next; setArrival(next);
+  }
+  useEffect(() => {
+    if (streaming) refreshArrival();
+  }, [jointState, status, capabilities, streaming]);
   useEffect(() => {
     if (!streaming) return;
-    const timer = window.setInterval(() => {
-      const payload = streamRef.current?.payload;
-      if (!payload || !hasArrivalTarget(payload)) return;
-      if (pendingRef.current || !canRunRef.current) { resetArrival(); return; }
-      const caps = capsRef.current;
-      const tracking = caps?.supported ? caps.fresh && caps.fault_code === 0 && caps.mode === 1
-        && (caps.enabled_joint_mask & Number(payload.active_joint_mask)) === payload.active_joint_mask
-        : hardwareFeedback.current?.mode === 1 && hardwareFeedback.current.fault_code === 0;
-      if (!tracking) arrivalTracker.current.reset(jointFeedback.current);
-      const next = tracking ? arrivalTracker.current.observe(payload, jointFeedback.current, performance.now()) : "waiting";
-      if (next === arrivalRef.current) return;
-      if (next === "arrived" || arrivalRef.current === "arrived") {
-        terminalPublish({ source: "Motor", level: "info", message: next === "arrived"
-          ? "已到位·保持中：所有已下发轴位置误差 ≤0.01 rad、速度 ≤0.01 rad/s，连续稳定 300 ms；继续保持输出。"
-          : next === "waiting" ? "到位状态待核验：关节反馈缺失、无效或过期；未改变已下发目标。" : "已离开到位条件，继续跟踪已下发目标。" });
-      }
-      arrivalRef.current = next; setArrival(next);
-    }, 100);
+    // Expire silence even when no new React feedback props arrive.
+    const timer = window.setInterval(refreshArrival, 100);
     return () => window.clearInterval(timer);
   }, [streaming, bridge]);
 
