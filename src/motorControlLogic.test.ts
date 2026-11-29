@@ -1,3 +1,4 @@
+import { currentPositionDraft } from "./motorControlLogic";
 import { describe, expect, it } from "vitest";
 import { createDefaultMotors } from "./motorLogic";
 import { actualDriveMode, acceptMotorEvidence, delayedMotorQuery, controlGate, createPosVelPayload, hasStopProof, parsePosVelValues } from "./motorControlLogic";
@@ -57,4 +58,13 @@ it("only ignores valid same-generation older capability queries", () => {
     expect(delayedMotorQuery(watermark, { ...older, ...patch })).toBe(false);
   }
   expect(acceptMotorEvidence(watermark, older).error).toBeTruthy(); // pushed rollback remains invalid
+});
+
+it('prepares bounded current-position drafts without widening command limits',()=>{
+ expect(currentPositionDraft(0.001335,-3.1400001,0)).toEqual({position:'0',adjusted:true});
+ expect(currentPositionDraft(-3.15,-3.14,0)).toEqual({position:'-3.14',adjusted:true});
+ expect(currentPositionDraft(-1,-3.14,0)).toEqual({position:'-1',adjusted:false});
+ for(const value of [0.101,NaN,Infinity,undefined]) expect(currentPositionDraft(value,-3.14,0)).toEqual({});
+ expect(currentPositionDraft(0,NaN,0)).toEqual({});
+ const {rows,velocities}=inputs();rows[0].position='3.01';expect(parsePosVelValues(rows,velocities,caps,1).error).toContain('Position');
 });

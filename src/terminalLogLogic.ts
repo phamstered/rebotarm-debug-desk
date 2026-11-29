@@ -18,6 +18,17 @@ export function logLevel(message: string): LogLevel {
   message=message.replace(/\berror(?:_code)?\s*[=:]\s*0\b/gi, "");
   return /\b(error|fatal)\b|失败|异常/i.test(message) ? 'error' : /\bwarn(?:ing)?\b|未确认|待核验/i.test(message) ? 'warn' : 'info';
 }
+/** Passive readiness snapshots are not failed user operations. */
+export function readinessLevel(message: string, fallback: LogLevel): LogLevel {
+  const lines = message.split(/\r?\n/).filter(line => line.trim());
+  if (!lines.length) return fallback;
+  const levels = lines.map(line => {
+    if (/^(等待共享 (Controller 查询|状态查询|运动观察)|等待共享采集状态|Bridge 尚未连接)$/.test(line)) return 'info';
+    if (/^(尚未收到 JointState, Monitor\/Motor 与 Teleop\/Trajectory 一键启动暂不可用|ControllerManager ListControllers 服务不可用|RGBD 图像流缺失、配对失败或已过期)$/.test(line)) return 'warn';
+    return fallback;
+  });
+  return levels.includes('error') ? 'error' : levels.includes('warn') ? 'warn' : fallback === 'error' ? 'info' : fallback;
+}
 /** A current failure reason may stay beside its control; full output stays in Terminal. */
 export function operationFailureSummary(message: string) {
   const line = message.split(/\r?\n/).find(value => value.trim())?.trim() ?? "操作失败";
@@ -88,8 +99,9 @@ export function useTerminalMessage(source: string, message: string | null | unde
     if (!message) { last.current = ''; return; }
     if (last.current === key) return;
     last.current = key;
-    terminalPublish({ source, message, level: level ?? logLevel(message), task,
-      failure: !initial && level === 'error' ? {key:task || crypto.randomUUID(),title:`${source} · 操作失败`} : undefined });
+    const effectiveLevel = readinessLevel(message, level ?? logLevel(message));
+    terminalPublish({ source, message, level: effectiveLevel, task,
+      failure: !initial && effectiveLevel === 'error' ? {key:task || crypto.randomUUID(),title:`${source} · 操作失败`} : undefined });
   }, [source, message, level, task]);
 }
 export function useTerminalLines(source: string, lines: readonly string[], task = '') {
