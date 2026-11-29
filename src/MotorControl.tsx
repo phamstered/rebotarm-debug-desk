@@ -10,7 +10,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { BridgeClient } from "./bridge";
 import type { BridgeEnvelope, HardwareStatus, MotorControlCapabilities } from "./types";
 import { createCommandPayload, createDefaultMotors, DEFAULT_JOINT_COUNT, DEFAULT_KD, DEFAULT_KP, DEFAULT_MODE, faultInfo, jointLabel, modes, normalizeDecimal, parseCommandValues, resizeMotors } from "./motorLogic";
-import { parseMotorUrdfRanges } from "./motorRangeLogic";
+import { motorTargetRange, targetLimitError } from "./motorLimitLogic";
+import { motorRangeFor, parseMotorUrdfRanges } from "./motorRangeLogic";
 import type { CommandMode, MotorRowInput } from "./motorLogic";
 import { actualDriveMode, acceptMotorEvidence, delayedMotorQuery, controlGate, type MotorEvidenceWatermark, createPosVelPayload, hasStopProof, parsePosVelValues, selectedMotorMask } from "./motorControlLogic";
 
@@ -66,6 +67,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
   const mask = selectedMotorMask(motors), selectedCount = motors.filter(row => row.enabled).length;
   const jointFeedback = useRef(jointState); jointFeedback.current = jointState;
   const hardwareFeedback = useRef(status); hardwareFeedback.current = status;
+  const targetRanges = motors.map((_, index) => motorTargetRange(motorRangeFor(modelRanges, jointState?.name?.[index] ?? jointLabel(index), index), capabilities, index));
   const configurationMask = drive === "MIT" ? 0x7f : mask;
   const busy = streaming || pending !== null || stopRequested;
   const selectionLocked = pending !== null || stopRequested || !active || controlLocked;
@@ -311,8 +313,8 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
     const next = (drive === "MIT" ? mitMotors : posMotors).map((row, index) => {
       if (!row.enabled) return row;
       const feedback = jointState?.position?.[index];
-      if (drive === "MIT") return Number.isFinite(feedback) ? { ...row, position: String(feedback) } : row;
-      const draft = currentPositionDraft(feedback, capsRef.current?.position_min[index] ?? NaN, capsRef.current?.position_max[index] ?? NaN);
+      if (drive === "MIT" && targetRanges[index].min === null) return Number.isFinite(feedback) ? { ...row, position: String(feedback) } : row;
+      const draft = currentPositionDraft(feedback, targetRanges[index].min ?? NaN, targetRanges[index].max ?? NaN);
       if (draft.position === undefined) { unavailable.push(`joint${index + 1}`); return {...row, position: ""}; }
       if (draft.adjusted) adjusted.push(`joint${index + 1} → ${draft.position} rad`);
       return {...row, position: draft.position};
@@ -357,6 +359,10 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
     const currentGate = !capsRef.current && !legacyConfirmed ? capabilityError || "正在读取驱动能力" : controlGate(capsRef.current, seenV2Ref.current, drive, mask);
     if (currentGate) { setResult(currentGate); return; }
     if (capsRef.current?.supported && !capsRef.current.disabled_verified) { setResult("请先停止并确认全部输出已关闭，再开始控制"); return; }
+    if (mode === 1) {
+      const limitError = targetLimitError(motors.map(row => Number(row.position)), mask, targetRanges);
+      if (limitError) { setInputError(limitError); return; }
+    }
     const initialControl = capsRef.current;
     let payload: BridgeEnvelope;
     const parsedMit = drive === "MIT" ? parseCommandValues({ velocity, kp, kd, effort }, motors) : null;
@@ -413,6 +419,8 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
     if (!canRunRef.current || pendingRef.current || stopRequested || !stream || !streaming || selectionChanged || mode !== 1 || !targetDirty || !armed) return;
     const stopReason = streamInvalid(stream);
     if (stopReason) { void disableRef.current(`更新目标前校验失败：${stopReason}`); return; }
+    const limitError = targetLimitError(motors.map(row => Number(row.position)), mask, targetRanges);
+    if (limitError) { setInputError(limitError); return; }
     const current = capsRef.current;
     const mit = drive === "MIT" ? parseCommandValues({ velocity, kp, kd, effort }, motors) : null;
     const pos = drive === "POS_VEL" && current ? parsePosVelValues(motors, velocityLimits, current, mode) : null;
@@ -477,7 +485,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
       {drive === "MIT" && <div className="command-grid shared-command-grid">{([["Velocity · rad/s", velocity, setVelocity], ["Kp", kp, setKp], ["Kd", kd, setKd], ["Effort · Nm", effort, setEffort]] as const).map(([label, value, setter]) => <label key={label}>{label}<input type="text" inputMode="decimal" disabled={label === "Velocity · rad/s" ? targetLocked : busy} value={value} onChange={event => decimal(event.target.value, setter)} /></label>)}</div>}
       {showConfiguration && <div className="motor-mode-confirmation"><strong>{drive === "MIT" ? "恢复整组 MIT（7 轴）：" : "应用至 "}{motors.slice(0, 7).flatMap((row, i) => (drive === "MIT" || row.enabled) ? [jointState?.name?.[i] ?? jointLabel(i)] : []).join("、")}</strong><p>{actualDriveMode(capabilities, configurationMask)} → {drive}；申请期间会关闭输出，并逐轴写入、读回模式。</p><label className="arm-check"><input type="checkbox" aria-label="现场支撑确认" checked={supportConfirmed} disabled={busy} onChange={event => setSupportConfirmed(event.target.checked)} />已支撑机械臂，确认失能及模式切换不会造成跌落</label><ActionButton disabled={busy || !supportConfirmed} onClick={() => void applyMode()}>确认应用驱动模式</ActionButton><ActionButton disabled={busy} onClick={() => setShowConfiguration(false)}>取消</ActionButton></div>}
     </section>
-    <MotorJointTable motors={motors} jointState={jointState} ranges={modelRanges} posVel={drive === "POS_VEL"} hold={mode === 0}
+    <MotorJointTable motors={motors} jointState={jointState} ranges={targetRanges} posVel={drive === "POS_VEL"} hold={mode === 0}
       selectionLocked={selectionLocked} targetLocked={targetLocked} selectionChanged={selectionChanged}
       velocityLimits={velocityLimits} batchVelocity={batchVelocity}
       onSelectAll={selected => selectAxes(() => selected)} onRestoreSelection={() => selectAxes(index => (appliedMask & (1 << index)) !== 0)}

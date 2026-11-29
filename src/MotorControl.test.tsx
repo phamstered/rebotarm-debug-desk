@@ -66,12 +66,15 @@ describe("MotorControl legacy MIT", () => {
     await act(async () => bridge.emit({ op: "topic_message", topic: "/stm32/status", data: { header: { stamp: { sec: 2, nanosec: 0 } }, mode: 3, fault_code: 0, last_command_sequence: 42 } }));
     expect(await terminalOutput("Motor")).toMatch(/已确认输出关闭/); expect(screen.getByRole("button", { name: "开始控制" })).toBeDisabled();
   });
-  it("rejects empty selection and excessive effort, preserving unrestricted MIT numeric targets", async () => {
+  it("rejects empty selection, excessive effort and targets outside the inset model range", async () => {
     const { bridge } = mount(bridgeDouble(), { urdfXml: motorUrdf(urdfJoint("joint1", -0.3, 0.3)) }); await flush(); arm(); start(); expect(screen.getByText("请至少选择一个关节")).toBeVisible(); expect(bridge.command).not.toHaveBeenCalled();
     select(); fireEvent.change(screen.getByLabelText("Effort · Nm"), { target: { value: "1.1" } }); arm(); start(); expect(screen.getByText("Effort 必须在 -1 到 1 之间")).toBeVisible(); expect(bridge.command).not.toHaveBeenCalled();
     fireEvent.change(screen.getByLabelText("Effort · Nm"), { target: { value: "1" } }); fireEvent.change(screen.getByLabelText("joint1 Position · rad"), { target: { value: "12" } });
     fireEvent.change(screen.getByLabelText("Velocity · rad/s"), { target: { value: "30" } }); fireEvent.change(screen.getByLabelText("Kp"), { target: { value: "80" } }); fireEvent.change(screen.getByLabelText("Kd"), { target: { value: "12" } }); arm(); start(); await flush();
-    expect(bridge.command).toHaveBeenCalledWith(expect.objectContaining({ position: [12, 0, 0, 0, 0, 0, 0], velocity: 30, kp: 80, kd: 12, effort: 1 }));
+    expect(bridge.command).not.toHaveBeenCalled();
+    expect(await terminalOutput("Motor")).toMatch(/超过页面目标范围/);
+    fireEvent.change(screen.getByLabelText("joint1 Position · rad"), { target: { value: "0.29" } }); arm(); start(); await flush();
+    expect(bridge.command).toHaveBeenCalledWith(expect.objectContaining({ position: [0.29, 0, 0, 0, 0, 0, 0], velocity: 30, kp: 80, kd: 12, effort: 1 }));
   });
   it("requests DISABLE after an ambiguous first-frame failure instead of assuming nothing was published", async () => {
     const bridge = bridgeDouble(); bridge.command.mockRejectedValueOnce(new Error("ACK timeout")); mount(bridge); await flush(); select(); arm(); start(); await flush();
@@ -90,16 +93,16 @@ describe("MotorControl legacy MIT", () => {
     const urdfXml = motorUrdf(urdfJoint("joint3", -2, 2), urdfJoint("joint1", -0.1, 0.2));
     mount(bridgeDouble(), { urdfXml }); await flush();
     expect(within(screen.getByRole("table", { name: "关节控制列表" })).getAllByRole("row").slice(1)).toHaveLength(7);
-    expect(screen.getByLabelText("joint1 行程 min")).toHaveValue("-0.1");
-    expect(screen.getByLabelText("joint1 行程 max")).toHaveValue("0.2");
+    expect(screen.getByLabelText("joint1 行程 min")).toHaveValue("-0.09");
+    expect(screen.getByLabelText("joint1 行程 max")).toHaveValue("0.19");
     expect(screen.getByLabelText("joint1 行程 min")).toHaveAttribute("readonly");
     expect(screen.getByLabelText("joint1 行程 max")).toHaveAttribute("readonly");
-    expect(screen.getByLabelText("joint3 行程 min")).toHaveValue("-2");
+    expect(screen.getByLabelText("joint3 行程 min")).toHaveValue("-1.99");
     expect(screen.getByLabelText("joint2 行程 min")).toHaveValue("");
     expect(screen.getByLabelText("joint1 Position 滑块")).toBeDisabled(); select();
     expect(screen.getByLabelText("joint1 Position 滑块")).toBeEnabled();
-    expect(screen.getByLabelText("joint1 Position 滑块")).toHaveAttribute("min", "-0.1");
-    expect(screen.getByLabelText("joint1 Position 滑块")).toHaveAttribute("max", "0.2");
+    expect(screen.getByLabelText("joint1 Position 滑块")).toHaveAttribute("min", "-0.09");
+    expect(screen.getByLabelText("joint1 Position 滑块")).toHaveAttribute("max", "0.19");
     select(2); expect(screen.getByLabelText("joint2 Position 滑块")).toBeDisabled();
     expect(screen.getByLabelText("joint2 Position · rad")).toBeEnabled();
   });
@@ -157,7 +160,7 @@ describe("MotorControl live model ranges", () => {
     expect(screen.getByLabelText("joint1 Position 滑块")).toBeDisabled();
     rerender(<MotorControl {...props} urdfXml={motorUrdf(urdfJoint("joint1", -0.1, 0.2))} />); await flush();
     expect(screen.getByLabelText("joint1 Position 滑块")).toBeEnabled();
-    expect(screen.getByLabelText("joint1 行程 min")).toHaveValue("-0.1");
+    expect(screen.getByLabelText("joint1 行程 min")).toHaveValue("-0.09");
     expect(screen.getByLabelText("joint1 Position · rad")).toHaveValue("0.6");
     expect(screen.getByLabelText("joint1 选择控制")).toBeChecked();
     expect(screen.getByLabelText("joint2 选择控制")).not.toBeChecked();
@@ -183,13 +186,13 @@ describe("MotorControl live model ranges", () => {
     rerender(<MotorControl {...props} urdfXml={motorUrdf(gripper, calibration)} />); await flush();
     const min = screen.getByLabelText<HTMLInputElement>(`${name} 行程 min`);
     const max = screen.getByLabelText<HTMLInputElement>(`${name} 行程 max`);
-    expect(Number(min.value)).toBeCloseTo(-5.308041573, 6);
-    expect(Number(max.value)).toBeCloseTo(0.497253418, 6);
+    expect(Number(min.value)).toBeCloseTo(-5.308041573 + 0.01, 6);
+    expect(Number(max.value)).toBeCloseTo(0.497253418 - 0.01, 6);
     expect(min).toHaveAttribute("readonly"); expect(max).toHaveAttribute("readonly");
     const slider = screen.getByLabelText<HTMLInputElement>(`${name} Position 滑块`);
     expect(slider).toBeEnabled(); expect(slider).toHaveAttribute("step", "any");
-    expect(Number(slider.min)).toBeCloseTo((0.05 - 0.004282757541) / -0.008612826752, 12);
-    expect(Number(slider.max)).toBeCloseTo((0 - 0.004282757541) / -0.008612826752, 12);
+    expect(Number(slider.min)).toBeCloseTo((0.05 - 0.004282757541) / -0.008612826752 + 0.01, 12);
+    expect(Number(slider.max)).toBeCloseTo((0 - 0.004282757541) / -0.008612826752 - 0.01, 12);
     expect(screen.getByLabelText(`${name} Position · rad`)).toHaveValue("0");
     expect(screen.getByLabelText("gripper_finger_left_joint 实测位置")).toBeVisible();
     expect(screen.getByLabelText("gripper_finger_left_joint 实测位置")).toHaveTextContent("0.5000");
@@ -200,17 +203,17 @@ describe("MotorControl live model ranges", () => {
     const { bridge, props, rerender } = mount(bridgeDouble(capabilities()), { urdfXml: motorUrdf(urdfJoint("joint1", -1, 1)) }); await flush(); select();
     fireEvent.change(screen.getByLabelText("joint1 Position · rad"), { target: { value: "0.6" } });
     fireEvent.click(screen.getByRole("button", { name: "POS_VEL" }));
-    expect(screen.getByLabelText("joint1 行程 min")).toHaveValue("-1");
+    expect(screen.getByLabelText("joint1 行程 min")).toHaveValue("-0.99");
     expect(screen.getByLabelText("joint1 Position · rad")).toHaveValue("");
     fireEvent.change(screen.getByLabelText("joint1 Position · rad"), { target: { value: "0.3" } });
     fireEvent.change(screen.getByLabelText("joint1 速度上限 · rad/s"), { target: { value: "0.2" } });
     rerender(<MotorControl {...props} urdfXml={motorUrdf(urdfJoint("joint1", -0.1, 0.1))} />); await flush();
-    expect(screen.getByLabelText("joint1 行程 min")).toHaveValue("-0.1");
-    expect(screen.getByLabelText("joint1 行程 max")).toHaveValue("0.1");
+    expect(screen.getByLabelText("joint1 行程 min")).toHaveValue("-0.09");
+    expect(screen.getByLabelText("joint1 行程 max")).toHaveValue("0.09");
     expect(screen.getByLabelText("joint1 Position · rad")).toHaveValue("0.3");
     expect(screen.getByLabelText("joint1 速度上限 · rad/s")).toHaveValue("0.2");
     fireEvent.click(screen.getByRole("button", { name: "MIT" }));
-    expect(screen.getByLabelText("joint1 行程 min")).toHaveValue("-0.1");
+    expect(screen.getByLabelText("joint1 行程 min")).toHaveValue("-0.09");
     expect(screen.getByLabelText("joint1 Position · rad")).toHaveValue("0.6");
     expect(screen.getByLabelText("joint1 选择控制")).toBeChecked();
     expect(bridge.command).not.toHaveBeenCalled(); expect(bridge.send).not.toHaveBeenCalled();
@@ -243,14 +246,14 @@ describe("MotorControl live model ranges", () => {
     for (const [payload] of bridge.send.mock.calls) expect(payload).toMatchObject({ mode: 1, active_joint_mask: 1, position: [0.6, 0, 0, 0, 0, 0, 0] });
   });
 
-  it("still rejects a POS target outside firmware capability even inside the model slider range", async () => {
+  it("intersects the model and firmware range before insetting and validating a POS target", async () => {
     const current = capabilities({ control_modes: Array(7).fill("POS_VEL"), position_min: Array(7).fill(-1), position_max: Array(7).fill(1) });
     const { bridge } = mount(bridgeDouble(current), { urdfXml: motorUrdf(urdfJoint("joint1", -3, 3)) }); await flush(); select();
     fireEvent.click(screen.getByRole("button", { name: "POS_VEL" }));
-    expect(screen.getByLabelText("joint1 行程 max")).toHaveValue("3");
+    expect(screen.getByLabelText("joint1 行程 max")).toHaveValue("0.99");
     fireEvent.change(screen.getByLabelText("joint1 Position · rad"), { target: { value: "2" } });
     fireEvent.change(screen.getByLabelText("joint1 速度上限 · rad/s"), { target: { value: "0.2" } }); arm(); start("执行目标并保持"); await flush();
-    expect(await terminalOutput("Motor")).toMatch(/joint1 Position 超过已验证范围/);
+    expect(await terminalOutput("Motor")).toMatch(/joint1 Position 超过页面目标范围/);
     expect(bridge.command).not.toHaveBeenCalled(); expect(bridge.send).not.toHaveBeenCalled();
   });
 });
@@ -526,6 +529,23 @@ describe("Motor continuous retargeting", () => {
     expect(screen.queryByLabelText("目标到位状态")).toBeNull();
   });
 
+  it("accepts the displayed float32-normalized boundary during continuous updates", async () => {
+    vi.useFakeTimers(); const { bridge, props, rerender, running } = await runningPos();
+    const bounded = { ...running, position_min: Array(7).fill(-2.79999995), position_max: Array(7).fill(2.79999995), stamp_ns: "1300000000" };
+    bridge.setCapabilities(bounded);
+    await act(async () => bridge.emit({op: "motor_control_status", motor_control: bounded}));
+    rerender(<MotorControl {...props} urdfXml={motorUrdf(urdfJoint("joint1", -2.8, 2.8))} />);
+    expect(screen.getByLabelText("joint1 行程 min")).toHaveValue("-2.79");
+    expect(screen.getByLabelText("joint1 Position 滑块")).toHaveAttribute("min", "-2.79");
+    target("-2.8"); arm(); update(); await flush();
+    expect(bridge.command).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(bridge.send).toHaveBeenLastCalledWith(expect.objectContaining({position: [0.3,0,0,0,0,0,0]}));
+    target("-2.79"); arm(); update(); await flush();
+    expect(bridge.command).toHaveBeenLastCalledWith(expect.objectContaining({position: [-2.79,0,0,0,0,0,0]}));
+    expect(bridge.command.mock.calls.some(([p]) => p.mode === 3)).toBe(false);
+  });
+
   it("edits a draft while holding, then repeatedly updates the same lease without DISABLE", async () => {
     vi.useFakeTimers(); const { bridge, props } = await runningPos();
     expect(screen.getByLabelText("joint1 Position · rad")).toBeEnabled();
@@ -552,7 +572,7 @@ describe("Motor continuous retargeting", () => {
     expect(props.onStreamingChange).not.toHaveBeenCalledWith(false);
   });
 
-  it.each([["", "0.4"], ["4", "0.4"], ["0.5", "0"], ["0.5", "3"]])("keeps the applied target on invalid draft position=%s speed=%s", async (position, speed) => {
+  it.each([["", "0.4"], ["4", "0.4"], ["-3", "0.4"], ["3", "0.4"], ["0.5", "0"], ["0.5", "3"]])("keeps the applied target on invalid draft position=%s speed=%s", async (position, speed) => {
     vi.useFakeTimers(); const { bridge } = await runningPos();
     target(position); fireEvent.change(screen.getByLabelText("joint1 速度上限 · rad/s"), { target: { value: speed } });
     arm(); update(); await flush();
@@ -780,7 +800,7 @@ it('copies slight joint3 feedback overshoot into a bounded unarmed draft without
  mount(bridge,{jointState:{name:['joint1','joint2','joint3'],position:[0,0,0.001335]}});await flush();
  fireEvent.click(screen.getByRole('button',{name:'POS_VEL'}));select(3);
  fireEvent.click(screen.getByRole('button',{name:'使用当前位置'}));await flush();
- expect(screen.getByLabelText('joint3 Position · rad')).toHaveValue('0');
+ expect(screen.getByLabelText('joint3 Position · rad')).toHaveValue('-0.01');
  expect(screen.getByLabelText('安全确认')).not.toBeChecked();
  expect(bridge.command).not.toHaveBeenCalled();
  expect(await terminalOutput('Motor')).toContain('目标草稿已调整至边界');
