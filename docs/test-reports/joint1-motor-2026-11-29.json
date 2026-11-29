@@ -1,0 +1,499 @@
+{
+  "scope": "Bridge/ROS/firmware/hardware; no desktop GUI automation",
+  "firmware_issue": "https://github.com/phamstered/rebotarm-executor/issues/49",
+  "mit_attempt": {
+    "joint": "joint1",
+    "mask": 1,
+    "scope": "Bridge/ROS/firmware/hardware (not desktop UI)",
+    "execute": true,
+    "started_at": "2026-11-29T10:08:01.290Z",
+    "urdf_sha256": "3f27613042b3256634a89c1226f760dde349d7a8e00688fb67114d33192388e7",
+    "events": [
+      {
+        "phase": "preflight",
+        "time": "2026-11-29T10:08:01.670Z",
+        "boot": "8036125373281005080",
+        "range": {
+          "min": -2.79999995,
+          "max": 2.79999995,
+          "velocity": 0.1,
+          "urdf": {
+            "min": -2.8,
+            "max": 2.8,
+            "velocity": 50
+          }
+        },
+        "plan": [
+          0.3513134765625,
+          0.5913134765625,
+          0.4713134765625
+        ],
+        "initial": 0.4713134765625
+      },
+      {
+        "phase": "case",
+        "time": "2026-11-29T10:08:01.670Z",
+        "cycle": 1,
+        "drive": "MIT"
+      },
+      {
+        "phase": "mode",
+        "time": "2026-11-29T10:08:02.137Z",
+        "drive": "MIT",
+        "epoch": 2,
+        "operation": 6,
+        "modes": [
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT"
+        ]
+      },
+      {
+        "phase": "stopped",
+        "time": "2026-11-29T10:08:02.518Z",
+        "sequence": 20,
+        "supported": true,
+        "fresh": true,
+        "reason": "",
+        "age_ms": 294,
+        "protocol_version": 3,
+        "boot_id": "8036125373281005080",
+        "control_epoch": 2,
+        "source_id": "7422135505929181413",
+        "owner_source_id": "0",
+        "lease_id": 0,
+        "selected_joint_mask": 0,
+        "enabled_joint_mask": 0,
+        "verified_joint_mask": 127,
+        "pos_vel_supported_mask": 127,
+        "control_modes": [
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT"
+        ],
+        "velocity_limit_max": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "position_min": [
+          -2.79999995,
+          -3.1400001,
+          -3.1400001,
+          -1.87,
+          -1.57000005,
+          -3.1400001,
+          -7.80431795
+        ],
+        "position_max": [
+          2.79999995,
+          0,
+          0,
+          1.57000005,
+          1.57000005,
+          3.1400001,
+          0.497253388
+        ],
+        "switching": false,
+        "disabled_verified": true,
+        "operation_id": 6,
+        "operation_state": 2,
+        "last_command_sequence": 20,
+        "mode": 3,
+        "fault_code": 0,
+        "error_code": 0,
+        "rejected_sequence": 0,
+        "reject_code": 0,
+        "stamp_ns": "1795946882474000000"
+      }
+    ],
+    "success": false,
+    "error": "AssertionError [ERR_ASSERTION]: A non-joint1 axis is enabled",
+    "final_disabled_verified": true,
+    "finished_at": "2026-11-29T10:08:02.519Z"
+  },
+  "pos_vel_two_cycles": {
+    "joint": "joint1",
+    "mask": 1,
+    "scope": "Bridge/ROS/firmware/hardware (not desktop UI)",
+    "execute": true,
+    "drives": [
+      "POS_VEL"
+    ],
+    "cycles": 2,
+    "started_at": "2026-11-29T10:11:00.588Z",
+    "urdf_sha256": "3f27613042b3256634a89c1226f760dde349d7a8e00688fb67114d33192388e7",
+    "events": [
+      {
+        "phase": "preflight",
+        "time": "2026-11-29T10:11:00.968Z",
+        "boot": "8036125373281005080",
+        "range": {
+          "min": -2.79999995,
+          "max": 2.79999995,
+          "velocity": 0.1,
+          "urdf": {
+            "min": -2.8,
+            "max": 2.8,
+            "velocity": 50
+          }
+        },
+        "plan": [
+          0.3513134765625,
+          0.5913134765625,
+          0.4713134765625
+        ],
+        "initial": 0.4713134765625
+      },
+      {
+        "phase": "case",
+        "time": "2026-11-29T10:11:00.969Z",
+        "cycle": 1,
+        "drive": "POS_VEL"
+      },
+      {
+        "phase": "mode",
+        "time": "2026-11-29T10:11:01.258Z",
+        "drive": "POS_VEL",
+        "epoch": 3,
+        "operation": 7,
+        "modes": [
+          "POS_VEL",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT"
+        ]
+      },
+      {
+        "phase": "target",
+        "time": "2026-11-29T10:11:04.852Z",
+        "drive": "POS_VEL",
+        "target": 0.3513134765625,
+        "actual": 0.353055953979492,
+        "hold_ms": 1515.1888339999996,
+        "max_hold_error": 0.010897750854492017,
+        "elapsed_ms": 3413.998792
+      },
+      {
+        "phase": "target",
+        "time": "2026-11-29T10:11:09.934Z",
+        "drive": "POS_VEL",
+        "target": 0.5913134765625,
+        "actual": 0.590332984924316,
+        "hold_ms": 1513.0463750000008,
+        "max_hold_error": 0.006321067810059033,
+        "elapsed_ms": 5081.672208
+      },
+      {
+        "phase": "target",
+        "time": "2026-11-29T10:11:13.210Z",
+        "drive": "POS_VEL",
+        "target": 0.4713134765625,
+        "actual": 0.47283935546875,
+        "hold_ms": 1519.015958,
+        "max_hold_error": 0.01373291015625,
+        "elapsed_ms": 3275.6979169999995
+      },
+      {
+        "phase": "stream",
+        "time": "2026-11-29T10:11:13.211Z",
+        "drive": "POS_VEL",
+        "frames": 545,
+        "observed_frames": 590,
+        "max_send_gap_ms": 23.06295799999998
+      },
+      {
+        "phase": "stopped",
+        "time": "2026-11-29T10:11:13.399Z",
+        "sequence": 621,
+        "supported": true,
+        "fresh": true,
+        "reason": "",
+        "age_ms": 293,
+        "protocol_version": 3,
+        "boot_id": "8036125373281005080",
+        "control_epoch": 3,
+        "source_id": "15346952859706956576",
+        "owner_source_id": "15346952859706956576",
+        "lease_id": 0,
+        "selected_joint_mask": 1,
+        "enabled_joint_mask": 0,
+        "verified_joint_mask": 127,
+        "pos_vel_supported_mask": 127,
+        "control_modes": [
+          "POS_VEL",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT"
+        ],
+        "velocity_limit_max": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "position_min": [
+          -2.79999995,
+          -3.1400001,
+          -3.1400001,
+          -1.87,
+          -1.57000005,
+          -3.1400001,
+          -7.80431795
+        ],
+        "position_max": [
+          2.79999995,
+          0,
+          0,
+          1.57000005,
+          1.57000005,
+          3.1400001,
+          0.497253388
+        ],
+        "switching": false,
+        "disabled_verified": true,
+        "operation_id": 8,
+        "operation_state": 2,
+        "last_command_sequence": 621,
+        "mode": 3,
+        "fault_code": 0,
+        "error_code": 0,
+        "rejected_sequence": 0,
+        "reject_code": 0,
+        "stamp_ns": "1795947073365000000"
+      },
+      {
+        "phase": "case",
+        "time": "2026-11-29T10:11:13.399Z",
+        "cycle": 2,
+        "drive": "POS_VEL"
+      },
+      {
+        "phase": "mode",
+        "time": "2026-11-29T10:11:13.696Z",
+        "drive": "POS_VEL",
+        "epoch": 4,
+        "operation": 9,
+        "modes": [
+          "POS_VEL",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT"
+        ]
+      },
+      {
+        "phase": "target",
+        "time": "2026-11-29T10:11:18.197Z",
+        "drive": "POS_VEL",
+        "target": 0.3513134765625,
+        "actual": 0.351530075073242,
+        "hold_ms": 1500.531583,
+        "max_hold_error": 0.002886886596680016,
+        "elapsed_ms": 4359.8315
+      },
+      {
+        "phase": "target",
+        "time": "2026-11-29T10:11:22.877Z",
+        "drive": "POS_VEL",
+        "target": 0.5913134765625,
+        "actual": 0.589570045471191,
+        "hold_ms": 1509.8968339999992,
+        "max_hold_error": 0.010135765075684033,
+        "elapsed_ms": 4679.883916999999
+      },
+      {
+        "phase": "target",
+        "time": "2026-11-29T10:11:26.400Z",
+        "drive": "POS_VEL",
+        "target": 0.4713134765625,
+        "actual": 0.472457885742188,
+        "hold_ms": 1507.1335,
+        "max_hold_error": 0.0091552734375,
+        "elapsed_ms": 3522.832957999999
+      },
+      {
+        "phase": "stream",
+        "time": "2026-11-29T10:11:26.400Z",
+        "drive": "POS_VEL",
+        "frames": 581,
+        "observed_frames": 630,
+        "max_send_gap_ms": 23.033833000001323
+      },
+      {
+        "phase": "stopped",
+        "time": "2026-11-29T10:11:26.579Z",
+        "sequence": 1262,
+        "supported": true,
+        "fresh": true,
+        "reason": "",
+        "age_ms": 284,
+        "protocol_version": 3,
+        "boot_id": "8036125373281005080",
+        "control_epoch": 4,
+        "source_id": "15346952859706956576",
+        "owner_source_id": "15346952859706956576",
+        "lease_id": 0,
+        "selected_joint_mask": 1,
+        "enabled_joint_mask": 0,
+        "verified_joint_mask": 127,
+        "pos_vel_supported_mask": 127,
+        "control_modes": [
+          "POS_VEL",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT"
+        ],
+        "velocity_limit_max": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "position_min": [
+          -2.79999995,
+          -3.1400001,
+          -3.1400001,
+          -1.87,
+          -1.57000005,
+          -3.1400001,
+          -7.80431795
+        ],
+        "position_max": [
+          2.79999995,
+          0,
+          0,
+          1.57000005,
+          1.57000005,
+          3.1400001,
+          0.497253388
+        ],
+        "switching": false,
+        "disabled_verified": true,
+        "operation_id": 10,
+        "operation_state": 2,
+        "last_command_sequence": 1262,
+        "mode": 3,
+        "fault_code": 0,
+        "error_code": 0,
+        "rejected_sequence": 0,
+        "reject_code": 0,
+        "stamp_ns": "1795947086573000000"
+      },
+      {
+        "phase": "mode",
+        "time": "2026-11-29T10:11:27.013Z",
+        "drive": "MIT",
+        "epoch": 5,
+        "operation": 12,
+        "modes": [
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT"
+        ]
+      },
+      {
+        "phase": "stopped",
+        "time": "2026-11-29T10:11:27.136Z",
+        "sequence": 1271,
+        "supported": true,
+        "fresh": true,
+        "reason": "",
+        "age_ms": 273,
+        "protocol_version": 3,
+        "boot_id": "8036125373281005080",
+        "control_epoch": 5,
+        "source_id": "15346952859706956576",
+        "owner_source_id": "0",
+        "lease_id": 0,
+        "selected_joint_mask": 0,
+        "enabled_joint_mask": 0,
+        "verified_joint_mask": 127,
+        "pos_vel_supported_mask": 127,
+        "control_modes": [
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT",
+          "MIT"
+        ],
+        "velocity_limit_max": [
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "position_min": [
+          -2.79999995,
+          -3.1400001,
+          -3.1400001,
+          -1.87,
+          -1.57000005,
+          -3.1400001,
+          -7.80431795
+        ],
+        "position_max": [
+          2.79999995,
+          0,
+          0,
+          1.57000005,
+          1.57000005,
+          3.1400001,
+          0.497253388
+        ],
+        "switching": false,
+        "disabled_verified": true,
+        "operation_id": 12,
+        "operation_state": 2,
+        "last_command_sequence": 1271,
+        "mode": 3,
+        "fault_code": 0,
+        "error_code": 0,
+        "rejected_sequence": 0,
+        "reject_code": 0,
+        "stamp_ns": "1795947087145000000"
+      }
+    ],
+    "success": true,
+    "final_disabled_verified": true,
+    "finished_at": "2026-11-29T10:11:27.137Z"
+  }
+}

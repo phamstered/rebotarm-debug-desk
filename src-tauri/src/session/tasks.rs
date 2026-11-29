@@ -991,6 +991,9 @@ impl Tasks {
                         }
                         task.snapshot.phase = Phase::Running; task.snapshot.message = "V2 许可已确认，等待或持续发送控制帧".into();
                     },
+                    // A late response may update stop evidence, but cannot replace
+                    // the original watchdog/cancellation cause or revive the stream.
+                    _ if stopped(task) => {},
                     _ => stop(task, "V2 操作结果未确认，已请求 DISABLE 并保留占用"),
                 }
                 return;
@@ -2113,6 +2116,10 @@ mod motor_tests {
         let (tasks, frame, _, _) = v2_started();
         let first=tasks.admit(owner("page-motor",1),&frame,Instant::now()).unwrap(); assert!(first.permit.unwrap()());
         tasks.lost(None,"Motor 页面续期超时：302 ms ≥ 250 ms");
+        // An in-flight publication ACK can arrive after the watchdog stops the stream.
+        let id = tasks.snapshot().unwrap().id;
+        let ack = json!({"op":"motor_command_v2_ack","boot_id":"99","control_epoch":7,"lease_id":12,"mode":1,"sequence":5});
+        tasks.reply(Some(id),1,&frame,Ok(&ack));
         let error=tasks.admit(owner("page-motor",1),&frame,Instant::now()).err().unwrap();
         assert!(error.contains("页面续期超时：302 ms"));
         assert!(!error.contains("持有运动任务"));

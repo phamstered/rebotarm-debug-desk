@@ -55,6 +55,9 @@ jobs:
       - name: Frontend unit tests
         run: npm run test:frontend
 
+      - name: Motor E2E offline safety and orchestration tests
+        run: npm run test:motor-e2e
+
       - name: Frontend TypeScript / Vite build
         run: npm run build
 
