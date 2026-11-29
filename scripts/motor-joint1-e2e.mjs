@@ -12,7 +12,21 @@ const now = () => performance.now();
 const fail = (condition, message) => assert.ok(condition, message);
 const fields = ['/stm32/joint_states', '/stm32/status', '/stm32/joint_commands', '/stm32/joint_commands_v2'];
 const types = ['sensor_msgs/msg/JointState', 'microros_stm32h723_bridge/msg/HardwareStatus', 'microros_stm32h723_bridge/msg/JointCommand', 'microros_stm32h723_bridge/msg/JointCommandV2'];
-export function joint1Range(xml, caps) {
+export function settings(options = {}) {
+  const amplitude = options.amplitude ?? 0.12, speed = options.speed ?? 0.1, rate = options.rate ?? 50;
+  fail(Number.isFinite(amplitude) && amplitude >= 0.06 && amplitude <= 0.5, 'amplitude must be 0.06..0.5 rad');
+  fail(Number.isFinite(speed) && speed > 0 && speed <= 0.2, 'test speed must be >0 and <=0.2 rad/s');
+  fail(Number.isInteger(rate) && rate >= 10 && rate <= 100, 'rate must be 10..100 Hz');
+  return { amplitude, speed, rate };
+}
+export function checkAckWindow(sentTimes, at, rate) {
+  settings({rate});
+  const budgetMs = 80; // Original 4 in-flight frames at 50 Hz.
+  fail(sentTimes.length < Math.ceil(rate * budgetMs / 1000), 'Control ACK backlog');
+  fail(sentTimes.every(sent => at - sent < budgetMs), 'Control ACK exceeded 80 ms');
+}
+export function joint1Range(xml, caps, requestedSpeed = 0.1) {
+  settings({speed: requestedSpeed});
   const dom = new JSDOM('');
   try {
     const doc = new dom.window.DOMParser().parseFromString(xml, 'application/xml');
@@ -25,18 +39,19 @@ export function joint1Range(xml, caps) {
     const urdf = { min: number('lower'), max: number('upper'), velocity: number('velocity') };
     fail([caps.position_min?.[0], caps.position_max?.[0], caps.velocity_limit_max?.[0]].every(Number.isFinite), 'Missing numeric firmware limits');
     const min = Math.max(urdf.min, caps.position_min?.[0]), max = Math.min(urdf.max, caps.position_max?.[0]);
-    const velocity = Math.min(0.1, urdf.velocity, caps.velocity_limit_max?.[0]);
+    const velocity = Math.min(requestedSpeed, urdf.velocity, caps.velocity_limit_max?.[0]);
     fail([min, max, velocity].every(Number.isFinite) && min < max && velocity > 0, 'Invalid URDF/firmware intersection');
     return { min, max, velocity, urdf };
   } finally { dom.window.close(); }
 }
-export function makePlan(start, range) {
+export function makePlan(start, range, amplitude = 0.12) {
+  settings({amplitude});
   fail(Number.isFinite(start) && start >= range.min && start <= range.max, 'Initial joint1 outside effective range');
-  const margin = 0.02, delta = 0.12;
+  const margin = 0.02, delta = amplitude;
   fail(range.max - range.min >= 2 * (margin + delta), "Insufficient range for bounded round trip");
   const center = Math.max(range.min + margin + delta, Math.min(range.max - margin - delta, start));
   const targets = [center - delta, center + delta, start];
-  fail(targets.every(x => x >= range.min && x <= range.max) && targets[1] - targets[0] >= 0.12, 'Insufficient test travel');
+  fail(targets.every(x => x >= range.min && x <= range.max) && targets[1] - targets[0] >= 0.12 - 1e-9, 'Insufficient test travel');
   return targets;
 }
 export function stopped(c) { return c?.fresh && c.disabled_verified === true && c.mode === 3 && c.enabled_joint_mask === 0 && c.lease_id === 0 && !c.switching; }
@@ -132,15 +147,20 @@ async function switchMode(link, drive, boot, record) {
   record('mode', { drive, epoch: actual.control_epoch, operation: actual.operation_id, modes: actual.control_modes });
   return actual;
 }
-export async function exercise(link, drive, plan, range, boot, record) {
+export async function exercise(link, drive, plan, range, boot, record, rate = 50) {
+  settings({rate});
   let caps = link.health(boot).c;
   if (drive === 'POS_VEL') {
     const r = await link.request({ op: 'motor_control_lease', lease_action: 'acquire', control_mode: drive, boot_id: boot, control_epoch: caps.control_epoch, active_joint_mask: 1, confirmation: 'ARMED' });
     caps = r.motor_control; checkCaps(caps, boot); fail(caps.disabled_verified && caps.selected_joint_mask === 1, 'Lease not ready');
   }
   let target = link.health(boot).position, setpoint = target, last = now(), first = last;
-  let streamError, inFlight = 0, frames = 0, maxGap = 0;
-  const before = link.wire.length;
+  let streamError, frames = 0, maxGap = 0, maxAckMs = 0;
+  const pendingAcks = new Map();
+  // Each case is bounded (<3 target deadlines). Reset between cases so the
+  // transport's bounded ring cannot invalidate array offsets in long runs.
+  link.wire.length = 0;
+  const before = 0;
   const baseline = link.health(boot).joints;
   const send = () => {
     try {
@@ -154,12 +174,22 @@ export async function exercise(link, drive, plan, range, boot, record) {
       fail(h.position >= range.min - 0.03 && h.position <= range.max + 0.03 && Math.abs(h.velocity) < 0.5, 'Unexpected joint1 excursion/speed');
       for (const [i, name] of baseline.name.entries()) if (name !== 'joint1') { const j = h.joints.name.indexOf(name); fail(j >= 0 && Number.isFinite(h.joints.position[j]) && Math.abs(h.joints.position[j] - baseline.position[i]) < 0.1, `Other joint moved: ${name}`); }
       setpoint = drive === 'MIT' ? setpoint + Math.max(-range.velocity * gap / 1000, Math.min(range.velocity * gap / 1000, target - setpoint)) : target;
-      fail(inFlight < 4, 'Control ACK backlog'); inFlight++; frames++;
-      link.request(command(drive, setpoint, range, caps), 1000).then(r => { fail(r.op === (drive === 'MIT' ? 'joint_command_ack' : 'motor_command_v2_ack') && Number.isInteger(r.sequence), 'Invalid publication ACK'); }).catch(e => { streamError ??= e; }).finally(() => inFlight--);
+      checkAckWindow([...pendingAcks.values()], at, rate);
+      const frame = ++frames; pendingAcks.set(frame, at);
+      link.request(command(drive, setpoint, range, caps), 1000).then(r => { maxAckMs = Math.max(maxAckMs, now() - at); fail(now() - at < 80, 'Control ACK exceeded 80 ms'); fail(r.op === (drive === 'MIT' ? 'joint_command_ack' : 'motor_command_v2_ack') && Number.isInteger(r.sequence), 'Invalid publication ACK'); }).catch(e => { streamError ??= e; }).finally(() => pendingAcks.delete(frame));
     } catch (e) { streamError ??= e; }
   };
   send();
-  const timer = setInterval(() => { if (!streamError) send(); }, 20);
+  const period = 1000 / rate;
+  let next = first + period, timer;
+  const tick = () => {
+    if (streamError) return;
+    send();
+    // Absolute deadlines avoid interval drift; skip missed slots, never replay.
+    do { next += period; } while (next <= now());
+    timer = setTimeout(tick, Math.max(0, next - now()));
+  };
+  timer = setTimeout(tick, Math.max(0, next - now()));
   try {
     for (target of plan) {
       const started = now(); let settledAt = null, samples = 0, maxHoldError = 0;
@@ -179,17 +209,21 @@ export async function exercise(link, drive, plan, range, boot, record) {
     const observed = link.wire.slice(before).filter(x => x.topic === fields[drive === 'MIT' ? 2 : 3]);
     fail(observed.length > 30 && observed.every(x => x.mode === 1), 'Missing ROS frames or unexpected DISABLE');
     for (let i = 1; i < observed.length; i++) fail(((observed[i].sequence - observed[i - 1].sequence) >>> 0) > 0 && ((observed[i].sequence - observed[i - 1].sequence) >>> 0) < 0x80000000, 'Sequence did not advance');
-    record('stream', { drive, frames, observed_frames: observed.length, max_send_gap_ms: maxGap });
-  } finally { clearInterval(timer); }
+    record('stream', { drive, frames, observed_frames: observed.length, requested_hz: rate, measured_hz: (frames - 1) * 1000 / (last - first), duration_ms: last - first, max_send_gap_ms: maxGap, max_ack_ms: maxAckMs });
+  } catch (error) {
+    record('stream_failed', { drive, frames, requested_hz: rate, max_send_gap_ms: maxGap, max_completed_ack_ms: maxAckMs, pending_ack_count: pendingAcks.size, oldest_pending_ack_ms: pendingAcks.size ? now() - Math.min(...pendingAcks.values()) : 0, error: String(error) });
+    throw error;
+  } finally { clearTimeout(timer); }
 }
 export async function run(options, createLink = url => new Link(url)) {
   const drives = options.drive === undefined || options.drive === 'both' ? ['MIT', 'POS_VEL'] : [options.drive];
   fail(drives.every(d => ['MIT', 'POS_VEL'].includes(d)), 'drive must be both, MIT or POS_VEL');
-  fail(Number.isInteger(options.cycles) && options.cycles >= 1 && options.cycles <= 5, 'cycles must be 1..5');
+  const config = settings(options);
+  fail(Number.isInteger(options.cycles) && options.cycles >= 1 && options.cycles <= 50, 'cycles must be 1..50');
   fail(!options.execute || options.confirmedSafe, '--execute requires --confirmed-safe');
   fail(Number.isInteger(options.port) && options.port > 0 && options.port <= 65535, 'Invalid local tunnel port');
   const xml = await readFile(options.urdf, 'utf8');
-  const report = { joint: 'joint1', mask: 1, scope: 'Bridge/ROS/firmware/hardware (not desktop UI)', execute: options.execute, drives, cycles: options.cycles, started_at: new Date().toISOString(), urdf_sha256: createHash('sha256').update(xml).digest('hex'), events: [], success: false };
+  const report = { joint: 'joint1', mask: 1, scope: 'Bridge/ROS/firmware/hardware (not desktop UI)', runtime: { platform: process.platform, arch: process.arch, node: process.version, endpoint: `ws://127.0.0.1:${options.port}` }, execute: options.execute, drives, cycles: options.cycles, completed_cycles: 0, config, started_at: new Date().toISOString(), urdf_sha256: createHash('sha256').update(xml).digest('hex'), events: [], success: false };
   const record = (phase, data) => { const event = { phase, time: new Date().toISOString(), ...data }; report.events.push(event); console.log(JSON.stringify(event)); };
   const link = createLink(`ws://127.0.0.1:${options.port}`); let boot, touched = false;
   const interrupt = () => {
@@ -205,17 +239,23 @@ export async function run(options, createLink = url => new Link(url)) {
     const initial = link.health(); boot = initial.c.boot_id;
     fail(stopped(initial.c) && initial.c.owner_source_id === '0', 'Hardware already owned/enabled; refuse to take over');
     await topology(link);
-    const range = joint1Range(xml, initial.c), plan = makePlan(initial.position, range);
+    const range = joint1Range(xml, initial.c, config.speed), plan = makePlan(initial.position, range, config.amplitude);
     record('preflight', { boot, range, plan, initial: initial.position });
     if (options.execute) {
       touched = true;
-      for (let cycle = 1; cycle <= options.cycles; cycle++) for (const drive of drives) {
-        record('case', { cycle, drive });
-        await switchMode(link, drive, boot, record);
-        await exercise(link, drive, plan, range, boot, record);
-        await stop(link, boot, record);
+      for (let cycle = 1; cycle <= options.cycles; cycle++) {
+        const cycleRecord = (phase, data) => record(phase, { cycle, ...data });
+        for (const drive of drives) {
+          cycleRecord('case', { drive });
+          await switchMode(link, drive, boot, cycleRecord);
+          await exercise(link, drive, plan, range, boot, cycleRecord, config.rate);
+          await stop(link, boot, cycleRecord);
+        }
+        await switchMode(link, 'MIT', boot, cycleRecord);
+        report.completed_cycles = cycle;
+        // Persist only while outputs are proven off. A partial file stays success=false.
+        await writeFile(options.report, JSON.stringify(report, null, 2) + '\n');
       }
-      await switchMode(link, 'MIT', boot, record);
     }
     report.success = true;
   } catch (e) { report.error = String(e); report.failure_snapshot = { capabilities: link.samples.get('caps')?.data, joints: link.samples.get('/stm32/joint_states')?.data }; }
@@ -229,8 +269,8 @@ export async function run(options, createLink = url => new Link(url)) {
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   try {
-    const { values: v } = parseArgs({ options: { drive: { type: 'string', default: 'both' }, port: { type: 'string', default: '18765' }, urdf: { type: 'string' }, cycles: { type: 'string', default: '2' }, report: { type: 'string', default: '/tmp/joint1-e2e-report.json' }, execute: { type: 'boolean', default: false }, 'confirmed-safe': { type: 'boolean', default: false } } });
+    const { values: v } = parseArgs({ options: { amplitude: { type: 'string', default: '0.12' }, speed: { type: 'string', default: '0.1' }, rate: { type: 'string', default: '50' }, drive: { type: 'string', default: 'both' }, port: { type: 'string', default: '18765' }, urdf: { type: 'string' }, cycles: { type: 'string', default: '2' }, report: { type: 'string', default: '/tmp/joint1-e2e-report.json' }, execute: { type: 'boolean', default: false }, 'confirmed-safe': { type: 'boolean', default: false } } });
     fail(v.urdf, '--urdf must reference the current robot expanded URDF');
-    await run({ drive: v.drive, port: Number(v.port), urdf: v.urdf, cycles: Number(v.cycles), report: v.report, execute: v.execute, confirmedSafe: v['confirmed-safe'] });
+    await run({ amplitude: Number(v.amplitude), speed: Number(v.speed), rate: Number(v.rate), drive: v.drive, port: Number(v.port), urdf: v.urdf, cycles: Number(v.cycles), report: v.report, execute: v.execute, confirmedSafe: v['confirmed-safe'] });
   } catch (e) { console.error(String(e)); process.exitCode = 1; }
 }
