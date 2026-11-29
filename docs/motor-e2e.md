@@ -27,7 +27,7 @@ npm run e2e:motor:joint1 -- --port 18765 --urdf /tmp/current-robot.urdf --cycles
 - 默认测试速度取 0.1 rad/s、URDF 速度与固件速度上限三者最小值。MIT 使用 Kp=8、Kd=2、Effort=0，以限速的目标增量运动；POS_VEL 下发逐轴速度限制。这是测试参数，不改变产品或固件的速度限制。
 - 每次切换要求新鲜关闭输出证明；终态必须为模式事务成功、epoch 推进、实际模式读回正确，其他轴保持 MIT。POS_VEL 必须取得当前连接独占的 joint1 lease。
 - 默认每 20 ms 发送控制帧，检查 ACK、ROS 命令序列推进、反馈持续新鲜。运行 500 ms 后必须始终 TRACK、仅 joint1 使能且没有拒绝码。发送调度间隔达到 150 ms、ACK 积压、身份改变、实际越界或速度异常立即失败。
-- 每种模式不停止地依次执行三个目标；实际误差 ≤0.03 rad、速度 ≤0.05 rad/s 连续保持至少 1.5 秒且至少 30 次采样才通过。到位不自动 DISABLE。非 joint1 的位置变化达到 0.1 rad 时也停止测试。
+- 每种模式不停止地依次执行三个目标；实际误差 ≤0.01 rad、速度 ≤0.01 rad/s 连续保持至少 1.5 秒且至少 30 次采样才通过。到位不自动 DISABLE。非 joint1 的位置变化达到 0.1 rad 时也停止测试。
 - 每次模式运动后及最终退出均请求 DISABLE，要求本次 ACK 序列之后的新鲜固件状态、相同 boot、lease=0、无轴使能和 `disabled_verified=true`。发布 ACK 本身不算停止证明。
 - 出错、Ctrl+C 或终止信号会请求停止；断线或无法获得停止证明时报告失败，不能声明输出已关闭。不会自动重试失败运动。
 
@@ -70,3 +70,5 @@ npm run e2e:motor:joint1 -- --port 18765 --urdf /tmp/current-robot.urdf --drive 
 最后一次完整运行的目标为 0.270115、0.870115、0.570115 rad，速度上限 0.2 rad/s，共提交 77,896 帧。各轮平均发送频率 99.80–100.01 Hz，最大发送间隔 41.60 ms、最大 ACK 延迟 44.43 ms、最大保持误差 0.01924 rad。运动及保持阶段未检测到意外 DISABLE；轮间关闭输出和模式切换为计划内动作。收尾及独立读回均确认全部 MIT、输出关闭、owner=0、lease=0、fault=0。
 
 这次通过仅代表 Jetson 本机 Bridge/ROS/固件/POS_VEL 单轴链路；MIT 运动、Mac 隧道稳定性和桌面原生续发未据此判定通过。Mac 路径的偶发 ACK 积压见 [Issue #338](https://github.com/phamstered/rebotarm-debug-desk/issues/338)，当前证据不能单独归因于 Wi-Fi。
+
+后续执行已收紧到位判据为 0.01 rad / 0.01 rad/s，E2E 仍保持更长的 1.5 秒稳定验证；每个 target 事件明确记录判据。上述 2026-11-29 的既有实机报告采用旧的 0.03 rad / 0.05 rad/s 判据，保留原始记录，不能作为新判据通过的证据。本次到位状态修改只进行了模拟验证，未重新驱动真实电机。

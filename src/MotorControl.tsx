@@ -1,4 +1,5 @@
 import { currentPositionDraft } from "./motorControlLogic";
+import { MotorArrivalTracker, hasArrivalTarget, type ArrivalState, type ArrivalFeedback } from "./motorArrivalLogic";
 import { MotorFaultRecovery, recoveryAvailable } from "./MotorFaultRecovery";
 import { MotorJointTable } from "./MotorJointTable";
 import { TerminalLink } from "./TerminalLink";
@@ -15,7 +16,7 @@ import { actualDriveMode, acceptMotorEvidence, delayedMotorQuery, controlGate, t
 
 import { formatMotorNumber, motorAxisNames, motorFirmwareRanges, motorModeEvidence, motorModeError, type MotorModeLogEntry } from "./motorModeLogLogic";
 
-type JointState = { name?: string[]; position?: number[]; velocity?: number[]; effort?: number[] };
+type JointState = ArrivalFeedback & { effort?: number[] };
 type Pending = "recovering" | "updating" | "starting" | "configuring" | "stopping" | null;
 function blankPosMotors(): MotorRowInput[] { return createDefaultMotors().map(row => ({ ...row, position: "" })); }
 function sourceStamp(value: unknown): bigint | null {
@@ -44,6 +45,9 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
   const [legacyConfirmed, setLegacyConfirmed] = useState(false);
   const [targetDirty, setTargetDirty] = useState(false);
   const streamRef = useRef<{ payload: BridgeEnvelope; boot?: string; epoch?: number } | null>(null);
+  const arrivalTracker = useRef(new MotorArrivalTracker());
+  const [arrival, setArrival] = useState<ArrivalState>("waiting");
+  const arrivalRef = useRef<ArrivalState>("waiting");
   const modeEvidenceRef = useRef("");
   const modeAttempt = useRef<{key:string; previous:number; firmware?:number} | undefined>(undefined);
   const [inputError, setInputError] = useState("");
@@ -61,6 +65,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
   const mode = drive === "MIT" ? mitMode : posMode, motors = drive === "MIT" ? mitMotors : posMotors;
   const mask = selectedMotorMask(motors), selectedCount = motors.filter(row => row.enabled).length;
   const jointFeedback = useRef(jointState); jointFeedback.current = jointState;
+  const hardwareFeedback = useRef(status); hardwareFeedback.current = status;
   const configurationMask = drive === "MIT" ? 0x7f : mask;
   const busy = streaming || pending !== null || stopRequested;
   const selectionLocked = pending !== null || stopRequested || !active || controlLocked;
@@ -73,9 +78,13 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
 
   function logMode(message: string) { terminalPublish({source:"Motor",message,level:logLevel(message)}); }
   function setOperation(value: Pending) { pendingRef.current = value; setPending(value); }
+  function resetArrival() {
+    arrivalTracker.current.reset(jointFeedback.current); arrivalRef.current = "waiting"; setArrival("waiting");
+  }
   function stopTimer() {
     if (timerRef.current !== null) window.clearInterval(timerRef.current);
     timerRef.current = null; streamRef.current = null; setStreaming(false); setTargetDirty(false);
+    resetArrival();
   }
   function finishStop() {
     reconnectStopRef.current = false; stopProofRef.current = null; setStopRequested(false); setOperation(null); callbackRef.current(false);
@@ -230,6 +239,29 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
   }), [bridge, statusTopic]);
 
   useEffect(() => {
+    if (!streaming) return;
+    const timer = window.setInterval(() => {
+      const payload = streamRef.current?.payload;
+      if (!payload || !hasArrivalTarget(payload)) return;
+      if (pendingRef.current || !canRunRef.current) { resetArrival(); return; }
+      const caps = capsRef.current;
+      const tracking = caps?.supported ? caps.fresh && caps.fault_code === 0 && caps.mode === 1
+        && (caps.enabled_joint_mask & Number(payload.active_joint_mask)) === payload.active_joint_mask
+        : hardwareFeedback.current?.mode === 1 && hardwareFeedback.current.fault_code === 0;
+      if (!tracking) arrivalTracker.current.reset(jointFeedback.current);
+      const next = tracking ? arrivalTracker.current.observe(payload, jointFeedback.current, performance.now()) : "waiting";
+      if (next === arrivalRef.current) return;
+      if (next === "arrived" || arrivalRef.current === "arrived") {
+        terminalPublish({ source: "Motor", level: "info", message: next === "arrived"
+          ? "已到位·保持中：所有已下发轴位置误差 ≤0.01 rad、速度 ≤0.01 rad/s，连续稳定 300 ms；继续保持输出。"
+          : next === "waiting" ? "到位状态待核验：关节反馈缺失、无效或过期；未改变已下发目标。" : "已离开到位条件，继续跟踪已下发目标。" });
+      }
+      arrivalRef.current = next; setArrival(next);
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [streaming, bridge]);
+
+  useEffect(() => {
     if (active && !controlLocked) return;
     ++operationRef.current; const hadCommand = timerRef.current !== null || pendingRef.current !== null;
     stopTimer(); setArmed(false); setSupportConfirmed(false); setOperation(null); callbackRef.current(false);
@@ -340,6 +372,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
       const response = await bridge.request(payload);
       if (!mountedRef.current || operation !== operationRef.current || !canRunRef.current) { logStop("启动响应迟到，页面或操作已变更"); void bridge.request(createCommandPayload(3)).catch(() => undefined); return; }
       streamRef.current = { payload, boot: initialControl?.boot_id, epoch: initialControl?.control_epoch };
+      resetArrival();
       setSequence(response.sequence); setOperation(null); setStreaming(true); setTargetDirty(false); setResult("已发布；持续控制中。到位后仍保持，可编辑并确认更新目标。");
       timerRef.current = window.setInterval(() => {
         if (!canRunRef.current || operation !== operationRef.current) { stopTimer(); return; }
@@ -386,6 +419,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
     setOperation("updating"); setArmed(false);
     // Swap before awaiting the ACK so the interval cannot replay an older target after this request.
     streamRef.current = { ...stream, payload };
+    resetArrival();
     try {
       const response = await bridge.request(payload);
       if (!mountedRef.current || operation !== operationRef.current || !canRunRef.current) return;
@@ -418,7 +452,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
       {stopRequested && <p className="mode-description">模式选择已锁定：正在等待输出关闭证明；DISABLE 状态本身不代表全部电机输出已核验关闭。请核对现场支撑后点击“停止并 DISABLE”。</p>}
       {posUnavailable && <p className="mode-description">POS_VEL 不可用：{posReason}</p>}
       {inputError && <p className="error" role="alert">{inputError}</p>}
-      {streaming && <div className="streaming-indicator"><span />持续控制中 · {drive} / {selectedMode.label} · {appliedCount} 轴{selectionChanged ? ` · 待应用选轴 ${selectedCount} 轴` : ""}{targetDirty ? " · 草稿待提交" : ""}</div>}
+      {streaming && <div className="streaming-indicator"><span />持续控制中 · {drive} / {selectedMode.label} · {appliedCount} 轴{selectionChanged ? ` · 待应用选轴 ${selectedCount} 轴` : ""}{targetDirty ? " · 草稿待提交" : ""}{hasArrivalTarget(streamRef.current?.payload ?? null) && <strong aria-label="目标到位状态" title="针对已下发目标：位置误差 ≤0.01 rad、速度 ≤0.01 rad/s，连续稳定 300 ms；到位后仍保持输出。"> · {arrival === "arrived" ? "已到位·保持中" : arrival === "settling" ? "到位确认中" : arrival === "moving" ? "目标跟踪中" : "到位待核验"}</strong>}</div>}
       {capabilities?.supported && !selectionNotice && !stopRequested && <p className="motor-top-guidance">{!capabilities.disabled_verified ? "先停止并验证输出关闭，才能应用驱动模式" : gate || `实际 ${drive} 已确认`}</p>}
       <MotorFaultRecovery capabilities={capabilities} blocked={!active || controlLocked || streaming || (pending !== null && pending !== "recovering")} pending={pending === "recovering"} onRecover={mask => void recoverFault(mask)} />
       {currentFault && faultCode !== 0 && <div className="fault-detail" role="status"><strong>FAULT {faultCode} · {currentFault.name}</strong><span>{currentFault.description}</span></div>}

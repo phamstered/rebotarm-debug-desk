@@ -12,6 +12,9 @@ const now = () => performance.now();
 const fail = (condition, message) => assert.ok(condition, message);
 const fields = ['/stm32/joint_states', '/stm32/status', '/stm32/joint_commands', '/stm32/joint_commands_v2'];
 const types = ['sensor_msgs/msg/JointState', 'microros_stm32h723_bridge/msg/HardwareStatus', 'microros_stm32h723_bridge/msg/JointCommand', 'microros_stm32h723_bridge/msg/JointCommandV2'];
+export function arrivalSatisfied(position, target, velocity) {
+  return [position, target, velocity].every(Number.isFinite) && Math.abs(position - target) <= 0.01 + 1e-12 && Math.abs(velocity) <= 0.01;
+}
 export function settings(options = {}) {
   const amplitude = options.amplitude ?? 0.12, speed = options.speed ?? 0.1, rate = options.rate ?? 50;
   fail(Number.isFinite(amplitude) && amplitude >= 0.06 && amplitude <= 0.5, 'amplitude must be 0.06..0.5 rad');
@@ -196,14 +199,14 @@ export async function exercise(link, drive, plan, range, boot, record, rate = 50
       while (now() - started < 15000) {
         if (streamError) throw streamError;
         const h = link.health(boot), error = Math.abs(h.position - target);
-        if (Math.abs(setpoint - target) < 1e-6 && error <= 0.03 && Math.abs(h.velocity) <= 0.05) {
+        if (Math.abs(setpoint - target) < 1e-6 && arrivalSatisfied(h.position, target, h.velocity)) {
           settledAt ??= now(); maxHoldError = Math.max(maxHoldError, error); samples++;
           if (now() - settledAt >= 1500) break;
         } else { settledAt = null; samples = 0; maxHoldError = 0; }
         await sleep(20);
       }
       fail(settledAt !== null && now() - settledAt >= 1500 && samples >= 30, `${drive} did not reach/hold ${target}`);
-      record('target', { drive, target, actual: link.health(boot).position, hold_ms: now() - settledAt, max_hold_error: maxHoldError, elapsed_ms: now() - started });
+      record('target', { drive, target, actual: link.health(boot).position, position_tolerance_rad: 0.01, velocity_tolerance_rad_s: 0.01, hold_ms: now() - settledAt, max_hold_error: maxHoldError, elapsed_ms: now() - started });
     }
     if (streamError) throw streamError;
     const observed = link.wire.slice(before).filter(x => x.topic === fields[drive === 'MIT' ? 2 : 3]);

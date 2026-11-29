@@ -481,6 +481,47 @@ describe("Motor continuous retargeting", () => {
     if (_name === "older push") expect(entry).toContain("stamp=1150000000，watermark=1200000000");
   });
 
+  it.each(["MIT", "POS_VEL"])("%s reports arrival without stopping and uses submitted targets instead of drafts", async drive => {
+    vi.useFakeTimers();
+    const mounted = drive === "POS_VEL" ? await runningPos() : mount(bridgeDouble(), {status: {mode:1, fault_code:0}});
+    const {bridge, props, rerender} = mounted;
+    if (drive === "MIT") {
+      await flush(); select(); target("0.3"); arm(); start(); await flush();
+    }
+    let ms = 0;
+    const feed = async (q: number) => {
+      ms += 100;
+      if (drive === "POS_VEL") {
+        const running = {...(mounted as Awaited<ReturnType<typeof runningPos>>).running, stamp_ns: String(2_000_000_000 + ms * 1e6)};
+        bridge.setCapabilities(running);
+        await act(async () => bridge.emit({op:"motor_control_status", motor_control:running}));
+      }
+      rerender(<MotorControl {...props} jointState={{header:{stamp:{sec:2 + Math.floor(ms/1000),nanosec:(ms%1000)*1e6}},name:["joint1","joint2"],position:[q,9],velocity:[0.005,9]}} />);
+      await act(async () => vi.advanceTimersByTimeAsync(100));
+    };
+    for (let i=0;i<4;i++) await feed(0.309);
+    expect(screen.getByLabelText("目标到位状态")).toHaveTextContent("已到位·保持中");
+    expect(screen.getByLabelText("joint1 Position · rad")).toBeEnabled();
+    target("0.5"); await feed(0.309);
+    expect(screen.getByLabelText("目标到位状态")).toHaveTextContent("已到位·保持中");
+    expect(bridge.send).toHaveBeenLastCalledWith(expect.objectContaining({position:[0.3,0,0,0,0,0,0]}));
+    arm(); update(); await flush();
+    expect(screen.getByLabelText("目标到位状态")).toHaveTextContent("到位待核验");
+    for (let i=0;i<4;i++) await feed(0.509);
+    expect(screen.getByLabelText("目标到位状态")).toHaveTextContent("已到位·保持中");
+    await feed(0.511);
+    expect(screen.getByLabelText("目标到位状态")).toHaveTextContent("目标跟踪中");
+    expect(bridge.command.mock.calls.some(([p])=>p.mode===3)).toBe(false);
+    expect(props.onStreamingChange).not.toHaveBeenCalledWith(false);
+    if (drive === "MIT") {
+      for(let i=0;i<4;i++) await feed(0.509);
+      await act(async () => vi.advanceTimersByTimeAsync(500));
+      expect(screen.getByLabelText("目标到位状态")).toHaveTextContent("到位待核验");
+    }
+    fireEvent.click(screen.getByRole("button",{name:"停止并 DISABLE"})); await flush();
+    expect(screen.queryByLabelText("目标到位状态")).toBeNull();
+  });
+
   it("edits a draft while holding, then repeatedly updates the same lease without DISABLE", async () => {
     vi.useFakeTimers(); const { bridge, props } = await runningPos();
     expect(screen.getByLabelText("joint1 Position · rad")).toBeEnabled();
