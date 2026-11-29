@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { checkAckWindow, settings, joint1Range, makePlan, checkCaps, checkWire, command, stopped, run } from './motor-joint1-e2e.mjs';
+import { arrivalSatisfied, checkAckWindow, settings, joint1Range, makePlan, checkCaps, checkWire, command, stopped, run } from './motor-joint1-e2e.mjs';
+test('arrival uses inclusive 0.01 rad and 0.01 rad/s, not the old 0.03 rad band', () => {
+  for (const q of [-0.01, 0, 0.01]) assert.ok(arrivalSatisfied(q, 0, 0.01));
+  assert.ok(arrivalSatisfied(0.31,0.3,0));
+  assert.equal(arrivalSatisfied(0.310000001,0.3,0),false);
+  for (const [q,v] of [[0.010001,0],[-0.010001,0],[0.019,0],[0,0.010001],[0,-0.010001],[NaN,0],[0,Infinity]]) assert.equal(arrivalSatisfied(q,0,v),false);
+});
 const xml = '<robot name="test"><joint name="joint1" type="revolute"><limit lower="-2.8" upper="2.8" velocity="1"/></joint><ros2_control><joint name="joint1"/></ros2_control></robot>';
 const caps = () => ({ supported: true, fresh: true, age_ms: 250, protocol_version: 3, boot_id: '1', control_epoch: 1, stamp_ns: '1', source_id: '2', owner_source_id: '0', lease_id: 0, selected_joint_mask: 0, enabled_joint_mask: 0, verified_joint_mask: 127, pos_vel_supported_mask: 127, mode: 3, fault_code: 0, error_code: 0, reject_code: 0, disabled_verified: true, switching: false, control_modes: Array(7).fill('MIT'), position_min: [-2.7], position_max: [2.7], velocity_limit_max: [1], last_command_sequence: 0 });
 test('only direct joint1 URDF limits intersect firmware; malformed/model ambiguity fails closed', () => {
