@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { joint1Range, makePlan, checkCaps, checkWire, command, stopped, run } from './motor-joint1-e2e.mjs';
+import { checkAckWindow, settings, joint1Range, makePlan, checkCaps, checkWire, command, stopped, run } from './motor-joint1-e2e.mjs';
 const xml = '<robot name="test"><joint name="joint1" type="revolute"><limit lower="-2.8" upper="2.8" velocity="1"/></joint><ros2_control><joint name="joint1"/></ros2_control></robot>';
 const caps = () => ({ supported: true, fresh: true, age_ms: 250, protocol_version: 3, boot_id: '1', control_epoch: 1, stamp_ns: '1', source_id: '2', owner_source_id: '0', lease_id: 0, selected_joint_mask: 0, enabled_joint_mask: 0, verified_joint_mask: 127, pos_vel_supported_mask: 127, mode: 3, fault_code: 0, error_code: 0, reject_code: 0, disabled_verified: true, switching: false, control_modes: Array(7).fill('MIT'), position_min: [-2.7], position_max: [2.7], velocity_limit_max: [1], last_command_sequence: 0 });
 test('only direct joint1 URDF limits intersect firmware; malformed/model ambiguity fails closed', () => {
@@ -55,7 +55,9 @@ class FakeLink {
       if(p.mode===3) { this.c.lease_id=0; if(this.failStop) this.c.disabled_verified=false; }
       else { if(this.breakStream) throw new Error('injected control failure'); this.position=p.position[0]; }
       this.wire.push({topic:p.op==='joint_command'?'/stm32/joint_commands':'/stm32/joint_commands_v2',mode:p.mode,sequence:this.seq});
-      return {op:p.op==='joint_command'?'joint_command_ack':'motor_command_v2_ack',sequence:this.seq};
+      const sequence=this.seq;
+      if(this.ackDelay && p.mode!==3) await new Promise(resolve=>setTimeout(resolve,this.ackDelay));
+      return {op:p.op==='joint_command'?'joint_command_ack':'motor_command_v2_ack',sequence};
     }
     return {};
   }
@@ -98,8 +100,51 @@ test('interrupt stops a running test and cannot continue into the next mode', as
 }));
 
 test('POS_VEL-only diagnosis cannot issue MIT motion and explicitly reports limited coverage', {timeout:15000}, async () => fixture(async options => {
-  const link=new FakeLink(); const report=await run({...options,drive:'POS_VEL',execute:true,confirmedSafe:true},()=>link);
+  const link=new FakeLink(); link.ackDelay=45; link.wire=Array.from({length:20000},()=>({topic:'/stm32/joint_commands',mode:3,sequence:0}));
+  const report=await run({...options,drive:'POS_VEL',execute:true,confirmedSafe:true,rate:100,amplitude:0.3,speed:0.2},()=>link);
+  assert.equal(report.completed_cycles,1); assert.equal(report.config.rate,100);
+  const stream=report.events.find(x=>x.phase==='stream'); assert.equal(stream.requested_hz,100); assert.ok(stream.measured_hz>80 && stream.frames>100);
   assert.deepEqual(report.drives,['POS_VEL']); assert.equal(report.events.filter(x=>x.phase==='target').length,3);
   assert.ok(!link.requests.some(p=>p.op==='joint_command' && p.mode!==3));
   await assert.rejects(run({...options,drive:'joint2'},()=>{throw Error('must not connect');}),/drive must/);
+}));
+
+test('soak parameters remain finite, bounded and constrained by URDF/firmware', () => {
+  assert.deepEqual(settings({amplitude:0.3,speed:0.2,rate:100}),{amplitude:0.3,speed:0.2,rate:100});
+  for(const patch of [{amplitude:NaN},{amplitude:0.51},{speed:Infinity},{speed:0.21},{speed:0},{rate:101},{rate:99.5}]) assert.throws(()=>settings(patch));
+  const range=joint1Range(xml,{...caps(),velocity_limit_max:[0.15]},0.2);
+  assert.equal(range.velocity,0.15);
+  assert.deepEqual(makePlan(0.4,range,0.3),[0.10000000000000003,0.7,0.4]);
+  assert.ok(makePlan(2.7,range,0.3).every(q=>q<=2.7 && q>=-2.7));
+});
+test('50-cycle selection can be preflighted without executing any hardware mutation', async () => fixture(async options => {
+  const link=new FakeLink(); const report=await run({...options,cycles:50,rate:100,speed:0.2,amplitude:0.3},()=>link);
+  assert.equal(report.cycles,50); assert.equal(report.completed_cycles,0);
+  assert.ok(link.requests.every(p=>['subscribe','motor_capabilities','topic_info','controllers_info'].includes(p.op)));
+  await assert.rejects(run({...options,cycles:51},()=>link),/cycles must/);
+}));
+test('each POS_VEL cycle restores MIT before marking progress complete', {timeout:20000}, async () => fixture(async options => {
+  const link=new FakeLink(); const report=await run({...options,cycles:2,drive:'POS_VEL',execute:true,confirmedSafe:true,rate:100,speed:0.2},()=>link);
+  assert.equal(report.completed_cycles,2);
+  assert.deepEqual(report.events.filter(x=>x.phase==='mode').map(x=>[x.cycle,x.drive]),[[1,'POS_VEL'],[1,'MIT'],[2,'POS_VEL'],[2,'MIT']]);
+  const disk=JSON.parse(await readFile(options.report));assert.equal(disk.completed_cycles,2);assert.ok(disk.success && disk.final_disabled_verified);
+}));
+
+test('100 Hz ACK capacity scales with unchanged 80 ms time budget', () => {
+  checkAckWindow([0,10,20,30],40,100);
+  assert.throws(()=>checkAckWindow([0,20,40,60],70,50),/backlog/);
+  checkAckWindow([0,10,20,30,40,50,60],70,100);
+  assert.throws(()=>checkAckWindow([0,10,20,30,40,50,60,70],75,100),/backlog/);
+  assert.throws(()=>checkAckWindow([0],80,100),/80 ms/);
+  assert.throws(()=>checkAckWindow([0],80,50),/80 ms/);
+});
+
+test('ACKs older than the time budget abort and preserve verified stop', async () => fixture(async options => {
+  const link=new FakeLink();link.ackDelay=100;
+  await assert.rejects(run({...options,drive:'POS_VEL',execute:true,confirmedSafe:true,rate:100},()=>link),/ACK/);
+  const report=JSON.parse(await readFile(options.report));assert.equal(report.completed_cycles,0);assert.ok(report.final_disabled_verified);assert.equal(report.success,false);
+  assert.equal(report.runtime.platform,process.platform);
+  const failure=report.events.find(e=>e.phase==='stream_failed');
+  assert.ok(failure.frames>0 && failure.max_send_gap_ms>=0 && failure.pending_ack_count>0);
+  assert.match(failure.error,/ACK/);
 }));
