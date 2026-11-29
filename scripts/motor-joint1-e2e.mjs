@@ -23,6 +23,7 @@ export function joint1Range(xml, caps) {
     fail(limits.length === 1, 'Missing unique joint1 limit');
     const number = name => { const raw = limits[0].getAttribute(name); fail(raw?.trim(), `Missing ${name}`); return Number(raw); };
     const urdf = { min: number('lower'), max: number('upper'), velocity: number('velocity') };
+    fail([caps.position_min?.[0], caps.position_max?.[0], caps.velocity_limit_max?.[0]].every(Number.isFinite), 'Missing numeric firmware limits');
     const min = Math.max(urdf.min, caps.position_min?.[0]), max = Math.min(urdf.max, caps.position_max?.[0]);
     const velocity = Math.min(0.1, urdf.velocity, caps.velocity_limit_max?.[0]);
     fail([min, max, velocity].every(Number.isFinite) && min < max && velocity > 0, 'Invalid URDF/firmware intersection');

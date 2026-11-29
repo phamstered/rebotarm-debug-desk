@@ -10,6 +10,7 @@ test('only direct joint1 URDF limits intersect firmware; malformed/model ambigui
   assert.deepEqual(joint1Range(xml, caps()), { min: -2.7, max: 2.7, velocity: 0.1, urdf: { min: -2.8, max: 2.8, velocity: 1 } });
   for (const bad of [xml.replace('lower="-2.8"', ''), xml.replace('upper="2.8"', 'upper="NaN"'), xml.replace('revolute', 'continuous'), xml.replace('</joint>', '<mimic joint="joint2"/></joint>'), xml.replace('</robot>', '<joint name="joint1" type="revolute"/></robot>'), '<robot>']) assert.throws(() => joint1Range(bad, caps()));
   assert.throws(() => joint1Range(xml, {...caps(), position_min: [3]}));
+  for (const value of [null, undefined, '-2.7', NaN]) assert.throws(() => joint1Range(xml, {...caps(), position_min: [value]}));
 });
 test('near-limit planning remains bounded; never accepts nonfinite/outside start', () => {
   const range = joint1Range(xml, caps());
