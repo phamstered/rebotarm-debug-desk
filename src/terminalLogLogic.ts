@@ -23,7 +23,7 @@ export function readinessLevel(message: string, fallback: LogLevel): LogLevel {
   const lines = message.split(/\r?\n/).filter(line => line.trim());
   if (!lines.length) return fallback;
   const levels = lines.map(line => {
-    if (/^(等待共享 (Controller 查询|状态查询|运动观察)|等待共享采集状态|Bridge 尚未连接)$/.test(line)) return 'info';
+    if (/^(等待共享 Controller 查询|等待共享状态查询|等待共享采集状态|Bridge 尚未连接)$/.test(line)) return 'info';
     if (/^(尚未收到 JointState, Monitor\/Motor 与 Teleop\/Trajectory 一键启动暂不可用|ControllerManager ListControllers 服务不可用|RGBD 图像流缺失、配对失败或已过期)$/.test(line)) return 'warn';
     return fallback;
   });

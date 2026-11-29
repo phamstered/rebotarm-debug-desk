@@ -33,7 +33,7 @@ it('keeps only a bounded current reason beside connection controls while the ori
 });
 
 it('separates passive readiness from actionable failures without masking mixed errors',()=>{
- for(const message of ['等待共享 Controller 查询','等待共享采集状态','Bridge 尚未连接']) expect(readinessLevel(message,'error')).toBe('info');
+ for(const message of ['等待共享 Controller 查询','等待共享状态查询','等待共享采集状态','Bridge 尚未连接']) expect(readinessLevel(message,'error')).toBe('info');
  for(const message of ['ControllerManager ListControllers 服务不可用','RGBD 图像流缺失、配对失败或已过期','尚未收到 JointState, Monitor/Motor 与 Teleop/Trajectory 一键启动暂不可用']) expect(readinessLevel(message,'error')).toBe('warn');
  for(const message of ['Bridge 连接失败','Motor 指令流已中断','等待共享采集状态\n文件写入失败']) expect(readinessLevel(message,'error')).toBe('error');
 });
