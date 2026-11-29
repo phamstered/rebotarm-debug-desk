@@ -1,12 +1,12 @@
 import { useEffect, useRef } from "react";
 import { ActionButton } from "./ActionButton";
 import { jointLabel, type MotorRowInput } from "./motorLogic";
-import { motorRangeFor, type parseMotorUrdfRanges } from "./motorRangeLogic";
+import type { MotorRange } from "./motorRangeLogic";
 
 type Props = {
   motors: MotorRowInput[];
   jointState: { name?: string[]; position?: number[] } | null;
-  ranges: ReturnType<typeof parseMotorUrdfRanges>;
+  ranges: MotorRange[];
   posVel: boolean;
   hold: boolean;
   selectionLocked: boolean;
@@ -44,7 +44,7 @@ export function MotorJointTable(props: Props) {
       <thead><tr><th scope="col">选择</th><th scope="col">关节</th><th scope="col">实测位置 <small>rad</small></th><th scope="col">目标位置 <small>rad</small></th>{posVel && <th scope="col">速度上限 <small>rad/s</small></th>}<th scope="col">位置范围 <small>rad</small></th></tr></thead>
       <tbody>{motors.map((motor, index) => {
         const name = jointState?.name?.[index] ?? jointLabel(index), feedback = jointState?.position?.[index];
-        const range = motorRangeFor(ranges, name, index), hasRange = range.min !== null && range.max !== null;
+        const range = ranges[index], hasRange = range.min !== null && range.max !== null;
         const sliderMin = range.min ?? 0, sliderMax = range.max ?? 1;
         const sliderValue = hasRange ? Math.max(sliderMin, Math.min(sliderMax, Number(motor.position) || 0)) : 0.5;
         return <tr key={name} className={motor.enabled ? "selected" : undefined}>
@@ -53,7 +53,7 @@ export function MotorJointTable(props: Props) {
           <td className="axis-feedback" aria-label={`${name} 实测位置`}>{Number.isFinite(feedback) ? Number(feedback).toFixed(4) : "—"}</td>
           <td><div className="axis-target"><input type="range" min={sliderMin} max={sliderMax} step="any" disabled={targetLocked || !motor.enabled || hold || !hasRange} value={sliderValue} aria-label={`${name} Position 滑块`} aria-describedby={`motor-range-${index}`} onChange={event => props.onPosition(index, event.target.value)} /><input type="text" inputMode="decimal" disabled={targetLocked || !motor.enabled || hold} value={motor.position} placeholder={posVel ? "请填写" : undefined} aria-label={`${name} Position · rad`} onChange={event => props.onPosition(index, event.target.value)} /></div></td>
           {posVel && <td><input className="axis-speed" type="text" inputMode="decimal" disabled={targetLocked || !motor.enabled} value={velocityLimits[index] ?? ""} placeholder="请填写" aria-label={`${name} 速度上限 · rad/s`} onChange={event => props.onVelocity(index, event.target.value)} /></td>}
-          <td><div className="axis-range">{(["min", "max"] as const).map((bound, i) => <span key={bound}>{i > 0 && <span aria-hidden="true">～</span>}<input type="text" readOnly tabIndex={-1} value={range[bound] === null ? "" : String(Number(range[bound]!.toPrecision(8)))} placeholder="—" title={range[bound] === null ? range.reason : String(range[bound])} aria-label={`${name} 行程 ${bound}`} /></span>)}</div><small className="axis-range-source" id={`motor-range-${index}`} title={range.reason}>{range.source}{range.reason ? ` · ${range.reason}` : " · rad"}</small></td>
+          <td><div className="axis-range">{(["min", "max"] as const).map((bound, i) => <span key={bound}>{i > 0 && <span aria-hidden="true">～</span>}<input type="text" readOnly tabIndex={-1} value={range[bound] === null ? "" : String(range[bound])} placeholder="—" title={range[bound] === null ? range.reason : String(range[bound])} aria-label={`${name} 行程 ${bound}`} /></span>)}</div><small className="axis-range-source" id={`motor-range-${index}`} title={range.reason}>{range.source}{range.reason ? ` · ${range.reason}` : " · rad"}</small></td>
         </tr>;
       })}</tbody>
     </table>
