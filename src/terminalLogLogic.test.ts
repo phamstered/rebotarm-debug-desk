@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { operationFailureSummary, filterTerminal, formatTerminal, logLevel, terminalPublish, readTerminal, retainTerminal, type TerminalEntry } from './terminalLogLogic';
+import { readinessLevel, operationFailureSummary, filterTerminal, formatTerminal, logLevel, terminalPublish, readTerminal, retainTerminal, type TerminalEntry } from './terminalLogLogic';
 const entry = (id:number, patch:Partial<TerminalEntry>={}):TerminalEntry => ({id,time:id,session:'one',host:'jetson',source:'Controller',task:'switch-1',message:'已请求 DISABLE',level:'info',...patch});
 describe('unified Terminal history',()=>{
  it('marks producer truncation without splitting UTF-16 surrogate pairs',async()=>{const after=(await readTerminal(0)).latest;terminalPublish({source:'System',level:'info',message:'x'.repeat(15999)+'😀end'});const message=(await readTerminal(after)).entries[0].message;expect(message).toBe('x'.repeat(15999)+'…[前端截断]');});
@@ -30,4 +30,10 @@ it('keeps only a bounded current reason beside connection controls while the ori
  const cursor=(await readTerminal(0)).latest;
  terminalPublish({source:'Connection',level:'error',message});
  expect((await readTerminal(cursor)).entries[0].message).toBe(message);
+});
+
+it('separates passive readiness from actionable failures without masking mixed errors',()=>{
+ for(const message of ['等待共享 Controller 查询','等待共享状态查询','等待共享采集状态','Bridge 尚未连接']) expect(readinessLevel(message,'error')).toBe('info');
+ for(const message of ['ControllerManager ListControllers 服务不可用','RGBD 图像流缺失、配对失败或已过期','尚未收到 JointState, Monitor/Motor 与 Teleop/Trajectory 一键启动暂不可用']) expect(readinessLevel(message,'error')).toBe('warn');
+ for(const message of ['Bridge 连接失败','Motor 指令流已中断','等待共享采集状态\n文件写入失败']) expect(readinessLevel(message,'error')).toBe('error');
 });

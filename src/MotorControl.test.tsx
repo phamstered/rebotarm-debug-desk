@@ -730,3 +730,13 @@ describe("Motor drive fault recovery", () => {
     expect(await terminalOutput("Motor")).toContain("清故障失败或结果未确认");expect(bridge.send).not.toHaveBeenCalled();
   });
 });
+it('copies slight joint3 feedback overshoot into a bounded unarmed draft without sending', async()=>{
+ const bridge=bridgeDouble(capabilities({position_max:[3,3,0,3,3,3,3]}));
+ mount(bridge,{jointState:{name:['joint1','joint2','joint3'],position:[0,0,0.001335]}});await flush();
+ fireEvent.click(screen.getByRole('button',{name:'POS_VEL'}));select(3);
+ fireEvent.click(screen.getByRole('button',{name:'使用当前位置'}));await flush();
+ expect(screen.getByLabelText('joint3 Position · rad')).toHaveValue('0');
+ expect(screen.getByLabelText('安全确认')).not.toBeChecked();
+ expect(bridge.command).not.toHaveBeenCalled();
+ expect(await terminalOutput('Motor')).toContain('目标草稿已调整至边界');
+});

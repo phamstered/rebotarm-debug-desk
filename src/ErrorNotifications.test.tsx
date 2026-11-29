@@ -35,3 +35,12 @@ it('logs initial state silently, only notifies explicit new error transitions an
  v.rerender(<><Status message=""/><ErrorNotifications/></>);v.rerender(<><Status message="new failure"/><ErrorNotifications/></>);expect(screen.getAllByRole('alert')).toHaveLength(1);
  v.rerender(<><Status message="new failure"/><ErrorNotifications/></>);expect(screen.getAllByRole('alert')).toHaveLength(1);
 });
+it('keeps readiness transitions in Terminal without failure popups',async()=>{
+ const after=(await readTerminal(Number.MAX_SAFE_INTEGER)).latest;
+ const v=render(<><Status message=""/><ErrorNotifications/></>);
+ for(const message of ['等待共享 Controller 查询','ControllerManager ListControllers 服务不可用']) {
+  v.rerender(<><Status message={message}/><ErrorNotifications/></>);
+  expect(screen.queryByRole('alert')).toBeNull();
+ }
+ expect((await readTerminal(after)).entries.map(e=>e.level)).toEqual(['info','warn']);
+});

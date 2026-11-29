@@ -616,6 +616,20 @@ impl Runtime {
         let tasks = self.tasks.clone();
         let changed = self.task_changed.clone();
         let origin = self.origin;
+        // UI notification callbacks may block on WebKit. Coalesce them on a
+        // separate worker; they must never stall the 20 ms control watchdog.
+        let (notifications, mut notices) = tokio::sync::watch::channel(());
+        let notification_core = core.clone();
+        tokio::spawn(async move {
+            while notices.changed().await.is_ok() {
+                let Some(core) = notification_core.upgrade() else { break; };
+                if core.lock().unwrap().epoch != epoch { break; }
+                let callback = changed.lock().unwrap().clone();
+                if let Some(callback) = callback {
+                    let _ = tokio::task::spawn_blocking(move || callback()).await;
+                }
+            }
+        });
         tokio::spawn(async move {
             let mut previous = None;
             loop {
@@ -639,9 +653,7 @@ impl Runtime {
                 let snapshot = tasks.snapshot();
                 if snapshot != previous {
                     previous = snapshot;
-                    if let Some(changed) = changed.lock().unwrap().clone() {
-                        changed();
-                    }
+                    notifications.send_replace(());
                 }
                 let Some(transport) = transport else {
                     break;
@@ -2303,6 +2315,12 @@ mod tests {
     async fn native_motor_stream_fixture(v2: bool) {
         let (port, events, seen, server) = fake_bridge().await;
         let hub = Runtime::default();
+        let notifications = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = notifications.clone();
+        hub.set_task_changed(Arc::new(move || {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(350));
+        }));
         let path = std::env::temp_dir().join(super::super::controller_journal::new_id().unwrap()).join("motor.json");
         hub.motor_recovery.restore(&hub.tasks, Ok(path.clone()));
         hub.connect_profile(port, offline_profile("fixture.invalid")).await.unwrap(); seed_idle_activity(&hub).await;
@@ -2328,6 +2346,8 @@ mod tests {
             }
             assert_eq!(hub.request("page-motor",&motor,"control",target.clone(),timeout).await.unwrap().op(),"motor_stream_renewed");
         }
+        assert!(notifications.load(std::sync::atomic::Ordering::SeqCst)>0,
+            "exercise slow UI notifications while native control keeps publishing");
         let before=seen.lock().unwrap().iter().filter(|m|m["op"]==op && m["mode"]==1).count();
         assert!(before>=20,"native must produce substantially more than the 6 page requests: {before}");
         assert!(!seen.lock().unwrap().iter().any(|m|m["mode"]==3));

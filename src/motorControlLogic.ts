@@ -108,3 +108,11 @@ export function hasStopProof(current: MotorControlCapabilities, previous: MotorC
   return current.supported && current.fresh && current.boot_id === previous.boot_id
     && current.disabled_verified === true && advanced && distance < 0x80000000 && current.enabled_joint_mask === 0 && current.lease_id === 0 && current.mode === 3 && !current.switching;
 }
+
+/** Preparing a draft never broadens the firmware command bounds. */
+export function currentPositionDraft(value: number | undefined, min: number, max: number): {position?: string; adjusted?: boolean} {
+  if (!Number.isFinite(value) || !Number.isFinite(min) || !Number.isFinite(max) || min > max) return {};
+  const bounded = Math.max(min, Math.min(max, value!));
+  if (Math.abs(bounded - value!) > 0.1) return {};
+  return {position: String(bounded), adjusted: bounded !== value};
+}

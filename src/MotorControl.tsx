@@ -1,3 +1,4 @@
+import { currentPositionDraft } from "./motorControlLogic";
 import { MotorFaultRecovery, recoveryAvailable } from "./MotorFaultRecovery";
 import { MotorJointTable } from "./MotorJointTable";
 import { TerminalLink } from "./TerminalLink";
@@ -268,9 +269,20 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
     const normalized = normalizeDecimal(value); if (normalized !== null) { edited(); setter(normalized); }
   }
   function useCurrentPositions() {
-    edited(); (drive === "MIT" ? setMitMotors : setPosMotors)(rows => rows.map((row, index) => {
-      const feedback = jointState?.position?.[index]; return row.enabled && Number.isFinite(feedback) ? { ...row, position: String(feedback) } : row;
-    }));
+    edited();
+    const adjusted: string[] = [], unavailable: string[] = [];
+    const next = (drive === "MIT" ? mitMotors : posMotors).map((row, index) => {
+      if (!row.enabled) return row;
+      const feedback = jointState?.position?.[index];
+      if (drive === "MIT") return Number.isFinite(feedback) ? { ...row, position: String(feedback) } : row;
+      const draft = currentPositionDraft(feedback, capsRef.current?.position_min[index] ?? NaN, capsRef.current?.position_max[index] ?? NaN);
+      if (draft.position === undefined) { unavailable.push(`joint${index + 1}`); return {...row, position: ""}; }
+      if (draft.adjusted) adjusted.push(`joint${index + 1} → ${draft.position} rad`);
+      return {...row, position: draft.position};
+    });
+    (drive === "MIT" ? setMitMotors : setPosMotors)(next);
+    if (adjusted.length) setResult(`当前位置轻微超出限位，目标草稿已调整至边界：${adjusted.join("；")}。请核对后重新确认，尚未下发。`);
+    if (unavailable.length) setInputError(`${unavailable.join("、")} 反馈缺失或超出限位超过 0.1 rad，请手动核对目标`);
   }
   async function applyMode() {
     if (!supportConfirmed || !canRunRef.current || busy || !configurationMask) return;
