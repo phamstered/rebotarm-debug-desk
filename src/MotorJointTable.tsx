@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { ActionButton } from "./ActionButton";
 import { jointLabel, type MotorRowInput } from "./motorLogic";
+import { motorPositionDraft } from "./motorLimitLogic";
 import type { MotorRange } from "./motorRangeLogic";
 
 type Props = {
@@ -47,11 +48,12 @@ export function MotorJointTable(props: Props) {
         const range = ranges[index], hasRange = range.min !== null && range.max !== null;
         const sliderMin = range.min ?? 0, sliderMax = range.max ?? 1;
         const sliderValue = hasRange ? Math.max(sliderMin, Math.min(sliderMax, Number(motor.position) || 0)) : 0.5;
+        const draft = motor.enabled && !hold ? motorPositionDraft(motor.position, range, index) : { error: null };
         return <tr key={name} className={motor.enabled ? "selected" : undefined}>
           <td><input type="checkbox" checked={motor.enabled} disabled={selectionLocked} aria-label={`${name} 选择控制`} onChange={event => props.onSelect(index, event.target.checked)} /></td>
           <th scope="row" title={name}>{name}</th>
           <td className="axis-feedback" aria-label={`${name} 实测位置`}>{Number.isFinite(feedback) ? Number(feedback).toFixed(4) : "—"}</td>
-          <td><div className="axis-target"><input type="range" min={sliderMin} max={sliderMax} step="any" disabled={targetLocked || !motor.enabled || hold || !hasRange} value={sliderValue} aria-label={`${name} Position 滑块`} aria-describedby={`motor-range-${index}`} onChange={event => props.onPosition(index, event.target.value)} /><input type="text" inputMode="decimal" disabled={targetLocked || !motor.enabled || hold} value={motor.position} placeholder={posVel ? "请填写" : undefined} aria-label={`${name} Position · rad`} onChange={event => props.onPosition(index, event.target.value)} /></div></td>
+          <td><div className="axis-target"><input type="range" min={sliderMin} max={sliderMax} step="any" disabled={targetLocked || !motor.enabled || hold || !hasRange || draft.correction !== undefined} value={sliderValue} aria-label={`${name} Position 滑块`} aria-invalid={!!draft.error} aria-describedby={`motor-range-${index}`} onChange={event => props.onPosition(index, event.target.value)} /><input type="text" inputMode="decimal" disabled={targetLocked || !motor.enabled || hold} value={motor.position} placeholder={posVel ? "请填写" : undefined} aria-label={`${name} Position · rad`} aria-invalid={!!draft.error} aria-describedby={`motor-range-${index}`} onChange={event => props.onPosition(index, event.target.value)} /></div>{draft.correction !== undefined && <div className="axis-target-correction"><span>目标越界</span><ActionButton disabled={targetLocked} aria-label={`${name} 使用${draft.boundary} ${draft.correction} rad`} onClick={() => props.onPosition(index, String(draft.correction))}>使用{draft.boundary} {draft.correction} rad</ActionButton></div>}</td>
           {posVel && <td><input className="axis-speed" type="text" inputMode="decimal" disabled={targetLocked || !motor.enabled} value={velocityLimits[index] ?? ""} placeholder="请填写" aria-label={`${name} 速度上限 · rad/s`} onChange={event => props.onVelocity(index, event.target.value)} /></td>}
           <td><div className="axis-range">{(["min", "max"] as const).map((bound, i) => <span key={bound}>{i > 0 && <span aria-hidden="true">～</span>}<input type="text" readOnly tabIndex={-1} value={range[bound] === null ? "" : String(range[bound])} placeholder="—" title={range[bound] === null ? range.reason : String(range[bound])} aria-label={`${name} 行程 ${bound}`} /></span>)}</div><small className="axis-range-source" id={`motor-range-${index}`} title={range.reason}>{range.source}{range.reason ? ` · ${range.reason}` : " · rad"}</small></td>
         </tr>;

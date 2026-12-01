@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { BridgeClient } from "./bridge";
 import type { BridgeEnvelope, HardwareStatus, MotorControlCapabilities } from "./types";
 import { createCommandPayload, createDefaultMotors, DEFAULT_JOINT_COUNT, DEFAULT_KD, DEFAULT_KP, DEFAULT_MODE, faultInfo, jointLabel, modes, normalizeDecimal, parseCommandValues, resizeMotors } from "./motorLogic";
-import { motorTargetRange, targetLimitError } from "./motorLimitLogic";
+import { motorPositionDraft, motorTargetRange, targetLimitError } from "./motorLimitLogic";
 import { motorRangeFor, parseMotorUrdfRanges } from "./motorRangeLogic";
 import type { CommandMode, MotorRowInput } from "./motorLogic";
 import { actualDriveMode, acceptMotorEvidence, delayedMotorQuery, controlGate, type MotorEvidenceWatermark, createPosVelPayload, hasStopProof, parsePosVelValues, selectedMotorMask } from "./motorControlLogic";
@@ -68,6 +68,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
   const jointFeedback = useRef(jointState); jointFeedback.current = jointState;
   const hardwareFeedback = useRef(status); hardwareFeedback.current = status;
   const targetRanges = motors.map((_, index) => motorTargetRange(motorRangeFor(modelRanges, jointState?.name?.[index] ?? jointLabel(index), index), capabilities, index));
+  const draftError = mode === 1 ? motors.map((row, index) => row.enabled ? motorPositionDraft(row.position, targetRanges[index], index).error : null).find(Boolean) ?? null : null;
   const configurationMask = drive === "MIT" ? 0x7f : mask;
   const busy = streaming || pending !== null || stopRequested;
   const selectionLocked = pending !== null || stopRequested || !active || controlLocked;
@@ -355,6 +356,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
 
   async function start() {
     if (!canRunRef.current || busy || pendingRef.current) return;
+    if (draftError) { setInputError(draftError); return; }
     if (!armed) { setInputError("请先核对参数并勾选安全确认"); return; }
     const currentGate = !capsRef.current && !legacyConfirmed ? capabilityError || "正在读取驱动能力" : controlGate(capsRef.current, seenV2Ref.current, drive, mask);
     if (currentGate) { setResult(currentGate); return; }
@@ -419,6 +421,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
     if (!canRunRef.current || pendingRef.current || stopRequested || !stream || !streaming || selectionChanged || mode !== 1 || !targetDirty || !armed) return;
     const stopReason = streamInvalid(stream);
     if (stopReason) { void disableRef.current(`更新目标前校验失败：${stopReason}`); return; }
+    if (draftError) { setInputError(draftError); return; }
     const limitError = targetLimitError(motors.map(row => Number(row.position)), mask, targetRanges);
     if (limitError) { setInputError(limitError); return; }
     const current = capsRef.current;
@@ -464,7 +467,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
       {selectionNotice && <div className="motor-selection-notice" role="status">{selectionNotice}</div>}
       {stopRequested && <p className="mode-description">模式选择已锁定：正在等待输出关闭证明；DISABLE 状态本身不代表全部电机输出已核验关闭。请核对现场支撑后点击“停止并 DISABLE”。</p>}
       {posUnavailable && <p className="mode-description">POS_VEL 不可用：{posReason}</p>}
-      {inputError && <p className="error" role="alert">{inputError}</p>}
+      {(draftError || inputError) && <p className="error" role="alert" id="motor-target-error">{draftError || inputError}</p>}
       {streaming && <div className="streaming-indicator"><span />持续控制中 · {drive} / {selectedMode.label} · {appliedCount} 轴{selectionChanged ? ` · 待应用选轴 ${selectedCount} 轴` : ""}{targetDirty ? " · 草稿待提交" : ""}{hasArrivalTarget(streamRef.current?.payload ?? null) && <strong aria-label="目标到位状态" title="针对已下发目标：位置误差 ≤0.01 rad、速度 ≤0.01 rad/s，连续稳定 300 ms；到位后仍保持输出。"> · {arrival === "arrived" ? "已到位·保持中" : arrival === "settling" ? "到位确认中" : arrival === "moving" ? "目标跟踪中" : "到位待核验"}</strong>}</div>}
       {capabilities?.supported && !selectionNotice && !stopRequested && <p className="motor-top-guidance">{!capabilities.disabled_verified ? "先停止并验证输出关闭，才能应用驱动模式" : gate || `实际 ${drive} 已确认`}</p>}
       <MotorFaultRecovery capabilities={capabilities} blocked={!active || controlLocked || streaming || (pending !== null && pending !== "recovering")} pending={pending === "recovering"} onRecover={mask => void recoverFault(mask)} />
@@ -479,7 +482,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
       <label>执行状态<select value={mode} disabled={busy} onChange={event => { edited(); drive === "MIT" ? setMitMode(Number(event.target.value) as CommandMode) : setPosMode(Number(event.target.value) as 0 | 1); }}>{modes.filter(item => item.value !== 3 && (drive === "MIT" || item.value !== 2)).map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
 
       <label className="arm-check"><input type="checkbox" checked={armed} disabled={targetLocked || !!gate} aria-label="安全确认" onChange={event => setArmed(event.target.checked)} />已核对参数及现场安全</label>
-      <div className="control-actions"><ActionButton className="send-command" disabled={targetLocked || !armed || !!gate || (streaming && !targetDirty)} onClick={() => void (streaming ? updateTarget() : start())}>{mainLabel}</ActionButton><ActionButton className="stop-command" onClick={() => void disable("用户点击停止按钮")}>停止并 DISABLE</ActionButton></div>
+      <div className="control-actions"><ActionButton className="send-command" aria-describedby={draftError ? "motor-target-error" : undefined} disabled={targetLocked || !armed || !!gate || !!draftError || (streaming && !targetDirty)} onClick={() => void (streaming ? updateTarget() : start())}>{mainLabel}</ActionButton><ActionButton className="stop-command" onClick={() => void disable("用户点击停止按钮")}>停止并 DISABLE</ActionButton></div>
 
       </div>
       {drive === "MIT" && <div className="command-grid shared-command-grid">{([["Velocity · rad/s", velocity, setVelocity], ["Kp", kp, setKp], ["Kd", kd, setKd], ["Effort · Nm", effort, setEffort]] as const).map(([label, value, setter]) => <label key={label}>{label}<input type="text" inputMode="decimal" disabled={label === "Velocity · rad/s" ? targetLocked : busy} value={value} onChange={event => decimal(event.target.value, setter)} /></label>)}</div>}

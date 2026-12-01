@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { motorTargetRange, targetLimitError } from "./motorLimitLogic";
+import { motorPositionDraft, motorTargetRange, targetLimitError } from "./motorLimitLogic";
 import type { MotorControlCapabilities } from "./types";
 
 const bounds = [[-2.8, 2.8], [-3.14, 0], [-3.14, 0], [-1.87, 1.57], [-1.57, 1.57], [-3.14, 3.14], [-7.804318, 0.497253]];
@@ -36,5 +36,25 @@ describe("Motor page limits", () => {
     expect(range.min).toBeNull();
     expect(targetLimitError([0], 1, [range])).toContain("有效行程不足");
     expect(targetLimitError([0], 0, [range])).toBeNull();
+  });
+});
+
+
+describe("editable Motor target text", () => {
+  const range = { min: -3.13, max: -0.01, source: "URDF ∩ 固件" };
+  it.each(["", "-", ".", "NaN", "Infinity"])("rejects incomplete or nonfinite %s without inventing a correction", value => {
+    expect(motorPositionDraft(value, range, 1)).toEqual({error: "joint2 Position 请填写有限数值"});
+  });
+  it.each(["-3.13", "-0.01", "-1"])("accepts valid endpoints and interior %s", value => {
+    expect(motorPositionDraft(value, range, 1)).toEqual({error: null});
+  });
+  it("offers the nearest boundary for finite out-of-range drafts", () => {
+    expect(motorPositionDraft("0.03", range, 1)).toMatchObject({error: expect.stringContaining("joint2 Position"), correction: -0.01, boundary: "上限"});
+    expect(motorPositionDraft("-3.14", range, 2)).toMatchObject({correction: -3.13, boundary: "下限"});
+  });
+  it("does not invent bounds for legacy unknown ranges or empty intersections", () => {
+    expect(motorPositionDraft("4", unknown, 0)).toEqual({error: null});
+    const empty = motorTargetRange({min: 0, max: 0.01, source: "URDF"}, null, 0);
+    expect(motorPositionDraft("0", empty, 0)).toEqual({error: expect.stringContaining("有效行程不足")});
   });
 });
