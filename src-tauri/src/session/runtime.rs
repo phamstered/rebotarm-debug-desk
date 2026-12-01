@@ -699,7 +699,8 @@ impl Runtime {
                             let failure=match &result {Err(e)=>Some(e.as_str()),Ok(f) if f.op()=="error"=>Some(f.metadata["message"].as_str().unwrap_or("Bridge 拒绝续发")),_=>None};
                             if let Some(error)=failure {
                                 stream.clear();
-                                let event=WireFrame::parse(serde_json::to_vec(&json!({"op":"error","message":format!("Motor 原生续发失败：{error}")})).unwrap().into(),false).unwrap();
+                                let event=WireFrame::parse(serde_json::to_vec(&json!({"op":"error","message":format!("Motor 原生续发失败：{error}"),
+                                    "motor_control":result.as_ref().ok().and_then(|f|f.metadata.get("motor_control"))})).unwrap().into(),false).unwrap();
                                 route(&mut core,event,origin.elapsed().as_millis() as u64);
                             }
                         });

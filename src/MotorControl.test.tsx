@@ -886,7 +886,7 @@ it("preserves firmware HOLD after lease expiry, fences targets and keeps explici
   const sent = bridge.send.mock.calls.length;
   const held = { ...leased, stamp_ns: "1200000000", lease_id: 0, enabled_joint_mask: 1, disabled_verified: false, mode: 0 };
   bridge.setCapabilities(held);
-  await act(async () => bridge.emit({ op: "motor_control_status", motor_control: held }));
+  await act(async () => bridge.emit({ op: "error", message: "lease revoked", motor_control: held }));
   expect(screen.getByText("租约失效 · 本地保持")).toBeVisible();
   await act(async () => bridge.emit({ op: "error", message: "late command rejected" }));
   await act(async () => vi.advanceTimersByTimeAsync(2100));

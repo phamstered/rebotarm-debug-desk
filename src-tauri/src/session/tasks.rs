@@ -928,6 +928,10 @@ impl Tasks {
         request: &Value,
         response: Result<&Value, &str>,
     ) {
+        // Lease-loss rejection may arrive before the unsolicited status push.
+        if let Ok(value) = response {
+            if value["op"] == "error" && value["motor_control"].is_object() { self.observe(epoch, value); }
+        }
         if request["op"] == "joint4_capture" {
             let mut inner = self.inner.lock().unwrap();
             if let Some(task) = inner.task.as_mut().filter(|t| t.owner.epoch == epoch
@@ -2073,6 +2077,17 @@ mod motor_tests {
         tasks.observe(1,&json!({"motor_control":held}));
         tasks.observe(1,&feedback(5,3,2));
         assert!(tasks.snapshot().is_none());
+    }
+    #[test]
+    fn late_command_error_carries_hold_before_the_periodic_status_push() {
+        let (tasks, frame, mut held, id) = v2_started(); let now = Instant::now();
+        assert!(tasks.admit(owner("page-motor",1),&frame,now).unwrap().permit.unwrap()());
+        held["stamp_ns"]=json!("102");held["lease_id"]=json!(0);held["mode"]=json!(0);
+        held["enabled_joint_mask"]=json!(1);held["disabled_verified"]=json!(false);
+        tasks.reply(Some(id),1,&frame,Ok(&json!({"op":"error","message":"lease revoked","motor_control":held})));
+        assert!(tasks.snapshot().unwrap().message.contains("HOLD"));
+        assert!(tasks.poll(1,now+Duration::from_secs(3)).is_none());
+        assert!(tasks.admit(owner("page-motor",1),&frame,now).is_err());
     }
     #[test]
     fn fresh_hold_fences_queued_automatic_disable_but_never_cancels_explicit_stop() {

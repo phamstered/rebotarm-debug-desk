@@ -418,7 +418,13 @@ void MotorControl::request(uint64_t owner, const Tree &request, Send send, std::
     try { impl_->pending->transaction.disable_sequence = impl_->disable_output(); }
     catch (...) { impl_->stop("DISABLE 发布结果未确认，保留停止门禁"); throw; }
   } catch (const std::exception &e) {
-    const auto json = error(id, e.what()); lock.unlock(); send(json, now);
+    auto json = error(id, e.what());
+    // A rejected late frame can beat the periodic status push. Carry the same
+    // readback so clients preserve HOLD before handling the command failure.
+    if (impl_->lease_hold && impl_->connections.count(owner)) {
+      json.pop_back(); json += ",\"motor_control\":" + impl_->capabilities(owner, now) + "}";
+    }
+    lock.unlock(); send(json, now);
   }
 }
 } // namespace easy_debug_bridge

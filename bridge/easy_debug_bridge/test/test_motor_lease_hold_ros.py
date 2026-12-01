@@ -153,7 +153,9 @@ def main(binary):
             assert client.request('motor_command_v2', **frame)['op'] == 'motor_command_v2_ack'
             held = wait_for(lambda: (s if (s := caps())['mode'] == 0 and s['lease_id'] == 0 else None))
             assert held['enabled_joint_mask'] == 1 and not held['disabled_verified']
-            assert client.request('motor_command_v2', **frame)['op'] == 'error'
+            rejected = client.request('motor_command_v2', **frame)
+            assert rejected['op'] == 'error'
+            assert rejected['motor_control']['mode'] == 0 and rejected['motor_control']['lease_id'] == 0, rejected
             observer = wait_for(connect)
             client.socket.close()  # Owner disconnect after HOLD must not drop torque.
             time.sleep(.7)
