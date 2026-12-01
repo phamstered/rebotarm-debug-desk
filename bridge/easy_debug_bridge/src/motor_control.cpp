@@ -89,7 +89,7 @@ struct MotorControl::Impl {
   uint32_t operation_counter{};
   uint64_t generation{}, stream_owner{};
   Time last_command{}, last_broadcast{};
-  bool stop_barrier{}, stopping{}, waiting_first_frame{};
+  bool stop_barrier{}, stopping{}, waiting_first_frame{}, lease_hold{};
   uint64_t stop_boot{}, stop_stamp{};
   std::optional<uint32_t> stop_sequence;
   motor_delivery::Queue replies;
@@ -195,6 +195,7 @@ struct MotorControl::Impl {
     stop_stamp = cache.status.stamp_ns; stop_sequence.reset();
   }
   void stop(const std::string &reason) {
+    if (lease_hold) return; // Only an explicit stopping() may supersede local HOLD.
     revoke(reason);
     try { stop_sequence = disable_output(); } catch (...) { /* Keep the barrier until an explicit retry is proven. */ }
   }
@@ -236,7 +237,14 @@ struct MotorControl::Impl {
     const auto received = motor_delivery::received_at(s.stamp_ns, node.now().nanoseconds(), Clock::now());
     if (!received) { cache.discovered(); cache.have = false; return; }
     const bool boot_changed = cache.status.boot_id && cache.status.boot_id != s.boot_id;
-    if (cache.observe(s, *received)) sync_sequence(s.last_command_sequence, boot_changed);
+    if (cache.observe(s, *received)) {
+      sync_sequence(s.last_command_sequence, boot_changed);
+      if (!stop_barrier && stream_owner && !pending && stream.command &&
+          lease_expiry_hold(cache, *stream.command, Clock::now())) {
+        lease_hold = true;
+        revoke("控制租约已失效；固件已进入本地 HOLD，保留输出及占用；禁止恢复旧目标");
+      }
+    }
   }
   void send_service() {
     auto &p = *pending; auto &t = p.transaction;
@@ -335,7 +343,7 @@ void MotorControl::disconnected(uint64_t owner) {
   impl_->connections.erase(found);
   impl_->replies.erase(owner);
 }
-void MotorControl::stopping() { std::lock_guard<std::mutex> lock(impl_->mutex); impl_->revoke("已请求 DISABLE，撤销模式操作与控制许可"); }
+void MotorControl::stopping() { std::lock_guard<std::mutex> lock(impl_->mutex); impl_->lease_hold = false; impl_->revoke("已请求 DISABLE，撤销模式操作与控制许可"); }
 void MotorControl::disabled_published(uint32_t sequence) { std::lock_guard<std::mutex> lock(impl_->mutex); impl_->stop_sequence = sequence; }
 void MotorControl::request(uint64_t owner, const Tree &request, Send send, std::function<bool()> current) {
   const auto id = request.get<std::string>("request_id", "");
