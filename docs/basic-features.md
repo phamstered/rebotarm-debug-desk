@@ -743,3 +743,8 @@ Motor 状态栏在 `DRIVE`（故障码 7）时提供“清除驱动故障…”�
 - Motor V2 已进入停止/待核验状态后，迟到的发布 ACK 不再覆盖原始超时或取消原因；任务继续保留占用并等待新鲜停止证明。
 
 - joint1 硬件测试可配置最多 50 轮、0.3 rad 等限位内往返半幅、最高 0.2 rad/s 测试速度与 100 Hz 客户端提交。每轮恢复 MIT 并保存完成计数，报告区分实测与请求频率，失败不自动重试；当前 MIT 单轴固件限制仍保留。
+
+
+Manager 自建的 TF 链路独立于 Controller 激活状态：启动/补加载时复用或启动 `robot_feedback_republisher`，从实际 Manager URDF 读取原始反馈 Topic 与夹爪标定；只读转发经过源时间校验的反馈至 `/robot_feedback/tf_joint_states`。自建 `robot_state_publisher` 订阅此 Topic，启用 `ignore_timestamp` 仅绕过旧时间基准节流，源时间准入仍由反馈转发节点负责。所有 Controller 保持原状态，不为显示相机而激活硬件。
+
+旧版应用拥有的 RSP 在无活动命令 Controller 时可迁移；外部 RSP 不改写、不停止。已有反馈发布者必须通过 Topic、参数与标定一致性检查，重复/不完整发布者或未就绪的既有进程会明确拒绝，不重复启动。Manager 停止时只清理本应用按 PID/启动身份记录的 RSP 与反馈转发；时钟异常或源反馈缺失不会伪造 TF。独立 ROS 回归入口：`ROS_DOMAIN_ID=199 python3 src-tauri/tests/test_manager_feedback_ros.py src-tauri/src/manager_remote.py`，仅发布隔离域的合成反馈，不启动控制器或发布电机指令。

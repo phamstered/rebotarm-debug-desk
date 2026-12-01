@@ -93,4 +93,81 @@ class ManagerTests(unittest.TestCase):
             m.stop_manager(Obj(snapshot=lambda:s),dict(expected=s['fingerprint']))
 
 
+
+MICRO = '<robot><link name="base"/><ros2_control name="hw"><hardware><plugin>microros_stm32h723_bridge/MicroRosSystem</plugin><param name="state_topic">/stm32/joint_states</param><param name="gripper_position_scale">-0.008</param><param name="gripper_position_offset">0.004</param></hardware><joint name="gripper_finger_left_joint"/></ros2_control></robot>'
+
+class FeedbackTests(unittest.TestCase):
+    def test_model_calibration_and_missing_gripper(self):
+        p = m.feedback_parameters(MICRO)
+        self.assertEqual((p['gripper_position_scale'], p['gripper_position_offset']), (-.008, .004))
+        self.assertTrue(p['publish_tf_feedback']); self.assertTrue(p['include_gripper'])
+        self.assertEqual(p['output_topic'], '/robot_feedback/joint_states')
+        p = m.feedback_parameters(MICRO.replace('<joint name="gripper_finger_left_joint"/>', ''))
+        self.assertFalse(p['include_gripper']); self.assertEqual(p['gripper_position_scale'], 1.)
+        self.assertIsNone(m.feedback_parameters('<robot/>'))
+
+    def test_invalid_calibration_fails_before_process_changes(self):
+        for replacement in ('nan', 'inf', '0', '1e-15'):
+            with self.assertRaisesRegex(ValueError, 'calibration'):
+                m.feedback_parameters(MICRO.replace('-0.008', replacement))
+        with self.assertRaisesRegex(ValueError, 'calibration'):
+            m.feedback_parameters(MICRO.replace('<param name="gripper_position_scale">-0.008</param>', ''))
+
+    def test_live_compatible_relay_is_reused(self):
+        ros=Obj(feedback_ready=Mock(return_value=True))
+        with patch.object(m.subprocess,'Popen') as spawn:
+            m.ensure_feedback(ros, m.feedback_parameters(MICRO)); spawn.assert_not_called()
+
+    def test_incompatible_relay_is_preserved_and_rejected(self):
+        ros=Obj(feedback_ready=Mock(side_effect=ValueError('calibration differs')))
+        with patch.object(m.subprocess,'Popen') as spawn:
+            with self.assertRaisesRegex(ValueError,'calibration'):
+                m.ensure_feedback(ros, m.feedback_parameters(MICRO))
+            spawn.assert_not_called()
+
+    def test_discovery_delay_never_duplicates_owned_relay(self):
+        ros=Obj(feedback_ready=Mock(side_effect=[False,False]))
+        with patch.object(m,'owned_process',return_value={'pid':12}), patch.object(m.subprocess,'Popen') as spawn:
+            with self.assertRaisesRegex(ValueError,'process exists'):
+                m.ensure_feedback(ros, m.feedback_parameters(MICRO))
+            spawn.assert_not_called()
+
+    def test_external_rsp_kept_and_relay_ensured(self):
+        ros=Obj(description_ready=Mock(return_value=True))
+        with patch.object(m,'owned_process',return_value=None), patch.object(m,'ensure_feedback') as relay, patch.object(m,'stop_state_publisher') as stop, patch.object(m.subprocess,'Popen') as spawn:
+            m.ensure_state_publisher(ros,MICRO)
+            relay.assert_called_once();stop.assert_not_called();spawn.assert_not_called()
+
+    def test_active_commands_prevent_legacy_rsp_migration(self):
+        ros=Obj(description_ready=Mock(return_value=True),snapshot=lambda:dict(controllers=[row('moving','active')]))
+        with patch.object(m,'owned_process',return_value={'pid':12}), patch.object(m,'owned_rsp_uses_feedback',return_value=False), patch.object(m,'ensure_feedback') as relay, patch.object(m,'stop_state_publisher') as stop:
+            with self.assertRaisesRegex(ValueError,'Stop command Controllers'):
+                m.ensure_state_publisher(ros,MICRO)
+            relay.assert_not_called();stop.assert_not_called()
+
+    def test_auxiliary_journal_waits_for_final_executable_identity(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            child=Obj(pid=12,poll=lambda:None)
+            expected=str(Path('/usr/bin/python3').resolve())
+            final=dict(pid=12,start='123',exe=expected,domain='199')
+            with patch.object(m,'cache',return_value=Path(folder)), patch.object(m,'identity',side_effect=[dict(final,exe='/usr/bin/env'),final]), patch.object(m.time,'sleep'):
+                m.record_auxiliary(child,'feedback-process.json','/usr/bin/python3')
+            self.assertEqual(json.loads((Path(folder)/'feedback-process.json').read_text()),final)
+
+    def test_feedback_readiness_checks_both_topics_and_calibration(self):
+        ros=m.Ros.__new__(m.Ros)
+        endpoint=Obj(node_name='robot_feedback_republisher',node_namespace='/')
+        ros.node=Obj(get_publishers_info_by_topic=Mock(return_value=[endpoint]))
+        ros.rclpy=Obj(spin_once=lambda *a,**k:None)
+        expected={'include_gripper':True,'gripper_position_scale':-.008,'output_topic':'/robot_feedback/joint_states'}
+        def value(v):
+            return Obj(type=1 if isinstance(v,bool) else 3 if isinstance(v,float) else 4, bool_value=v, double_value=v, string_value=v)
+        ros.params=Mock(return_value=[value(v) for v in expected.values()])
+        self.assertTrue(ros.feedback_ready(expected))
+        ros.params.return_value[1]=value(.008)
+        with self.assertRaisesRegex(ValueError,'calibration/topics differ'):ros.feedback_ready(expected)
+        ros.node.get_publishers_info_by_topic.return_value=[endpoint,endpoint]
+        with self.assertRaisesRegex(ValueError,'Multiple'):ros.feedback_ready(expected)
+
 if __name__=='__main__':unittest.main()
