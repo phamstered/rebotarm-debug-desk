@@ -870,3 +870,31 @@ describe("Motor target draft admission", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("超过页面目标范围");
   });
 });
+
+it("preserves firmware HOLD after lease expiry, fences targets and keeps explicit DISABLE", async () => {
+  vi.useFakeTimers();
+  const current = capabilities({ control_modes: Array(7).fill("POS_VEL") });
+  const { bridge, props, rerender } = mount(bridgeDouble(current)); await flush(); select();
+  fireEvent.click(screen.getByRole("button", { name: "POS_VEL" }));
+  fireEvent.change(screen.getByLabelText("joint1 Position · rad"), { target: { value: "0.3" } });
+  fireEvent.change(screen.getByLabelText("joint1 速度上限 · rad/s"), { target: { value: "0.2" } });
+  const leased = { ...current, owner_source_id: "5", lease_id: 9, selected_joint_mask: 1, stamp_ns: "1100000000" };
+  bridge.command.mockResolvedValueOnce({ op: "motor_control_lease_ack", motor_control: leased })
+    .mockResolvedValueOnce({ op: "motor_command_v2_ack", sequence: 42 });
+  arm(); start("执行目标并保持"); await flush();
+  await act(async () => vi.advanceTimersByTimeAsync(50));
+  const sent = bridge.send.mock.calls.length;
+  const held = { ...leased, stamp_ns: "1200000000", lease_id: 0, enabled_joint_mask: 1, disabled_verified: false, mode: 0 };
+  bridge.setCapabilities(held);
+  await act(async () => bridge.emit({ op: "error", message: "lease revoked", motor_control: held }));
+  expect(screen.getByText("租约失效 · 本地保持")).toBeVisible();
+  await act(async () => bridge.emit({ op: "error", message: "late command rejected" }));
+  await act(async () => vi.advanceTimersByTimeAsync(2100));
+  expect(bridge.send).toHaveBeenCalledTimes(sent);
+  expect(bridge.command).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("button", { name: "执行目标并保持" })).toBeDisabled();
+  rerender(<MotorControl {...props} active={false} />); await flush();
+  expect(bridge.command).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: "停止并 DISABLE" })); await flush();
+  expect(bridge.command).toHaveBeenLastCalledWith(expect.objectContaining({ op: "joint_command", mode: 3 }));
+});

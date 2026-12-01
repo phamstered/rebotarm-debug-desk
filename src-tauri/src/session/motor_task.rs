@@ -111,6 +111,8 @@ impl Context {
 pub struct Motor {
     pub identity: String,
     pub last_command: Instant,
+    pub lease_hold: bool,
+    pub explicit_stop: bool,
     stop: Option<Stop>,
     pub v2: Option<super::motor_v2_task::Operation>,
     pub requires_control_status: bool,
@@ -130,9 +132,17 @@ impl Motor {
     pub fn for_confirmation(context: Option<&Context>, epoch: u64, now: Instant) -> Option<Self> {
         context.filter(|c| c.epoch == epoch).map(|c| Self {
             identity: c.identity.clone(),
-            last_command: now,
+            last_command: now, lease_hold: false, explicit_stop: false,
             stop: None, v2: None, requires_control_status: c.control_seen, bound_control: None,
         })
+    }
+    pub fn observe_hold(&mut self, context: Option<&Context>, now: Instant) -> bool {
+        if !self.explicit_stop && self.v2.as_ref().is_some_and(|op|
+            op.lease_expiry_hold(context.and_then(|c| c.control.as_ref()), now)) {
+            self.lease_hold = true;
+            self.stop = None;
+        }
+        self.lease_hold
     }
     pub fn clear_confirmation(&mut self) {
         self.stop = None;
@@ -150,7 +160,7 @@ impl Motor {
         }
         Ok(Self {
             identity: context.identity.clone(),
-            last_command: now,
+            last_command: now, lease_hold: false, explicit_stop: false,
             stop: None, v2: None, requires_control_status: context.control_seen,
             bound_control: context.control.as_ref().and_then(|e|e.value["control_epoch"].as_u64()
                 .and_then(|epoch|u32::try_from(epoch).ok()).map(|epoch|(e.boot.clone(),epoch))),
@@ -200,6 +210,7 @@ impl Motor {
         context.is_some_and(|c| c.epoch == epoch && c.identity == self.identity)
     }
     pub fn stopping(&mut self, context: Option<&Context>, epoch: u64, now: Instant) {
+        self.lease_hold = false;
         if !self.matches(context, epoch) {
             return;
         }

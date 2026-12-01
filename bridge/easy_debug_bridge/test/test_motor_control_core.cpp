@@ -94,7 +94,29 @@ static void check_fault_recovery() {
     assert(!t.confirmed(bad,now));
   }
 }
+static void check_expired_lease_hold() {
+  const auto now = Clock::now(); Cache cache; auto s = fixture();
+  s.control_modes[0]=pos_vel;s.owner_source_id=55;s.selected_joint_mask=1;
+  s.enabled_joint_mask=1;s.mode=0;s.disabled_verified=false;cache.observe(s,now);
+  Command command;command.boot=s.boot_id;command.epoch=s.control_epoch;command.source=55;
+  command.lease=9;command.mask=1;command.mode=1;
+  assert(lease_expiry_hold(cache,command,now));
+  cache.status.fault_code=11;assert(lease_expiry_hold(cache,command,now));cache.status.fault_code=0;
+  assert(rejects([&]{validate_command(cache,command,now);})); // HOLD never renews a lease.
+  for(int i=0;i<12;++i) {
+    auto bad=cache;
+    if(i==0)bad.have=false;if(i==1)bad.status.mode=1;if(i==2)bad.status.lease_id=9;
+    if(i==3)bad.status.owner_source_id=56;if(i==4)bad.status.boot_id++;
+    if(i==5)bad.status.control_epoch++;if(i==6)bad.status.enabled_joint_mask=0;
+    if(i==7)bad.status.selected_joint_mask=2;if(i==8)bad.status.fault_code=7;
+    if(i==9)bad.status.switching=true;if(i==10)bad.status.disabled_verified=true;
+    if(i==11)bad.status.control_modes[0]=mit;
+    assert(!lease_expiry_hold(bad,command,now));
+  }
+  assert(!lease_expiry_hold(cache,command,now+std::chrono::seconds(2)));
+}
 int main() {
+  check_expired_lease_hold();
   check_fault_recovery();
   check_motor_delivery();
   check_command_stream();

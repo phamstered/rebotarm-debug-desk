@@ -191,6 +191,7 @@ fn stopped(task: &Task) -> bool {
     matches!(task.snapshot.phase, Phase::Stopping | Phase::Uncertain)
 }
 fn stop(task: &mut Task, reason: &str) {
+    if task.motor.as_ref().is_some_and(|m| m.lease_hold) { return; }
     if !stopped(task) {
         task.stop_pending = true;
     }
@@ -718,6 +719,7 @@ impl Tasks {
                     && task.snapshot.kind == Kind::Position
                     && message["command_id"] == task.snapshot.command_id);
             if cancel {
+                if let Some(motor) = &mut task.motor { motor.lease_hold = false; motor.explicit_stop = true; }
                 if task.finite_terminal.is_none() && !task.motor_terminal && !task.leased_terminal {
                     if let Some(control)=&mut task.controller {control.request();}
                     stop(task, "已请求停止，等待 Bridge 确认任务终态");
@@ -926,6 +928,10 @@ impl Tasks {
         request: &Value,
         response: Result<&Value, &str>,
     ) {
+        // Lease-loss rejection may arrive before the unsolicited status push.
+        if let Ok(value) = response {
+            if value["op"] == "error" && value["motor_control"].is_object() { self.observe(epoch, value); }
+        }
         if request["op"] == "joint4_capture" {
             let mut inner = self.inner.lock().unwrap();
             if let Some(task) = inner.task.as_mut().filter(|t| t.owner.epoch == epoch
@@ -1161,6 +1167,15 @@ impl Tasks {
         if let Some(context) = &mut inner.motor_context {
             context.observe(epoch, message, Instant::now());
         }
+        let context = inner.motor_context.clone();
+        if let Some(task) = inner.task.as_mut().filter(|t| t.owner.epoch == epoch && t.sent && !t.motor_terminal) {
+            if task.motor.as_mut().is_some_and(|motor| motor.observe_hold(context.as_ref(), Instant::now())) {
+                task.snapshot.phase = Phase::Uncertain;
+                task.snapshot.message = "控制租约已失效；固件本地 HOLD，保留输出及占用；禁止恢复旧目标，关闭输出需显式操作".into();
+                task.stop_pending = false;
+                task.inflight = None; // Fence an automatic DISABLE queued before HOLD arrived.
+            }
+        }
         if inner.task.as_ref().and_then(|task|task.controller.as_ref())
             .is_some_and(|control|control.confirmed(inner.motor_context.as_ref(),Instant::now())) {
             finite_complete(&mut inner, super::controller_stop::Outcome::Disabled);
@@ -1265,6 +1280,7 @@ impl Tasks {
                 permit:Arc::new(move || tasks.inner.lock().unwrap().task.as_ref().is_some_and(|t|t.snapshot.id==ticket && t.inflight==Some(action))) });
         }
         if task.snapshot.kind == Kind::Motor {
+            if task.motor.as_ref().is_some_and(|motor| motor.lease_hold) { return None; }
             if !task
                 .motor
                 .as_ref()
@@ -2035,6 +2051,73 @@ mod motor_tests {
         tasks.reply(admission.ticket,1,&request,Ok(&reply)); tasks.observe(1,&reply);
         let frame = json!({"op":"motor_command_v2","boot_id":"99","control_epoch":7,"active_joint_mask":1,"control_mode":"POS_VEL","lease_id":12,"mode":1,"confirmation":"ARMED"});
         (tasks, frame, leased, admission.ticket.unwrap())
+    }
+    #[test]
+    fn expired_lease_hold_fences_targets_retains_occupancy_and_requires_explicit_disable() {
+        let (tasks, frame, mut held, _) = v2_started(); let now = Instant::now();
+        let first = tasks.admit(owner("page-motor",1), &frame, now).unwrap();
+        assert!(first.permit.unwrap()());
+        held["stamp_ns"]=json!("102"); held["lease_id"]=json!(0); held["mode"]=json!(0);
+        held["enabled_joint_mask"]=json!(1); held["disabled_verified"]=json!(false);
+        tasks.observe(1,&json!({"motor_control":held}));
+        assert!(tasks.snapshot().unwrap().message.contains("HOLD"));
+        assert!(tasks.admit(owner("page-motor",1),&frame,now).is_err());
+        tasks.lost(None,"late stream error / window loss");
+        assert!(tasks.poll(1,now+Duration::from_secs(30)).is_none());
+        assert!(tasks.migration("page-motor").is_err());
+        held["stamp_ns"]=json!("103");held["fault_code"]=json!(11);
+        tasks.observe(1,&json!({"motor_control":held}));
+        assert!(tasks.poll(1,now+Duration::from_secs(60)).is_none());
+        let command=json!({"op":"joint_command","mode":3});
+        let stop=tasks.admit(owner("page-motor",1),&command,Instant::now()).unwrap();
+        assert!(stop.permit.unwrap()());
+        tasks.reply(stop.ticket,1,&command,Ok(&json!({"op":"joint_command_ack","mode":3,"sequence":5})));
+        held["stamp_ns"]=json!("104");held["mode"]=json!(3);held["enabled_joint_mask"]=json!(0);
+        held["disabled_verified"]=json!(true);held["last_command_sequence"]=json!(5);
+        tasks.observe(1,&json!({"motor_control":held}));
+        tasks.observe(1,&feedback(5,3,2));
+        assert!(tasks.snapshot().is_none());
+    }
+    #[test]
+    fn late_command_error_carries_hold_before_the_periodic_status_push() {
+        let (tasks, frame, mut held, id) = v2_started(); let now = Instant::now();
+        assert!(tasks.admit(owner("page-motor",1),&frame,now).unwrap().permit.unwrap()());
+        held["stamp_ns"]=json!("102");held["lease_id"]=json!(0);held["mode"]=json!(0);
+        held["enabled_joint_mask"]=json!(1);held["disabled_verified"]=json!(false);
+        tasks.reply(Some(id),1,&frame,Ok(&json!({"op":"error","message":"lease revoked","motor_control":held})));
+        assert!(tasks.snapshot().unwrap().message.contains("HOLD"));
+        assert!(tasks.poll(1,now+Duration::from_secs(3)).is_none());
+        assert!(tasks.admit(owner("page-motor",1),&frame,now).is_err());
+    }
+    #[test]
+    fn fresh_hold_fences_queued_automatic_disable_but_never_cancels_explicit_stop() {
+        for explicit in [false, true] {
+            let (tasks,frame,mut held,_)=v2_started();let now=Instant::now();
+            assert!(tasks.admit(owner("page-motor",1),&frame,now).unwrap().permit.unwrap()());
+            let permit = if explicit {
+                tasks.admit(owner("page-motor",1),&json!({"op":"joint_command","mode":3}),now).unwrap().permit.unwrap()
+            } else {
+                tasks.poll(1,now+Duration::from_millis(300)).unwrap().permit
+            };
+            held["stamp_ns"]=json!("102");held["lease_id"]=json!(0);held["mode"]=json!(0);
+            held["enabled_joint_mask"]=json!(1);held["disabled_verified"]=json!(false);
+            tasks.observe(1,&json!({"motor_control":held}));
+            assert_eq!(permit(),explicit);
+            assert_eq!(tasks.inner.lock().unwrap().task.as_ref().unwrap().motor.as_ref().unwrap().lease_hold,!explicit);
+        }
+    }
+    #[test]
+    fn expired_lease_alone_wrong_identity_or_drive_fault_does_not_prove_hold() {
+        for (key,value) in [("mode",json!(1)),("boot_id",json!("100")),("control_epoch",json!(8)),
+            ("owner_source_id",json!("43")),("selected_joint_mask",json!(2)),("enabled_joint_mask",json!(0)),
+            ("fault_code",json!(7)),("fresh",json!(false))] {
+            let (tasks,frame,mut held,_)=v2_started();let now=Instant::now();
+            assert!(tasks.admit(owner("page-motor",1),&frame,now).unwrap().permit.unwrap()());
+            held["stamp_ns"]=json!("102");held["lease_id"]=json!(0);held["mode"]=json!(0);
+            held["enabled_joint_mask"]=json!(1);held["disabled_verified"]=json!(false);held[key]=value;
+            tasks.observe(1,&json!({"motor_control":held}));
+            assert!(!tasks.inner.lock().unwrap().task.as_ref().unwrap().motor.as_ref().unwrap().lease_hold,"{key}");
+        }
     }
     #[test]
     fn fault_recovery_replaces_only_owned_stopped_motor_and_retains_lock_until_proof() {

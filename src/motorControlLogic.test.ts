@@ -1,4 +1,4 @@
-import { currentPositionDraft } from "./motorControlLogic";
+import { isLeaseExpiryHold, currentPositionDraft } from "./motorControlLogic";
 import { describe, expect, it } from "vitest";
 import { createDefaultMotors } from "./motorLogic";
 import { actualDriveMode, acceptMotorEvidence, delayedMotorQuery, controlGate, createPosVelPayload, hasStopProof, parsePosVelValues } from "./motorControlLogic";
@@ -67,4 +67,18 @@ it('prepares bounded current-position drafts without widening command limits',()
  for(const value of [0.101,NaN,Infinity,undefined]) expect(currentPositionDraft(value,-3.14,0)).toEqual({});
  expect(currentPositionDraft(0,NaN,0)).toEqual({});
  const {rows,velocities}=inputs();rows[0].position='3.01';expect(parsePosVelValues(rows,velocities,caps,1).error).toContain('Position');
+});
+
+it("recognizes only a fresh matching lease-expiry HOLD, never mere zero lease", () => {
+  const payload = createPosVelPayload(1, parsePosVelValues(inputs().rows, inputs().velocities, caps, 1).values!, caps);
+  const held = { ...caps, lease_id: 0, enabled_joint_mask: 1, mode: 0, disabled_verified: false };
+  expect(isLeaseExpiryHold(held, payload)).toBe(true);
+  expect(isLeaseExpiryHold({ ...held, fault_code: 11 }, payload)).toBe(true);
+  for (const patch of [{ fresh: false }, { age_ms: 1000 }, { supported: false }, { protocol_version: 1 },
+    { boot_id: "other" }, { control_epoch: 99 }, { owner_source_id: "other" }, { lease_id: 10 },
+    { mode: 1 }, { mode: 3 }, { enabled_joint_mask: 0 }, { enabled_joint_mask: 3 }, { selected_joint_mask: 2 },
+    { verified_joint_mask: 0 }, { switching: true }, { disabled_verified: true }, { fault_code: 7 }, { fault_code: 6 }]) {
+    expect(isLeaseExpiryHold({ ...held, ...patch }, payload), JSON.stringify(patch)).toBe(false);
+  }
+  expect(isLeaseExpiryHold(held, { ...payload, lease_id: 0 })).toBe(false);
 });

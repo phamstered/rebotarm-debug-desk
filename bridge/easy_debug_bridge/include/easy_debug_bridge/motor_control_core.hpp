@@ -89,6 +89,17 @@ struct Command {
   uint8_t mode{};
   std::array<float, 7> position{}, velocity_limit{};
 };
+// A revoked lease grants no new movement. Preserve only an already-enabled,
+// identity-matched local firmware watchdog HOLD, never a pending enable.
+inline bool lease_expiry_hold(const Cache &cache, const Command &command, Time now) {
+  const auto &s = cache.status;
+  return cache.fresh(now) && command.lease && command.source && mask_valid(command.mask) &&
+      s.boot_id == command.boot && s.control_epoch == command.epoch &&
+      s.owner_source_id == command.source && s.lease_id == 0 && s.mode == 0 &&
+      !s.switching && !s.disabled_verified && (s.fault_code == 0 || s.fault_code == 11) &&
+      s.selected_joint_mask == command.mask && s.enabled_joint_mask == command.mask &&
+      s.actual(command.mask, pos_vel);
+}
 inline void validate_command(const Cache &cache, const Command &command, Time now) {
   cache.require_identity(command.boot, command.epoch, now);
   const auto &s = cache.status;
