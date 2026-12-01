@@ -41,3 +41,16 @@ export function targetLimitError(positions: number[], mask: number, ranges: Moto
   }
   return null;
 }
+
+/** Validate the editable text without silently changing the requested target. */
+export function motorPositionDraft(value: string, range: MotorRange, axis: number): { error: string | null; correction?: number; boundary?: "上限" | "下限" } {
+  if (!value.trim() || !Number.isFinite(Number(value))) return { error: `joint${axis + 1} Position 请填写有限数值` };
+  const position = Number(value);
+  const error = targetLimitError([position], 1, [range]);
+  if (!error) return { error: null };
+  const namedError = error.replace(/^joint1 /, `joint${axis + 1} `);
+  if (range.min != null && range.max != null) {
+    return { error: namedError, correction: position < range.min ? range.min : range.max, boundary: position < range.min ? "下限" : "上限" };
+  }
+  return { error: namedError };
+}

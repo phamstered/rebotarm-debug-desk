@@ -71,3 +71,8 @@
 }
 .motor-axis-table .axis-range > span:last-child input { text-align: left; }
 .motor-toolbar-primary > label:not(.arm-check) { white-space: nowrap; }
+
+.axis-target input[aria-invalid="true"] { border-color: var(--danger, #f3a394); }
+.axis-target input[type="range"][aria-invalid="true"] { opacity: 0.35; }
+.axis-target-correction { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 5px; color: var(--danger, #f3a394); font-size: 12px; }
+.axis-target-correction button { min-height: 28px; padding: 3px 8px; font-size: 12px; color: inherit; background: #102630; border: 1px solid #355566; border-radius: 6px; }
