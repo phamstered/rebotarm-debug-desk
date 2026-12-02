@@ -212,7 +212,7 @@ export async function exercise(link, drive, plan, range, boot, record, rate = 50
       record('target', { drive, target, actual: link.health(boot).position, position_tolerance_rad: 0.01, velocity_tolerance_rad_s: 0.01, hold_ms: now() - settledAt, max_hold_error: maxHoldError, elapsed_ms: now() - started });
     }
     if (streamError) throw streamError;
-    const observed = link.wire.slice(before).filter(x => x.topic === fields[drive === 'MIT' ? 2 : 3]);
+    const observed = link.wire.slice(before).filter(x => x.topic === fields[drive === 'MIT' ? 4 : 3]);
     fail(observed.length > 30 && observed.every(x => x.mode === 1), 'Missing ROS frames or unexpected DISABLE');
     for (let i = 1; i < observed.length; i++) fail(((observed[i].sequence - observed[i - 1].sequence) >>> 0) > 0 && ((observed[i].sequence - observed[i - 1].sequence) >>> 0) < 0x80000000, 'Sequence did not advance');
     record('stream', { drive, frames, observed_frames: observed.length, requested_hz: rate, measured_hz: (frames - 1) * 1000 / (last - first), duration_ms: last - first, max_send_gap_ms: maxGap, max_ack_ms: maxAckMs });

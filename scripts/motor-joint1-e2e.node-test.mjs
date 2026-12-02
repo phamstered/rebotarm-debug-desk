@@ -63,7 +63,7 @@ class FakeLink {
       Object.assign(this.c,{mode:p.mode,enabled_joint_mask:p.mode===3?0:1,disabled_verified:p.mode===3,last_command_sequence:this.seq});
       if(p.mode===3) { this.c.lease_id=0; if(this.failStop) this.c.disabled_verified=false; }
       else { if(this.breakStream) throw new Error('injected control failure'); this.position=p.position[0]; }
-      this.wire.push({topic:p.op==='joint_command'?'/stm32/joint_commands':'/stm32/joint_commands_v2',mode:p.mode,sequence:this.seq});
+      this.wire.push({topic:p.op==='joint_command'?(p.mode===3?'/stm32/joint_commands':'/stm32/joint_commands_masked'):'/stm32/joint_commands_v2',mode:p.mode,sequence:this.seq});
       const sequence=this.seq;
       if(this.ackDelay && p.mode!==3) await new Promise(resolve=>setTimeout(resolve,this.ackDelay));
       return {op:p.op==='joint_command'?'joint_command_ack':'motor_command_v2_ack',sequence};
@@ -92,6 +92,10 @@ test('orchestrates MIT and POS_VEL movement, hold, continuous retarget and final
   assert.equal(report.events.filter(x=>x.phase==='target').length,6);
   assert.deepEqual(report.events.filter(x=>x.phase==='mode').map(x=>x.drive),['MIT','POS_VEL','MIT']);
   assert.equal(report.final_disabled_verified,true); assert.equal(link.c.mode,3);
+  const streams=report.events.filter(x=>x.phase==='stream');
+  assert.deepEqual(streams.map(x=>x.drive),['MIT','POS_VEL']);
+  assert.ok(streams.every(x=>x.observed_frames>30));
+  assert.ok(!link.wire.some(x=>x.topic==='/stm32/joint_commands' && x.mode!==3));
   assert.ok(link.requests.filter(p=>p.mode===1).every(p=>p.active_joint_mask===1));
 }));
 
