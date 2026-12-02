@@ -29,7 +29,7 @@ struct Status {
   uint8_t operation_state{}, mode{};
   uint16_t fault_code{}, error_code{}, reject_code{};
   bool valid() const {
-    if ((protocol_version != 2 && protocol_version != 3) || !boot_id || !stamp_ns || mode > 3 || operation_state > 4 ||
+    if ((protocol_version != 2 && protocol_version != 3 && protocol_version != 4) || !boot_id || !stamp_ns || mode > 3 || operation_state > 4 ||
         ((selected_joint_mask | enabled_joint_mask | verified_joint_mask | pos_vel_supported_mask) & ~all_joints)) return false;
     for (size_t i = 0; i < 7; ++i) {
       if (control_modes[i] > pos_vel || !std::isfinite(velocity_limit_max[i]) ||
@@ -40,7 +40,7 @@ struct Status {
   }
   bool disabled() const { return disabled_verified && mode == disable && !enabled_joint_mask && !lease_id && !switching; }
   bool recovery_ready() const {
-    return protocol_version == 3 && mode == disable && !enabled_joint_mask && !lease_id && !switching && fault_code == 7;
+    return (protocol_version == 3 || protocol_version == 4) && mode == disable && !enabled_joint_mask && !lease_id && !switching && fault_code == 7;
   }
   bool actual(uint32_t mask, uint8_t requested_mode) const {
     if (!mask_valid(mask) || (mask & verified_joint_mask) != mask) return false;
@@ -77,6 +77,18 @@ struct Cache {
     require_fresh(now);
     if (!boot || status.boot_id != boot || status.control_epoch != epoch)
       throw std::runtime_error("固件 boot_id 或 control_epoch 已变化，请重新确认");
+  }
+  bool mit_masked_supported(Time now) const {
+    return fresh(now) && status.protocol_version == 4;
+  }
+  bool mit_masked_route(uint32_t mask, bool compiled, Time now) const {
+    if (!mask_valid(mask)) throw std::runtime_error("MIT 关节掩码无效");
+    const bool masked = compiled && mit_masked_supported(now);
+    if (!masked && mask != all_joints)
+      throw std::runtime_error("单轴/部分轴 MIT 需要支持 JointCommandMasked 的 Bridge 与协议 v4 固件，请升级");
+    if (masked && !status.disabled() && status.selected_joint_mask != mask)
+      throw std::runtime_error("MIT 更改所选轴需先停止并核验输出关闭");
+    return masked;
   }
   bool mit_allowed(Time now) const {
     return !seen || (fresh(now) && !status.switching && !status.fault_code && !status.error_code && status.operation_state != 1 &&

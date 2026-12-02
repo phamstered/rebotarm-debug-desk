@@ -755,3 +755,11 @@ TRACK 目标文本在编辑时即校验有限数值及当前页面有效范围�
 保持由固件执行，使用进入 HOLD 时锁存的实测位置，不是继续追踪断流前尚未到达的目标。100 ms 断流保护和 500 ms 通信故障锁存不变。用户仍可明确点击“停止并 DISABLE”；只有新鲜输出关闭证明才能完成任务。恢复运动不能复用失效许可；通信故障锁存按固件既有恢复流程处理。
 
 此处理限于当前会话中已确认的固件 HOLD。尚未完成使能、仅看到零租约、无新鲜回读或身份不匹配不能证明保持；这些路径、应用重启后的恢复路径以及显式停止仍沿用原保护流程。驱动故障、CAN/编码器反馈失效等固件硬件保护不被屏蔽。需要同时更新桌面端和 Bridge；仅更新界面无法阻止旧 Bridge 关闭输出。
+
+### MIT 关节掩码（协议 v4）
+
+桌面 `joint_command` 请求沿用 `active_joint_mask`。配套 Bridge 将 MIT 非 DISABLE 指令发布为 `JointCommandMasked` 到配置的 command_topic 加 `_masked` 后缀；bit 0–6 对应 joint1–joint7。未选中通道的 position/velocity/kp/kd/effort 必须为零，选中轴允许目标位置为零。
+
+固件版本通过原有 `MotorControlStatus.protocol_version=4` 宣告；状态消息布局保持不变。固件只对掩码内的轴发送使能和控制帧，TRACK 超时进入 HOLD 后保留掩码，MIT 运行及 HOLD 的 selected_joint_mask 返回该选择。改变掩码或由旧 Topic 接管须先完成显式 DISABLE 与新鲜读回确认。故障保护和全局 DISABLE 不受掩码限制。
+
+旧 JointCommand 消息及 Topic 仍为整组控制，不能靠清零未选中通道模拟选择。旧固件或未编译新消息的 Bridge 对部分轴 MIT 明确拒绝；不静默回退整组使能。消息包、Bridge 与 MCU 固件必须配套升级。现有整组 ros2_control 发布者保持兼容。

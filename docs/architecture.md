@@ -352,3 +352,7 @@ Manager startup/load ensures a companion robot_state_publisher before reporting 
 WebView 每 50 ms 确认已提交的参数快照；安装版 Rust 在首帧 ACK 后每 20 ms 续发当前目标到 Bridge。原生独立保留 250 ms 页面确认截止时间，续发与 ACK 不延长该期限；更新目标使旧排队帧及旧回执失效，停止/离开页面/重连清空快照，不自动恢复。原生每帧仍经过任务与固件证据准入，最多 8 帧在途，队列拥塞时不无限积压。Bridge 对有效 POS_VEL 指令进行校验并保存至当前连接的内存流。ROS 侧 20 ms 定时器续发同一目标，以隔离页面与 SSH 调度抖动。每一帧都重新检查硬件新鲜度、订阅者、boot/epoch/lease/来源/掩码与参数，并使用新的 sequence。该流与 DISABLE、断开及模式撤销共用互斥锁；撤销会清除快照，停止之后不能排入旧目标。客户端 250 ms 超时与固件 100 ms 看门狗分别保留；本机发布不刷新客户端计时。快照不持久化、不跨重连恢复，不自动续租。
 
 POS_VEL lease-expiry HOLD is recognized independently by the Bridge command snapshot, the native Motor operation and the page's applied payload. Fresh identity/mask/mode/enable readback is required before entering this state. The Bridge revokes retained frames and keeps its stop barrier; the native task stays occupied with renewal disabled. Automatic late-error/timeout cleanup cannot supersede this latched HOLD, while explicit DISABLE still fences it and requires fresh output-off proof. No new ROS message or lease is created; holding remains local to the MCU. This does not change unknown-state or restart recovery, pending-enable protection, or hardware fault shutdown.
+
+### MIT 选择轴传递
+
+Motor 请求中的 active_joint_mask 经 Bridge 转为新增 JointCommandMasked，经 `_masked` Topic 到 MCU，再用于 CAN 使能及控制循环。协议 v4 使用既有 MotorControlStatus 宣告能力；旧 JointCommand 保留整组 Controller 链路。Bridge 在缺少新固件/消息支持时拒绝部分轴 MIT。HOLD 保留先前掩码，改变选择须经显式停止反馈确认。

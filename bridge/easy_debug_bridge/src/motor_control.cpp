@@ -327,6 +327,10 @@ void MotorControl::require_mit() const {
   if (impl_->pending || impl_->stream_owner || impl_->stop_barrier || !impl_->cache.mit_allowed(Clock::now()))
     throw std::runtime_error("旧控制链路需要整组读回确认 MIT、无 V2 占用且输出停止已核验");
 }
+bool MotorControl::mit_masked_route(uint32_t mask, bool compiled) const {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->cache.mit_masked_route(mask, compiled, Clock::now());
+}
 void MotorControl::connected(uint64_t owner, Send send) {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   std::random_device random; uint64_t identity;

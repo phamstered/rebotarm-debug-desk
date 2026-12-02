@@ -120,7 +120,7 @@ export function currentPositionDraft(value: number | undefined, min: number, max
 /** Expired grants never authorize new motion; this only recognizes local HOLD. */
 export function isLeaseExpiryHold(current: MotorControlCapabilities | null, payload: BridgeEnvelope): boolean {
   if (!current || !current.supported || !current.fresh || current.age_ms >= 1000 ||
-      ![2, 3].includes(current.protocol_version) || payload.op !== "motor_command_v2" ||
+      ![2, 3, 4].includes(current.protocol_version) || payload.op !== "motor_command_v2" ||
       !Number.isInteger(payload.lease_id) || Number(payload.lease_id) <= 0) return false;
   const mask = Number(payload.active_joint_mask);
   return Number.isInteger(mask) && mask > 0 && (mask & ~127) === 0 &&

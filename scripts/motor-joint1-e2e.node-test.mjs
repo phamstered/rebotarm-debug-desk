@@ -11,7 +11,7 @@ test('arrival uses inclusive 0.01 rad and 0.01 rad/s, not the old 0.03 rad band'
   for (const [q,v] of [[0.010001,0],[-0.010001,0],[0.019,0],[0,0.010001],[0,-0.010001],[NaN,0],[0,Infinity]]) assert.equal(arrivalSatisfied(q,0,v),false);
 });
 const xml = '<robot name="test"><joint name="joint1" type="revolute"><limit lower="-2.8" upper="2.8" velocity="1"/></joint><ros2_control><joint name="joint1"/></ros2_control></robot>';
-const caps = () => ({ supported: true, fresh: true, age_ms: 250, protocol_version: 3, boot_id: '1', control_epoch: 1, stamp_ns: '1', source_id: '2', owner_source_id: '0', lease_id: 0, selected_joint_mask: 0, enabled_joint_mask: 0, verified_joint_mask: 127, pos_vel_supported_mask: 127, mode: 3, fault_code: 0, error_code: 0, reject_code: 0, disabled_verified: true, switching: false, control_modes: Array(7).fill('MIT'), position_min: [-2.7], position_max: [2.7], velocity_limit_max: [1], last_command_sequence: 0 });
+const caps = () => ({ supported: true, fresh: true, age_ms: 250, protocol_version: 4, boot_id: '1', control_epoch: 1, stamp_ns: '1', source_id: '2', owner_source_id: '0', lease_id: 0, selected_joint_mask: 0, enabled_joint_mask: 0, verified_joint_mask: 127, pos_vel_supported_mask: 127, mode: 3, fault_code: 0, error_code: 0, reject_code: 0, disabled_verified: true, switching: false, control_modes: Array(7).fill('MIT'), position_min: [-2.7], position_max: [2.7], velocity_limit_max: [1], last_command_sequence: 0 });
 test('only direct joint1 URDF limits intersect firmware; malformed/model ambiguity fails closed', () => {
   assert.deepEqual(joint1Range(xml, caps()), { min: -2.7, max: 2.7, velocity: 0.1, urdf: { min: -2.8, max: 2.8, velocity: 1 } });
   for (const bad of [xml.replace('lower="-2.8"', ''), xml.replace('upper="2.8"', 'upper="NaN"'), xml.replace('revolute', 'continuous'), xml.replace('</joint>', '<mimic joint="joint2"/></joint>'), xml.replace('</robot>', '<joint name="joint1" type="revolute"/></robot>'), '<robot>']) assert.throws(() => joint1Range(bad, caps()));
@@ -39,7 +39,10 @@ test('freshness, fault, reboot and other enabled axes stop admission', () => {
 });
 test('observed ROS frames detect any non-joint1 channel and nonzero DISABLE', () => {
   const frame = { mode: 1, position: [0.2,0,0,0,0,0,0], velocity: Array(7).fill(0), kp: [8,0,0,0,0,0,0], kd: [2,0,0,0,0,0,0], effort: Array(7).fill(0) };
-  checkWire('/stm32/joint_commands', frame);
+  checkWire('/stm32/joint_commands_masked', {...frame, active_joint_mask:1});
+  assert.throws(() => checkWire('/stm32/joint_commands', frame), /Legacy/);
+  assert.throws(() => checkWire('/stm32/joint_commands_masked', {...frame, active_joint_mask:3}), /mask/);
+  assert.throws(() => command('MIT', 0, joint1Range(xml, caps()), {...caps(), protocol_version:3}), /protocol v4/);
   assert.throws(() => checkWire('/stm32/joint_commands', {...frame, position: [0.2,0.1,0,0,0,0,0]}));
   assert.throws(() => checkWire('/stm32/joint_commands', {...frame, mode: 3}));
   assert.throws(() => checkWire('/stm32/joint_commands_v2', {...frame, active_joint_mask: 3}));
