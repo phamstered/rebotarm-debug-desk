@@ -24,7 +24,8 @@
     "prepare:handeye": "node scripts/build-handeye.mjs --bundle",
     "test:handeye": "node scripts/test-handeye.mjs",
     "docker:bridge": "node scripts/docker-bridge.mjs",
-    "test:motor-e2e": "node --test scripts/motor-joint1-e2e.node-test.mjs",
+    "test:motor-e2e": "node --test scripts/motor-joint1-e2e.node-test.mjs scripts/motor-test-report.node-test.mjs",
+    "report:motor": "node scripts/motor-test-report.mjs",
     "e2e:motor:joint1": "node scripts/motor-joint1-e2e.mjs"
   },
   "dependencies": {

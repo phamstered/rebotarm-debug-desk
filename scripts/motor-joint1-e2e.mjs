@@ -2,6 +2,7 @@
  * No desktop UI automation and no automatic hardware execution in npm test.
  */
 import assert from 'node:assert/strict';
+import { writeMotorReport, htmlPathFor } from './motor-test-report.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -284,6 +285,8 @@ export async function run(options, createLink = url => new Link(url)) {
     if (touched) { try { await stop(link, boot, record); report.final_disabled_verified = true; } catch (e) { report.success = false; report.stop_error = String(e); } }
     process.off('SIGINT', interrupt); process.off('SIGTERM', interrupt);
     link.close(); report.finished_at = new Date().toISOString(); await writeFile(options.report, JSON.stringify(report, null, 2) + '\n');
+    const readable = await writeMotorReport(htmlPathFor(options.report), report);
+    console.log(`可读测试报告：${readable}`);
   }
   fail(report.success, `${report.error ?? 'E2E failed'}${report.stop_error ? `; STOP: ${report.stop_error}` : ''}`);
   return report;
