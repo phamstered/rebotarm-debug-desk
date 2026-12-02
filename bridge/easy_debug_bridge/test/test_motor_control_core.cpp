@@ -116,6 +116,34 @@ static void check_expired_lease_hold() {
   assert(!lease_expiry_hold(cache,command,now+std::chrono::seconds(2)));
 }
 int main() {
+  {
+    const auto now = Clock::now();
+    Cache c;
+    assert(!c.mit_masked_route(127, false, now));
+    assert(rejects([&]{ c.mit_masked_route(1, true, now); }));
+    for (uint8_t version : {2, 3, 4}) {
+      auto s = fixture(); s.protocol_version = version; s.stamp_ns = version;
+      assert(c.observe(s, now));
+      if (version < 4) assert(rejects([&]{ c.mit_masked_route(1, true, now); }));
+      else {
+        for (uint32_t mask = 1; mask <= 127; ++mask) assert(c.mit_masked_route(mask, true, now));
+        assert(rejects([&]{ c.mit_masked_route(1, false, now); }));
+        assert(rejects([&]{ c.mit_masked_route(1, true, now + std::chrono::seconds(1)); }));
+      }
+    }
+    auto running = c.status; running.mode = 1; running.disabled_verified = false;
+    running.selected_joint_mask = running.enabled_joint_mask = 1; ++running.stamp_ns;
+    assert(c.observe(running, now));
+    assert(c.mit_masked_route(1, true, now));
+    assert(rejects([&]{ c.mit_masked_route(3, true, now); }));
+    running.mode = 3; running.enabled_joint_mask = 0; ++running.stamp_ns;
+    assert(c.observe(running, now)); // STOP requested, no fresh proof yet.
+    assert(rejects([&]{ c.mit_masked_route(3, true, now); }));
+    running.disabled_verified = true; ++running.stamp_ns; assert(c.observe(running, now));
+    assert(c.mit_masked_route(3, true, now));
+    for (uint32_t mask : {0u, 128u, 255u}) assert(rejects([&]{ c.mit_masked_route(mask, true, now); }));
+  }
+
   check_expired_lease_hold();
   check_fault_recovery();
   check_motor_delivery();

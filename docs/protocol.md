@@ -841,3 +841,11 @@ Bridge 保留互斥，先发布 DISABLE 并等待源时间、序列号推进，�
 原生任务将其记为 `fault_recovery`，与其他控制任务互斥；同页面持有的已停止 Motor 任务可以转入恢复，保留原占用直到证明完成。重连或重启桌面后，必须连接身份与原记录一致并重新明确提交恢复，才将该停止任务绑定到新连接；重连本身不发清错。恢复不能接管其他页面或其他机器人任务。持久化仅保存恢复核验元数据，重启不重发 FB/目标。成功后 UI 撤销安全确认、清空旧目标，重新运动必须显式配置并确认。
 
 清故障的 STOP 序列确认可能先于 CAN 停止及新反馈完成。仅当固件明确返回未受理的 `NOT_DISABLED`（3），且 operation、epoch 和零租约匹配时，Bridge 在原有 4 秒期限内每隔至少 100 ms 重试同一恢复请求，不重发 STOP、不更新操作编号。已受理、结果不明、其他错误或身份变化均不自动重试；实际清故障仍需固件完整安全核验。
+
+### MIT 关节掩码（协议 v4）
+
+桌面 `joint_command` 请求沿用 `active_joint_mask`。配套 Bridge 将 MIT 非 DISABLE 指令发布为 `JointCommandMasked` 到配置的 command_topic 加 `_masked` 后缀；bit 0–6 对应 joint1–joint7。未选中通道的 position/velocity/kp/kd/effort 必须为零，选中轴允许目标位置为零。
+
+固件版本通过原有 `MotorControlStatus.protocol_version=4` 宣告；状态消息布局保持不变。固件只对掩码内的轴发送使能和控制帧，TRACK 超时进入 HOLD 后保留掩码，MIT 运行及 HOLD 的 selected_joint_mask 返回该选择。改变掩码或由旧 Topic 接管须先完成显式 DISABLE 与新鲜读回确认。故障保护和全局 DISABLE 不受掩码限制。
+
+旧 JointCommand 消息及 Topic 仍为整组控制，不能靠清零未选中通道模拟选择。旧固件或未编译新消息的 Bridge 对部分轴 MIT 明确拒绝；不静默回退整组使能。消息包、Bridge 与 MCU 固件必须配套升级。现有整组 ros2_control 发布者保持兼容。

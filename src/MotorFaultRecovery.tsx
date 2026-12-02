@@ -3,7 +3,7 @@ import { ActionButton } from "./ActionButton";
 import type { MotorControlCapabilities } from "./types";
 
 export function recoveryAvailable(c: MotorControlCapabilities | null): boolean {
-  return !!c?.supported && c.fresh && c.protocol_version === 3 && c.fault_code === 7
+  return !!c?.supported && c.fresh && [3, 4].includes(c.protocol_version) && c.fault_code === 7
     && c.mode === 3 && c.enabled_joint_mask === 0 && c.lease_id === 0 && !c.switching;
 }
 
@@ -18,7 +18,7 @@ export function MotorFaultRecovery({ capabilities: c, blocked, pending, onRecove
   const unavailable = !recoveryAvailable(c) || blocked || pending;
   return <div className="motor-fault-recovery">
     <ActionButton disabled={unavailable} onClick={() => { setOpen(!open); setConfirmed(false); }}>清除驱动故障…</ActionButton>
-    {c?.protocol_version !== 3 && <span>需升级配套 Bridge 与固件以支持故障恢复</span>}
+    {![3, 4].includes(c?.protocol_version ?? 0) && <span>需升级配套 Bridge 与固件以支持故障恢复</span>}
     {pending && <span role="status">正在清故障并核验失能，不会恢复运动</span>}
     {open && <div className="motor-mode-confirmation">
       <strong>选择要清除故障的轴</strong>

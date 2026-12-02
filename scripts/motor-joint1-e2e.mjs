@@ -10,8 +10,8 @@ import { JSDOM } from 'jsdom';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const now = () => performance.now();
 const fail = (condition, message) => assert.ok(condition, message);
-const fields = ['/stm32/joint_states', '/stm32/status', '/stm32/joint_commands', '/stm32/joint_commands_v2'];
-const types = ['sensor_msgs/msg/JointState', 'microros_stm32h723_bridge/msg/HardwareStatus', 'microros_stm32h723_bridge/msg/JointCommand', 'microros_stm32h723_bridge/msg/JointCommandV2'];
+const fields = ['/stm32/joint_states', '/stm32/status', '/stm32/joint_commands', '/stm32/joint_commands_v2', '/stm32/joint_commands_masked'];
+const types = ['sensor_msgs/msg/JointState', 'microros_stm32h723_bridge/msg/HardwareStatus', 'microros_stm32h723_bridge/msg/JointCommand', 'microros_stm32h723_bridge/msg/JointCommandV2', 'microros_stm32h723_bridge/msg/JointCommandMasked'];
 export function arrivalSatisfied(position, target, velocity) {
   return [position, target, velocity].every(Number.isFinite) && Math.abs(position - target) <= 0.01 + 1e-12 && Math.abs(velocity) <= 0.01;
 }
@@ -69,11 +69,14 @@ export function command(drive, position, range, c) {
   fail(['MIT', 'POS_VEL'].includes(drive), 'Unknown drive');
   fail(Number.isFinite(position) && position >= range.min && position <= range.max, 'Target outside effective range');
   const base = { mode: 1, active_joint_mask: 1, position: [position, 0, 0, 0, 0, 0, 0], confirmation: 'ARMED' };
+  if (drive === 'MIT') fail(c?.protocol_version === 4, 'joint1 MIT requires masked MIT protocol v4');
   if (drive === 'MIT') return { ...base, op: 'joint_command', velocity: 0, kp: 8, kd: 2, effort: 0 };
   fail(c?.lease_id > 0 && c.source_id === c.owner_source_id && c.selected_joint_mask === 1, 'Missing exclusive joint1 lease');
   return { ...base, op: 'motor_command_v2', boot_id: c.boot_id, control_epoch: c.control_epoch, lease_id: c.lease_id, control_mode: drive, pos_vel: { velocity_limit: [range.velocity, 0, 0, 0, 0, 0, 0] } };
 }
 export function checkWire(topic, data) {
+  if (topic.endsWith('/joint_commands')) fail(data.mode === 3, 'Legacy full-arm MIT command detected');
+  if (topic.endsWith('_masked') && data.mode !== 3) fail(data.active_joint_mask === 1, 'Unexpected MIT mask');
   const keys = topic.endsWith('_v2') ? ['position', 'velocity_limit'] : ['position', 'velocity', 'kp', 'kd', 'effort'];
   if (topic.endsWith('_v2')) fail(data.active_joint_mask === 1 && data.control_mode === 2, 'Unexpected V2 mask/mode');
   for (const key of keys) fail(Array.isArray(data[key]) && data[key].length === 7 && data[key].every(Number.isFinite) && data[key].slice(data.mode === 3 ? 0 : 1).every(v => v === 0), `Non-joint1/nonzero DISABLE channel: ${key}`);

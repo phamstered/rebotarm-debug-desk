@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 pub struct Evidence { pub value: Value, pub boot: String, pub stamp: u64, pub at: Instant }
 impl Evidence {
     pub fn parse(value: &Value, at: Instant) -> Option<Self> {
-        if value["supported"] != true || value["fresh"] != true || !matches!(value["protocol_version"].as_u64(), Some(2|3))
+        if value["supported"] != true || value["fresh"] != true || !matches!(value["protocol_version"].as_u64(), Some(2|3|4))
             || value["age_ms"].as_u64()? >= 1000 { return None; }
         let boot = value["boot_id"].as_str()?.to_owned();
         if boot.parse::<u64>().ok()? == 0 { return None; }
@@ -26,7 +26,7 @@ impl Evidence {
             && self.value["switching"] == false && self.value["lease_id"] == 0
     }
     pub fn recovery_ready(&self) -> bool {
-        self.value["protocol_version"] == 3 && self.value["mode"] == 3 && self.value["fault_code"] == 7
+        matches!(self.value["protocol_version"].as_u64(), Some(3|4)) && self.value["mode"] == 3 && self.value["fault_code"] == 7
             && self.value["enabled_joint_mask"] == 0 && self.value["lease_id"] == 0 && self.value["switching"] == false
     }
     pub fn matches_mode(&self, mask: u32, mode: &str) -> bool {
@@ -45,6 +45,17 @@ pub(crate) mod tests {
             "source_id":"42","owner_source_id":"42","control_epoch":7,"lease_id":0,"mode":3,"fault_code":0,
             "disabled_verified":true,"selected_joint_mask":1,"enabled_joint_mask":0,"verified_joint_mask":127,"pos_vel_supported_mask":63,"switching":false,
             "control_modes":["POS_VEL","MIT","MIT","MIT","MIT","MIT","MIT"],"operation_state":2,"last_command_sequence":1})
+    }
+    #[test]
+    fn protocol_four_preserves_stop_and_recovery_evidence() {
+        let now = Instant::now();
+        let mut c = caps(); c["protocol_version"] = json!(4);
+        let e = Evidence::parse(&c, now).unwrap();
+        assert!(e.fresh(now) && e.disabled());
+        c["fault_code"] = json!(7);
+        assert!(Evidence::parse(&c, now).unwrap().recovery_ready());
+        c["protocol_version"] = json!(5);
+        assert!(Evidence::parse(&c, now).is_none());
     }
     pub fn acquire() -> Value {
         json!({"op":"motor_control_lease","lease_action":"acquire","control_mode":"POS_VEL","boot_id":"99",
