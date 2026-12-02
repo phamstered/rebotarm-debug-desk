@@ -133,12 +133,27 @@ async function topology(link) {
   const info = await link.request({ op: 'controllers_info' });
   fail(!info.controllers?.some(c => c.state === 'active' && !c.name.includes('broadcaster')), 'Active competing controller');
 }
-async function stop(link, boot, record) {
-  const old = link.samples.get('caps')?.data;
-  const ack = await link.request({ op: 'joint_command', mode: 3, active_joint_mask: 0, position: Array(7).fill(0), velocity: 0, kp: 0, kd: 0, effort: 0 });
-  await link.wait(() => { const c = link.sample('caps'); return c.boot_id === boot && c.stamp_ns !== old?.stamp_ns && stopped(c) && ((c.last_command_sequence - ack.sequence) >>> 0) < 0x80000000; }, 12000, true);
-  record('stopped', { sequence: ack.sequence, ...link.sample('caps') });
-  fail(link.sample('caps').fault_code === 0, 'Output disabled but hardware fault remains');
+export async function stop(link, boot, record, clock = { now, sleep }) {
+  const old = { ...link.sample('caps') };
+  fail(old?.boot_id === boot && old.fresh, 'STOP requires fresh matching identity');
+  const until = clock.now() + 12000;
+  let ack, sentAt = -Infinity, attempts = 0;
+  while (clock.now() < until) {
+    const c = link.sample('caps');
+    fail(c.boot_id === boot && c.control_epoch === old.control_epoch, 'STOP identity changed');
+    if (ack && c.stamp_ns !== old.stamp_ns && stopped(c) && ((c.last_command_sequence - ack.sequence) >>> 0) < 0x80000000) {
+      record('stopped', { sequence: ack.sequence, attempts, ...c });
+      fail(c.fault_code === 0, 'Output disabled but hardware fault remains');
+      return;
+    }
+    if (clock.now() - sentAt >= 500 && until - clock.now() >= 500) {
+      ack = await link.request({ op: 'joint_command', mode: 3, active_joint_mask: 0, position: Array(7).fill(0), velocity: 0, kp: 0, kd: 0, effort: 0 });
+      sentAt = clock.now(); attempts++;
+      record('stop_requested', { sequence: ack.sequence, attempt: attempts });
+    }
+    await clock.sleep(20);
+  }
+  throw new Error(`STOP feedback deadline exceeded after ${attempts} attempts; expected sequence ${ack?.sequence}`);
 }
 async function switchMode(link, drive, boot, record) {
   await topology(link);

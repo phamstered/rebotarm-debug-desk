@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { arrivalSatisfied, checkAckWindow, settings, joint1Range, makePlan, checkCaps, checkWire, command, stopped, run } from './motor-joint1-e2e.mjs';
+import { arrivalSatisfied, checkAckWindow, settings, joint1Range, makePlan, checkCaps, checkWire, command, stopped, stop, run } from './motor-joint1-e2e.mjs';
 test('arrival uses inclusive 0.01 rad and 0.01 rad/s, not the old 0.03 rad band', () => {
   for (const q of [-0.01, 0, 0.01]) assert.ok(arrivalSatisfied(q, 0, 0.01));
   assert.ok(arrivalSatisfied(0.31,0.3,0));
@@ -161,3 +161,26 @@ test('ACKs older than the time budget abort and preserve verified stop', async (
   assert.ok(failure.frames>0 && failure.max_send_gap_ms>=0 && failure.pending_ack_count>0);
   assert.match(failure.error,/ACK/);
 }));
+
+function fastClock() { let time=0; return {now:()=>time,sleep:async ms=>{time+=ms;}}; }
+test('STOP retries lost first frame and still requires fresh sequence proof', async () => {
+  const link=new FakeLink(), original=link.request.bind(link);let stops=0;
+  link.request=async p=>{const before={...link.c};const ack=await original(p);if(p.mode===3&&++stops===1){link.c=before;link.samples.set('caps',{data:before});}return ack;};
+  const events=[];await stop(link,'1',(phase,data)=>events.push({phase,...data}),fastClock());
+  assert.equal(stops,2);assert.equal(events.at(-1).attempts,2);
+  assert.ok(events[1].sequence>events[0].sequence);
+  assert.ok(link.requests.every(p=>p.mode===3&&p.active_joint_mask===0&&p.position.every(v=>v===0)&&p.velocity===0&&p.kp===0&&p.kd===0&&p.effort===0));
+});
+test('STOP missing sequence proof reaches bounded deadline without declaring success', async () => {
+  const link=new FakeLink();link.request=async p=>{link.requests.push(p);return {sequence:++link.seq};};
+  await assert.rejects(stop(link,'1',()=>{},fastClock()),/deadline exceeded/);
+  assert.equal(link.requests.length,24);assert.equal(link.c.last_command_sequence,0);
+});
+test('STOP refuses changed boot or epoch before retry', async () => {
+  for(const patch of [{boot_id:'other'},{control_epoch:2}]){
+    const link=new FakeLink();const original=link.request.bind(link);
+    link.request=async p=>{const ack=await original(p);Object.assign(link.c,patch);return ack;};
+    await assert.rejects(stop(link,'1',()=>{},fastClock()),/identity changed/);
+    assert.equal(link.requests.length,1);
+  }
+});
