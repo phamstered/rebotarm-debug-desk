@@ -849,3 +849,5 @@ Bridge 保留互斥，先发布 DISABLE 并等待源时间、序列号推进，�
 固件版本通过原有 `MotorControlStatus.protocol_version=4` 宣告；状态消息布局保持不变。固件只对掩码内的轴发送使能和控制帧，TRACK 超时进入 HOLD 后保留掩码，MIT 运行及 HOLD 的 selected_joint_mask 返回该选择。改变掩码或由旧 Topic 接管须先完成显式 DISABLE 与新鲜读回确认。故障保护和全局 DISABLE 不受掩码限制。
 
 旧 JointCommand 消息及 Topic 仍为整组控制，不能靠清零未选中通道模拟选择。旧固件或未编译新消息的 Bridge 对部分轴 MIT 明确拒绝；不静默回退整组使能。消息包、Bridge 与 MCU 固件必须配套升级。现有整组 ros2_control 发布者保持兼容。
+
+显式 Motor 模式/租约事务的停机确认阶段使用 500 ms 有界 DISABLE 突发重发（每组 3 帧），每帧新 sequence，期限不延长。服务受理后不重发 STOP 或含糊结果的服务；故障恢复的 admission 重试继续沿用原 STOP 身份。此规则不自动关闭租约过期后的本地 HOLD。

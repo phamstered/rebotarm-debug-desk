@@ -162,7 +162,15 @@ struct Transaction {
   uint32_t epoch{}, mask{}, operation{}, disable_sequence{}, admitted_lease{};
   bool configure_then_release{};
   Stage stage{Stage::Stop};
-  Time deadline{}, service_retry_at{};
+  Time deadline{}, service_retry_at{}, stop_sent_at{};
+  bool stop_retry_due(const Cache &cache, Time now) const {
+    // Only re-send the pre-service STOP of an explicit mode/lease operation.
+    // Recovery admission retries retain their original STOP identity.
+    return stage == Stage::Stop && action >= 1 && action <= 3 &&
+        cache.fresh(now) && cache.status.boot_id == boot && cache.status.control_epoch == epoch &&
+        now - stop_sent_at >= std::chrono::milliseconds(500) &&
+        now + std::chrono::milliseconds(500) < deadline;
+  }
   void validate_start(const Cache &cache, Time now) const {
     cache.require_identity(boot, epoch, now);
     const auto &s = cache.status;
