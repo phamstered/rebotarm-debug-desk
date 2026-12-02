@@ -31,7 +31,23 @@ npm run e2e:motor:joint1 -- --port 18765 --urdf /tmp/current-robot.urdf --cycles
 - 每次模式运动后及最终退出均请求 DISABLE，要求本次 ACK 序列之后的新鲜固件状态、相同 boot、lease=0、无轴使能和 `disabled_verified=true`。发布 ACK 本身不算停止证明。
 - 出错、Ctrl+C 或终止信号会请求停止；断线或无法获得停止证明时报告失败，不能声明输出已关闭。不会自动重试失败运动。
 
-JSON 报告包含预检范围、计划、URDF 哈希、模式 epoch/operation、目标误差与保持时间、发送最大间隔、ROS 帧数、最终停止证明及错误。执行范围只覆盖本次小幅 joint1 运动；不代表七轴联动、全行程或任意负载已通过验证。
+测试结束后自动生成与 `--report` 同名的 **HTML 测试报告**（例如 `joint1-e2e.html`），作为默认阅读与交付入口；JSON 保留为机器证据。成功、失败、已处理的 Ctrl+C / SIGTERM 均在停止处理结束后生成报告；参数校验失败、进程被强杀或磁盘不可写无法保证生成终态报告。只读预检明确标记为预检，不作为真机测试通过。
+
+报告包含结论、覆盖矩阵、发送间隔与保持误差图、停止 / HOLD 证明、版本和验证边界；HTML 附录可搜索全部目标、控制流和事件。未提供的观测显示“未提供”或“未验证”，不会补零。执行范围只覆盖本次小幅 joint1 运动；不代表七轴联动、全行程或任意负载已通过验证。
+
+### 将已有结果渲染为报告
+
+此命令仅离线读取文件，不连接或控制电机：
+
+```bash
+npm run report:motor -- --input /tmp/joint1-e2e.json
+# 可选：同时输出五页分析正文 PDF，需要本机 Chrome/Chromium
+npm run report:motor -- --input /tmp/joint1-e2e.json --pdf /tmp/joint1-e2e.pdf
+```
+
+可用 `--output` 指定 HTML 路径，`--chrome` 或 `CHROME_BINARY` 指定浏览器。HTML 自带“打印 / 保存 PDF”，可离线打开，无外部资源依赖。PDF 保留分析正文；完整逐条记录在 HTML 附录内。
+
+补充证据可显式传入 `--summary`、`--versions`、`--observer`、`--post`、`--notes` JSON 文件（未传入时不自动读取邻近文件，避免串用旧记录）。`notes` 可提供中文 `title/headline/scope/path/boundary`、`history`（problem/result）、`checks`（两列表格）和 `limitations`。原始事件用于统计目标与控制流数量；与汇总冲突、独立观测异常或复核失败会显示未通过。报告中的硬件终态注明为历史记录，不能当作设备当前状态。
 
 ## 当前现场验证限制（2026-11-29）
 

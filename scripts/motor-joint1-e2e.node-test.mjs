@@ -75,6 +75,7 @@ async function fixture(fn) { const dir=await mkdtemp(join(tmpdir(),'joint1-e2e-'
 test('default dry run cannot configure, enable or disable hardware; explicit confirmation required', async () => fixture(async options => {
   const link=new FakeLink(); const report=await run(options,()=>link); assert.ok(report.success); assert.ok(link.closed);
   assert.ok(link.requests.every(p=>['subscribe','motor_capabilities','topic_info','controllers_info'].includes(p.op)));
+  assert.match(await readFile(options.report.replace(/\.json$/,'.html'),'utf8'),/只读预检通过/);
   await assert.rejects(run({...options,execute:true},()=>{throw Error('must not connect');}),/confirmed-safe/);
 }));
 test('already-enabled hardware is refused without taking over or sending DISABLE', async () => fixture(async options => {
@@ -86,6 +87,7 @@ test('stream error records failure and always attempts verified DISABLE', async 
   const link=new FakeLink(); link.breakStream=true;
   await assert.rejects(run({...options,execute:true,confirmedSafe:true},()=>link),/injected control failure/);
   assert.ok(link.requests.some(p=>p.mode===3)); const report=JSON.parse(await readFile(options.report)); assert.equal(report.success,false); assert.equal(report.final_disabled_verified,true);
+  assert.match(await readFile(options.report.replace(/\.json$/,'.html'),'utf8'),/未通过/);
 }));
 test('orchestrates MIT and POS_VEL movement, hold, continuous retarget and final MIT/DISABLE', {timeout:30000}, async () => fixture(async options => {
   const link=new FakeLink(); const report=await run({...options,execute:true,confirmedSafe:true},()=>link);
