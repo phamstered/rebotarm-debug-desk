@@ -286,12 +286,17 @@ struct MotorControl::Impl {
       if (now >= t.deadline || !cache.fresh(now) || cache.status.boot_id != t.boot) stop("V2 操作超时或固件身份失效，已请求 DISABLE；需核验输出关闭");
       else try {
         if (t.stage == Stage::Stop && t.stopped(cache, now)) send_service();
+        else if (t.stop_retry_due(cache, now)) {
+          t.disable_sequence = disable_output();
+          t.stop_sent_at = now;
+        }
         else if (t.stage == Stage::Readback && t.confirmed(cache, now)) {
           if (t.action == 1 && t.requested_mode == mit) {
             if (!cache.status.actual(all_joints, mit)) throw std::runtime_error("仍有其他关节未恢复 MIT，保持 V2 占用");
             t.configure_then_release = true; t.action = 3; t.epoch = cache.status.control_epoch;
             t.operation = operation(); t.initial_stamp = cache.status.stamp_ns; t.stage = Stage::Stop;
             t.disable_sequence = disable_output();
+            t.stop_sent_at = now;
           } else {
             const auto owner = pending->owner;
             const auto op = t.action == 5 ? "motor_recover_fault_result" : t.action == 1 || t.configure_then_release ? "motor_set_control_mode_result" : "motor_control_lease_ack";
@@ -419,7 +424,10 @@ void MotorControl::request(uint64_t owner, const Tree &request, Send send, std::
     t.deadline = now + (t.action == 1 ? std::chrono::seconds(10) : std::chrono::seconds(4));
     ++impl_->generation;
     impl_->pending = Impl::Pending{t, owner, id, send, false};
-    try { impl_->pending->transaction.disable_sequence = impl_->disable_output(); }
+    try {
+      impl_->pending->transaction.disable_sequence = impl_->disable_output();
+      impl_->pending->transaction.stop_sent_at = now;
+    }
     catch (...) { impl_->stop("DISABLE 发布结果未确认，保留停止门禁"); throw; }
   } catch (const std::exception &e) {
     auto json = error(id, e.what());

@@ -79,6 +79,10 @@ if(BUILD_TESTING)
   enable_testing()
   # This test requires the additive v4 interface overlay (see docs/protocol.md).
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME motor_stop_retry_ros
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_motor_stop_retry_ros.py $<TARGET_FILE:bridge_node>)
+  set_tests_properties(motor_stop_retry_ros PROPERTIES
+    ENVIRONMENT "ROS_DOMAIN_ID=229;ROS_LOCALHOST_ONLY=1" TIMEOUT 30)
   add_test(NAME masked_mit_ros
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_masked_mit_ros.py $<TARGET_FILE:bridge_node>)
   set_tests_properties(masked_mit_ros PROPERTIES

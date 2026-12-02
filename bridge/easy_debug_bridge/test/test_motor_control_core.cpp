@@ -156,6 +156,21 @@ int main() {
   s.stamp_ns++; s.control_modes[0]=pos_vel; s.owner_source_id=55; assert(c.observe(s,now));
   assert(!c.mit_allowed(now));
   Transaction t; t.action=1;t.requested_mode=pos_vel;t.boot=123;t.epoch=7;t.source=55;t.mask=1;t.operation=1;
+  t.stop_sent_at=now;t.deadline=now+std::chrono::seconds(10);
+  assert(!t.stop_retry_due(c,now+std::chrono::milliseconds(499)));
+  assert(t.stop_retry_due(c,now+std::chrono::milliseconds(500)));
+  for (const auto stage : {Stage::Service, Stage::Readback, Stage::Finished, Stage::Uncertain}) {
+    auto copy=t;copy.stage=stage;assert(!copy.stop_retry_due(c,now+std::chrono::milliseconds(500)));
+  }
+  for (const auto action : {0,5}) { auto copy=t;copy.action=action;assert(!copy.stop_retry_due(c,now+std::chrono::milliseconds(500))); }
+  for (int bad=0;bad<4;++bad) {
+    auto copy=t;
+    if(bad==0)copy.boot++;if(bad==1)copy.epoch++;
+    if(bad==2)copy.deadline=now+std::chrono::seconds(1);
+    if(bad==3)copy.stop_sent_at=now+std::chrono::milliseconds(1);
+    assert(!copy.stop_retry_due(c,now+std::chrono::milliseconds(500)));
+  }
+  assert(!t.stop_retry_due(c,now+std::chrono::seconds(2))); // stale feedback
   t.initial_stamp=s.stamp_ns;t.disable_sequence=12;t.validate_start(c,now);
   assert(!t.stopped(c,now)); s.stamp_ns++;s.last_command_sequence=12;c.observe(s,now);assert(t.stopped(c,now));
   s.disabled_verified=false;s.stamp_ns++;c.observe(s,now);assert(!t.stopped(c,now));s.disabled_verified=true;
