@@ -428,6 +428,21 @@ impl Tasks {
         self.inner.lock().unwrap().motor_context.as_ref().is_some_and(|c| c.control_seen)
     }
 
+    pub fn trajectory_activation_ready(&self) -> Result<(), String> {
+        let inner = self.inner.lock().unwrap();
+        let context = inner.motor_context.as_ref().ok_or("缺少当前硬件上下文")?;
+        let now = Instant::now();
+        super::motor_task::Motor::start(Some(context), context.epoch, now)?;
+        let evidence = context.control.as_ref().filter(|e| e.fresh(now))
+            .ok_or("受管轨迹需要新鲜固件驱动反馈")?;
+        if evidence.value["protocol_version"] != 4 || evidence.value["fault_code"] != 0
+            || evidence.value["switching"] != false || evidence.value["operation_state"] == 1
+            || !matches!(evidence.value["mode"].as_u64(), Some(0 | 1 | 3)) {
+            return Err("受管轨迹要求协议 v4、无故障且没有进行中的驱动事务".into());
+        }
+        Ok(())
+    }
+
     pub fn manager_activation_ready(&self) -> Result<(), String> {
         let inner = self.inner.lock().unwrap();
         let context = inner.motor_context.as_ref().ok_or("缺少当前硬件上下文")?;
@@ -2021,6 +2036,22 @@ mod motor_tests {
         let mut proof=caps();proof["stamp_ns"]=json!("101");proof["last_command_sequence"]=json!(5);
         tasks.observe(1,&json!({"op":"motor_control_status","motor_control":proof}));assert!(tasks.snapshot().is_none());
     }
+    #[test]
+    fn managed_drive_preflight_accepts_pos_vel_but_keeps_freshness_and_fault_gates() {
+        use super::super::motor_v2_task::tests::caps;
+        for (key, value, allowed) in [("protocol_version",json!(4),true), ("protocol_version",json!(3),false),
+            ("fault_code",json!(11),false), ("switching",json!(true),false), ("operation_state",json!(1),false),
+            ("mode",json!(2),false), ("fresh",json!(false),false), ("age_ms",json!(1000),false)] {
+            let tasks = Arc::new(Tasks::default());
+            tasks.configure_motor(1, &profile("first"));
+            tasks.observe(1, &feedback(1, 3, 1));
+            let mut status = caps(); status["protocol_version"] = json!(4); status[key] = value;
+            tasks.observe(1, &json!({"op":"motor_control_status","motor_control":status}));
+            assert_eq!(tasks.trajectory_activation_ready().is_ok(), allowed, "{key}");
+            assert!(tasks.manager_activation_ready().is_err());
+        }
+    }
+
     #[test]
     fn controller_activation_rejects_retained_owner_even_with_zero_lease() {
         use super::super::motor_v2_task::tests::caps;

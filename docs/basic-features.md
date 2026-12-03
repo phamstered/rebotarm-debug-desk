@@ -185,7 +185,7 @@ Robot View 左臂腕部点云默认使用 `/cameras/left_arm/wrist/` 下的彩�
 - “停止并 DISABLE”常驻，不需要安全勾选。停止、离开页面、能力失效、首帧或许可结果未知时停止续发并请求关闭输出；重新显示页面不恢复发送。DISABLE 清零控制字段，发送三帧且每帧分配新 sequence。
 - 停止反馈区区分“已请求 DISABLE”与“已确认输出关闭”。V2 完成还要求 `disabled_verified`：全部七轴的新鲜关闭反馈均来自本次真正 CAN 停止之后。真实停稳和负载支撑仍需核对现场，不能把输出关闭当作保持姿态。
 - Bridge 保留订阅者、新鲜 status / JointState（<1 s）、固件 active 轴及确认门禁；V2 另校验 boot、配置代次、连接来源、租约与范围。切换、租约、持续流纳入原生任务锁及重启恢复，未知结果不释放占用；原生仅在当前页面持续确认、原任务与反馈有效时续发当前目标，页面超过 250 ms 未确认即停止；不会在停止、故障、重连或重启后补发旧目标。迟到的同启动/配置代次能力查询不会覆盖较新的推送反馈，也不延长其有效期。
-- V1 `/stm32/joint_commands` 永远只表示 MIT。新 V2 默认使用 `/stm32/joint_commands_v2`；停止仍走 V1 mode=3。恢复旧 Controller / Teleop / JTC 前必须整组读回 MIT 且释放 V2 来源与租约；本次不增加这些模块的 POS_VEL 路径。
+- V1 `/stm32/joint_commands` 永远只表示 MIT。新 V2 默认使用 `/stm32/joint_commands_v2`；停止仍走 V1 mode=3。恢复旧 Controller / Teleop / 非受管 JTC 前必须整组读回 MIT 且释放 V2 来源与租约。受管 JTC 的独立模式门禁见下文。
 
 当前验证使用隔离 ROS 模拟器与固件主机测试；这不等于电机的速度单位、方向、零速、载荷、在线切换及停止行为已通过台架验收。旧固件断流 500 ms 可锁存 fault 11 并保持 HOLD，不能笼统承诺“500 ms 后自动 DISABLE”；新固件允许 fault 11 下幂等 DISABLE，但不清故障锁。
 
@@ -773,3 +773,24 @@ Motor E2E 在用户授权的模式切换或收尾阶段请求全零 DISABLE 后�
 ### 可读测试报告
 
 Motor E2E 在成功、失败或已处理的中断结束后自动生成同名 HTML 报告，JSON 只作为底层证据。报告包含覆盖矩阵、时序 / 到位误差图、完整目标与事件附录，并区分预检、未完成、失败和本次范围内通过。独立观测缺失不默认通过，硬件终态明确为测试时刻记录。`npm run report:motor` 可离线渲染已有结果；可选 Chrome/Chromium 输出分析正文 PDF。正常 HTML 生成不依赖浏览器，也不触碰电机。详见[电机端到端测试](motor-e2e.md)。
+
+### 受管 JTC 的 MIT / POS_VEL 轨迹门禁
+
+配套新 ROS plugin 的受管轨迹会话支持 MIT 和 POS_VEL；Bridge 以 plugin 会话与固件实际读回共同授权，
+不把选择框、启动参数或旧日志当作模式确认。POS_VEL 不允许重力补偿等 effort Controller 同时占用，
+规划速度还受固件电机速度上限约束，夹爪按当前标定比例换算。切换或重建会话后不会续跑之前的规划结果。
+
+受管直接轨迹中断会请求保持，只有确认原会话已禁止续跑、固件仍使能并保持、关节连续停稳后才释放任务。
+反馈缺失时继续显示停止待确认，不以自动 DISABLE 代替保持，也不自动恢复运动。
+此行为依赖受管 plugin；旧栈仍按旧 MIT 轨迹协议运行。驱动就绪不代表 MoveIt、JTC 或现场执行条件均已满足。
+
+
+### Trajectory 驱动切换入口
+
+控制模式页选择 Trajectory 后，可选择 MIT / POS_VEL。选择只改变候选；点击应用后须确认机械臂与夹爪已支撑，允许切换期间短暂关闭输出。MIT 启动独立重力补偿；POS_VEL 停用 gravity 与 joint4 calibration，电机速度上限为有限正数并再次按固件能力核验，默认 0.2 rad/s。MIT 轨迹速度仍由规划和关节约束控制，该 POS_VEL 参数不是 MIT 速度限幅。
+
+原生会话先做只读预检：需要新鲜协议 v4、无故障、无进行中的模式事务。运行中的受管 plugin 先锁存当前位置并持续续帧，独立核验静止后才执行已确认的 DISABLE；拿到全局输出关闭证明后清理旧控制环境。新 plugin 配置模式并读回，启动 JTC / MoveIt 后返回绑定 boot、epoch、source、lease、掩码和速度上限的回执；桌面再与当前 Bridge 读回及 Controller 状态匹配，才报告完成。不会重发远端切换或续跑旧轨迹。
+
+旧 plugin、锁存异常、过期或不一致的读回不会自动进入输出关闭流程；需要先核验并恢复现场状态。任务异常不通过自动 DISABLE 代替 HOLD。显式用户关闭输出仍可用。此入口目前使用默认 `/stm32` Topic 和全臂 JTC（按硬件能力含可选夹爪），部分关节真机测试通过独立的受控测试配置执行。
+
+原生切换脚本的 ROS 集成验证：在已安装受管 plugin 的隔离 Humble 环境中运行 `ROS_DOMAIN_ID=213 ROS_LOCALHOST_ONLY=1 python3 src-tauri/tests/smoke_trajectory_drive_ros.py`。它使用真实 ROS 服务、消息和已安装的只读 guard，配合模拟驱动/固件，覆盖双向切换、回执身份、重复已关闭路径、运动反馈拒绝、故障锁存与迟到查询；不连接串口/CAN，不属于真机验证。一般单元测试仍通过 `npm test` 全量执行。

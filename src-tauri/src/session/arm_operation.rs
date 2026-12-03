@@ -20,8 +20,8 @@ fn requires_mit(mode: &str) -> bool {
     matches!(mode, "manager-activate" | "teleop" | "trajectory" | "vla" | "teaching")
 }
 
-async fn read_only_preflight(profile: &ConnectionProfile, mode: &str) -> Result<(), String> {
-    let Some(remote) = crate::arm_mode_preflight_remote_command(profile, mode)? else {
+async fn read_only_preflight(profile: &ConnectionProfile, mode: &str, drive: Option<crate::trajectory_drive::Request>) -> Result<(), String> {
+    let Some(remote) = crate::arm_mode_preflight_remote_command_with_drive(profile, mode, drive)? else {
         return Ok(());
     };
     let mut command = crate::ssh_base(profile);
@@ -99,7 +99,17 @@ fn fresh(snapshot: &Snapshot, source: Source) -> Option<&Value> {
         .then_some(entry.value.as_ref())
         .flatten()
 }
+fn fresh_drive(snapshot: &Snapshot) -> Option<&Value> {
+    let value = &fresh(snapshot, Source::Motion)?["trajectory_drive"];
+    let age = snapshot.entries.get(&Source::Motion)?.age_ms;
+    let source_age = value["age_ms"].as_f64()?;
+    (source_age.is_finite() && source_age >= 0.0 && source_age + (age as f64) < 500.0).then_some(value)
+}
+#[cfg(test)]
 fn verified(snapshot: &Snapshot, mode: &str) -> bool {
+    verified_drive(snapshot, mode, None, &Value::Null)
+}
+fn verified_drive(snapshot: &Snapshot, mode: &str, drive: Option<crate::trajectory_drive::Request>, receipt: &Value) -> bool {
     // Starting MoveIt is also supported with an externally launched trajectory
     // stack. Do not require a Console-owned arm launcher PID for this operation.
     if mode == "moveit" {
@@ -109,8 +119,20 @@ fn verified(snapshot: &Snapshot, mode: &str) -> bool {
                     .iter()
                     .any(|r| r["name"] == name && r["state"] == "active")
             };
+            let managed = fresh_drive(snapshot).filter(|drive| drive["managed"] == true);
+            let drive_ready = managed.map_or_else(
+                || (!snapshot.entries.contains_key(&Source::Motion) || fresh(snapshot, Source::Motion).is_some_and(|motion| motion["trajectory_drive"]["discovered"] != true)) && active("gravity_compensation_controller"),
+                |drive| {
+                    let mode = match drive["drive_mode"].as_str() {
+                        Some("MIT") => crate::trajectory_drive::Mode::MIT,
+                        Some("POS_VEL") => crate::trajectory_drive::Mode::PosVel,
+                        _ => return false,
+                    };
+                    crate::trajectory_drive::Request { mode, speed_limit: drive["motor_speed_limit"].as_f64().unwrap_or(f64::NAN) }.live_verified(drive, controllers)
+                        && (mode != crate::trajectory_drive::Mode::MIT || active("gravity_compensation_controller"))
+                });
             active("arm_trajectory_controller")
-                && active("gravity_compensation_controller")
+                && drive_ready
                 && !active("vla_position_controller")
                 && !active("arm_teleop_controller")
                 && !active("joint4_calibration_controller")
@@ -137,6 +159,10 @@ fn verified(snapshot: &Snapshot, mode: &str) -> bool {
             .any(|r| r["name"] == name && r["state"] == "active")
     };
     let gravity = active("gravity_compensation_controller");
+    let trajectory_drive_ready = drive.is_none_or(|request| fresh_drive(snapshot)
+        .is_some_and(|actual| request.verified(actual, receipt, controllers)));
+    let trajectory_gravity = drive.map_or(gravity, |request|
+        if request.mode == crate::trajectory_drive::Mode::MIT { gravity } else { !gravity });
     match mode {
         "teleop" => {
             teleop == Some(true)
@@ -154,7 +180,7 @@ fn verified(snapshot: &Snapshot, mode: &str) -> bool {
                 && teleop == Some(false)
                 && teaching == Some(false)
                 && arm["trajectoryOwnsRos2Control"] == true
-                && gravity
+                && trajectory_gravity && trajectory_drive_ready
                 && active("arm_trajectory_controller")
                 && !active("arm_teleop_controller")
                 && !active("vla_position_controller")
@@ -220,6 +246,7 @@ pub async fn start(
     profile: ConnectionProfile,
     mode: String,
     remote: String,
+    drive: Option<crate::trajectory_drive::Request>,
     progress: Channel<Progress>,
 ) -> Result<RemoteActionResult, String> {
     let id = hub.begin_arm_mode(&label, &profile)?;
@@ -246,8 +273,9 @@ pub async fn start(
             &hub.tasks,
             id,
             async {
-                read_only_preflight(&profile, &mode).await?;
-                if requires_mit(&mode) { hub.tasks.manager_activation_ready()?; }
+                read_only_preflight(&profile, &mode, drive).await?;
+                if drive.is_some() { hub.tasks.trajectory_activation_ready()?; }
+                else if requires_mit(&mode) { hub.tasks.manager_activation_ready()?; }
                 if !matches!(mode.as_str(), "stop" | "disable-stop") {
                     let _ = crate::control_logs::prepare(
                         &profile,
@@ -258,7 +286,8 @@ pub async fn start(
                 Ok(())
             },
             || {
-                if requires_mit(&mode) { hub.tasks.manager_activation_ready()?; }
+                if drive.is_some() { hub.tasks.trajectory_activation_ready()?; }
+                else if requires_mit(&mode) { hub.tasks.manager_activation_ready()?; }
                 hub.finite_recovery
                     .prepare(&hub.tasks, id, &profile, job.ticket())?;
                 hub.send_controller(&label, task.epoch, id, &profile)
@@ -283,6 +312,7 @@ pub async fn start(
         let mut proof = job.submit(&profile).await.ok();
         let mut completed = false;
         let mut manager_receipt: Option<Value> = None;
+        let mut drive_receipt = Value::Null;
         loop {
             if *outcome.borrow() == Outcome::Disabled {
                 super::finite_recovery::wait_released(&guard.app, id).await;
@@ -294,6 +324,11 @@ pub async fn start(
             match proof.take() {
                 Some(Proof::ManagerSucceeded(receipt)) if mode.starts_with("manager") => {
                     manager_receipt = Some(receipt);
+                    completed = true;
+                    hub.tasks.controller_remote_completed(id);
+                }
+                Some(Proof::TrajectorySucceeded(receipt)) if drive.is_some() => {
+                    drive_receipt = receipt;
                     completed = true;
                     hub.tasks.controller_remote_completed(id);
                 }
@@ -360,10 +395,13 @@ pub async fn start(
                             .refresh(epoch, Source::Controllers, true)
                             .await;
                     }
+                    if drive.is_some() || mode == "moveit" {
+                        let _ = hub.observations.refresh(epoch, Source::Motion, true).await;
+                    }
                     let latest = hub.context();
                     if latest["epoch"] == context["epoch"]
                         && latest["connected"] == true
-                        && verified(&hub.observations.snapshot(), &mode)
+                        && verified_drive(&hub.observations.snapshot(), &mode, drive, &drive_receipt)
                     {
                         if guard.finish(true, "") {
                             super::finite_recovery::wait_released(&guard.app, id).await;
@@ -699,6 +737,31 @@ mod tests {
             .unwrap()["trajectoryOwnsRos2Control"] = Value::Null;
         assert!(!verified(&unknown, "trajectory"));
     }
+    #[test]
+    fn managed_completion_requires_correlated_drive_and_current_effort_free_controller_set() {
+        let request = crate::trajectory_drive::Request { mode: crate::trajectory_drive::Mode::PosVel, speed_limit: 0.2 };
+        let mut current = snapshot();
+        let drive = json!({"discovered":true,"fresh":true,"managed":true,"active":true,"ready":true,"age_ms":12.5,
+            "motion_inhibited":false,"hold_for_switch":false,"drive_mode":"POS_VEL","joint_mask":127,
+            "motor_speed_limit":0.2,"boot_id":"99","control_epoch":4,"source_id":"123","lease_id":8});
+        let mut receipt = drive.clone(); receipt["kind"] = json!("trajectory_drive"); receipt["schema_version"] = json!(1);
+        current.entries.insert(Source::Motion, Observation { sequence:1,age_ms:0,ttl_ms:1500,error:None,value:Some(json!({"trajectory_drive":drive})) });
+        let controllers = &mut current.entries.get_mut(&Source::Controllers).unwrap().value.as_mut().unwrap()["controllers"];
+        *controllers = json!([{"name":"arm_trajectory_controller","state":"active","claimed_interfaces":["joint1/position","joint1/velocity"]}]);
+        assert!(verified_drive(&current, "trajectory", Some(request), &receipt));
+        assert!(verified(&current, "moveit"));
+        assert!(!verified_drive(&current, "trajectory", Some(request), &Value::Null));
+        let mut other = receipt.clone(); other["control_epoch"] = json!(5);
+        assert!(!verified_drive(&current, "trajectory", Some(request), &other));
+        let mut stale = current.clone(); stale.entries.get_mut(&Source::Motion).unwrap().age_ms = 500;
+        assert!(!verified_drive(&stale, "trajectory", Some(request), &receipt));
+        assert!(!verified(&stale, "moveit"));
+        current.entries.get_mut(&Source::Controllers).unwrap().value.as_mut().unwrap()["controllers"].as_array_mut().unwrap().push(
+            json!({"name":"other_effort","state":"active","claimed_interfaces":["joint2/effort"]}));
+        assert!(!verified_drive(&current, "trajectory", Some(request), &receipt));
+        assert!(!verified(&current, "moveit"));
+    }
+
     #[test]
     fn remote_ready_marker_cannot_finish_frontend_before_native_verification() {
         assert_eq!(

@@ -30,6 +30,7 @@ pub fn terminal(value: &Value) -> bool {
             (value["task_phase"].as_str(), value["evidence"].as_str()),
             (Some("succeeded"), Some("target_observed"))
                 | (Some("canceled"), Some("output_disabled"))
+                | (Some("canceled"), Some("hold_observed"))
                 | (Some("failed"), Some("not_published"))
         )
 }
@@ -148,6 +149,31 @@ mod tests {
         tasks.observe(1, &proof("canceled", "output_disabled"));
         assert!(!(cancel.permit)());
         assert!(!(query.permit)());
+    }
+    #[test]
+    fn managed_hold_releases_only_correlated_terminal_not_request_ack() {
+        let (tasks, _, _) = started();
+        for message in [
+            proof("running", "hold_observed"),
+            proof("canceled", "hold_requested"),
+            {
+                let mut value = proof("canceled", "hold_observed");
+                value["terminal"] = false.into();
+                value
+            },
+            {
+                let mut value = proof("canceled", "hold_observed");
+                value["command_id"] = "another-task".into();
+                value
+            },
+        ] {
+            tasks.observe(1, &message);
+            assert!(tasks.snapshot().is_some());
+        }
+        tasks.observe(0, &proof("canceled", "hold_observed"));
+        assert!(tasks.snapshot().is_some());
+        tasks.observe(1, &proof("canceled", "hold_observed"));
+        assert!(tasks.snapshot().is_none());
     }
     #[test]
     fn only_owner_activity_renews_and_disable_ack_is_not_terminal() {

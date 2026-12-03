@@ -77,6 +77,16 @@ class JournalTests(unittest.TestCase):
             self.assertFalse(remote.arm_processes_quiescent(198, proc, self.home))
             self.assertFalse(remote.arm_processes_quiescent(None, proc, self.home))
 
+    def test_trajectory_receipt_is_preserved_without_reexecuting_switch(self):
+        receipt = dict(kind="trajectory_drive", schema_version=1, drive_mode="POS_VEL", boot_id="99", control_epoch=7, source_id="42", lease_id=8, joint_mask=127, motor_speed_limit=.2)
+        line = "ROBOT_CONSOLE_TRAJECTORY_RECEIPT=" + json.dumps(receipt)
+        request = job("printf '%s\\n' " + shlex.quote(line))
+        request["id"] = request["id"].replace("controller-", "arm-mode-")
+        self.cli(request, discard_reply=True)
+        result = self.wait(request)
+        self.assertEqual(result["phase"], "succeeded")
+        self.assertEqual(result["receipt"], receipt)
+
     def test_manager_receipt_is_bound_to_one_submission_and_survives_lost_reply(self):
         marker = self.home / "manager-once"
         receipt = {"action":"load", "ok":False, "fingerprint":"a"*64, "message":"one: configure failed"}

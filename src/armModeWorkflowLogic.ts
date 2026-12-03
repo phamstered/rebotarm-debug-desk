@@ -1,3 +1,4 @@
+import type { TrajectoryDriveRequest } from "./TrajectoryDriveControl";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import type { ConnectionProfile, RemoteActionResult } from "./types";
@@ -27,7 +28,7 @@ export function useArmModeWorkflow(profile: ConnectionProfile, connected: boolea
   const context = JSON.stringify([profile.host, profile.sshPort, profile.username, profile.identityFile, profile.rosDomainId, profile.rosSetupScript, connected]);
   const latest = useRef(context); latest.current = context;
   useEffect(() => { generation.current++; setWorkflow(null); return () => { generation.current++; }; }, [context]);
-  async function run(mode: string, supportConfirmed = false) {
+  async function run(mode: string, supportConfirmed = false, trajectoryDrive?: TrajectoryDriveRequest) {
     if (mode === "realsense") {
       const onProgress = new Channel<ArmProgress>();
       onProgress.onmessage = () => {};
@@ -43,7 +44,7 @@ export function useArmModeWorkflow(profile: ConnectionProfile, connected: boolea
       setWorkflow({ ...event, mode, running: event.stage !== "ready" && !event.failed });
     };
     try {
-      const result = await invoke<RemoteActionResult>("start_arm_mode", { profile, mode, supportConfirmed, onProgress: channel });
+      const result = await invoke<RemoteActionResult>("start_arm_mode", { profile, mode, supportConfirmed, trajectoryDrive, onProgress: channel });
       if (current()) setWorkflow((state) => ({ mode, stage: result.ok ? "ready" : state?.stage ?? "prepare", message: result.ok ? result.message : result.detail || result.message, failed: !result.ok, running: false }));
       return result;
     } catch (reason) {

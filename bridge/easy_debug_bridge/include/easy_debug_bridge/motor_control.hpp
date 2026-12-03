@@ -1,6 +1,7 @@
 #pragma once
 #include <boost/property_tree/ptree.hpp>
 #include "easy_debug_bridge/motor_delivery.hpp"
+#include "easy_debug_bridge/motor_control_core.hpp"
 #include <rclcpp/rclcpp.hpp>
 #include <functional>
 #include <memory>
@@ -20,6 +21,7 @@ class MotorControl {
   bool supported() const;
   bool busy() const;
   void require_mit() const;
+  motor_v2::Cache snapshot() const;
   bool mit_masked_route(uint32_t mask, bool compiled) const;
   void connected(uint64_t owner, Send send);
   void disconnected(uint64_t owner);

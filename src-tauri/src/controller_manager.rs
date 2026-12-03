@@ -136,6 +136,7 @@ pub async fn controller_manager_manage(
         profile,
         mode.into(),
         remote,
+        None,
         on_progress,
     )
     .await

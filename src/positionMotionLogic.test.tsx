@@ -19,6 +19,22 @@ function setup(info: Partial<BridgeEnvelope> = {}) {
   return { ...hook, request, emit: (m: BridgeEnvelope) => act(() => listener(m)) };
 }
 describe("saved MoveIt motion", () => {
+  it("expires managed drive readback including transport age and clears it on reconnect", async () => {
+    native.enabled = true; vi.useFakeTimers();
+    vi.spyOn(performance, "now").mockReturnValue(1000);
+    const { result, rerender, unmount } = setup({ desktop_received_at_ms:800, trajectory_drive:{
+      discovered:true,fresh:true,managed:true,ready:true,active:true,drive_mode:"POS_VEL",age_ms:200,
+      motion_inhibited:false,hold_for_switch:false,message:"",motor_speed_limit:.2,
+    } });
+    await act(async () => {});
+    expect(result.current.trajectoryDrive?.ready).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(101); });
+    expect(result.current.trajectoryDrive?.fresh).toBe(false);
+    expect(result.current.trajectoryDrive?.ready).toBe(false);
+    rerender({connected:false,profile:"other",block:""});
+    expect(result.current.trajectoryDrive).toBeUndefined();
+    unmount();
+  });
   it("reads native observations on notifications without a per-window remote timer", async () => {
     native.enabled = true; vi.useFakeTimers();
     const { request, emit, unmount } = setup();

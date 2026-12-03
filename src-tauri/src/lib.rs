@@ -16,6 +16,7 @@ mod control_logs;
 mod positions;
 mod motion_groups;
 mod arm_workflow;
+mod trajectory_drive;
 mod controller_manager;
 mod node_runtime;
 
@@ -583,7 +584,32 @@ fn arm_mode_preflight_remote_command(
     Ok(Some(format!("bash -lc '{}'", body.replace('\'', "'\\''"))))
 }
 
+fn trajectory_drive_helper(request: trajectory_drive::Request) -> String {
+    let script = include_str!("trajectory_drive_remote.py").replace('\'', "'\"'\"'");
+    format!("trajectory_drive_manage() {{ timeout 45 python3 -c '{script}' \"$1\" --drive {} --mask \"$arm_drive_mask\" --speed {}; }};\n", request.mode.name(), request.speed_limit)
+}
+
+fn arm_mode_preflight_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, drive: Option<trajectory_drive::Request>) -> Result<Option<String>, String> {
+    let Some(request) = drive else { return arm_mode_preflight_remote_command(profile, mode); };
+    request.validate(mode, true)?;
+    let setup = arm_mode_setup(profile)?;
+    let lifecycle = include_str!("arm_mode_lifecycle.sh");
+    let helper = trajectory_drive_helper(request);
+    let body = format!("{setup}{lifecycle}\n{helper}\narm_trajectory_gripper trajectory || exit 1; arm_drive_mask=63; [[ \"$arm_gripper\" != true ]] || arm_drive_mask=127; trajectory_drive_manage preflight");
+    Ok(Some(format!("bash -lc '{}'", body.replace('\'', "'\\''"))))
+}
+
 fn arm_mode_remote_command(profile: &ConnectionProfile, mode: &str) -> Result<String, String> {
+    arm_mode_remote_command_with_drive(profile, mode, None)
+}
+
+fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, drive: Option<trajectory_drive::Request>) -> Result<String, String> {
+    if let Some(request) = drive {
+        request.validate(mode, true)?;
+        if profile.command_topic != "/stm32/joint_commands" || profile.status_topic != "/stm32/status" {
+            return Err("受管轨迹切换需要 /stm32 默认命令与硬件反馈 Topic".into());
+        }
+    }
     let setup = arm_mode_setup(profile)?;
     let teaching_preflight = include_str!("teaching_preflight.sh");
     let paths = "mkdir -p \"$HOME/.cache/robot-console\"; \
@@ -639,7 +665,34 @@ fn arm_mode_remote_command(profile: &ConnectionProfile, mode: &str) -> Result<St
            \"${{tpid:-0}}\" \"${{jpid:-0}}\" \"${{rpid:-0}}\" \"$towns\" \"$jowns\" \"$halive\" \"${{hpid:-0}}\""
     );
 
+    let drive_helpers = drive.map(trajectory_drive_helper).unwrap_or_default();
     let body = match mode {
+        "trajectory" if drive.is_some() => {
+            let request = drive.unwrap();
+            let gravity = if request.mode == trajectory_drive::Mode::MIT { "true" } else { "false" };
+            format!(
+                "{setup}{paths}{alive_fn}{stop_fn}{drive_helpers}\
+                 arm_refuse_teaching_transition || exit 1; \
+                 arm_trajectory_gripper trajectory || exit 1; \
+                 arm_drive_mask=63; [[ \"$arm_gripper\" != true ]] || arm_drive_mask=127; \
+                 trajectory_drive_manage preflight || exit 1; \
+                 arm_progress safe-stop \"保持当前位置，核验静止后执行已确认的模式切换\"; \
+                 trajectory_drive_manage prepare || exit 1; \
+                 arm_clean_environment disable || exit 1; \
+                 moveit_manage stop || exit 1; \
+                 arm_progress startup \"启动受管 Trajectory {drive_name}\"; \
+                 arm_rotate_log \"$HOME/.cache/robot-console/arm-trajectory.log\" || exit 1; \
+                 setsid nohup bash \"$ws/scripts/start_arm_teleop.sh\" --position-controller=trajectory --trajectory-drive={drive_name} --pos-vel-speed={speed} --support-confirmed=true --gravity={gravity} --joint4-calibration=false --gripper=\"$arm_gripper\" --clean=false \
+                   >\"$HOME/.cache/robot-console/arm-trajectory.log\" 2>&1 </dev/null 9>&- & pid=$!; \
+                 printf \"%s\\n\" \"$pid\" >\"$traj_pid_file\"; \
+                 wait_arm_ready \"$pid\" \"$HOME/.cache/robot-console/arm-trajectory.log\" \"Controller self-check passed:\" || exit 1; \
+                 arm_progress planner \"启动 MoveIt 并核验规划服务\"; \
+                 moveit_manage start || exit 1; \
+                 trajectory_drive_manage ready || exit 1; \
+                 printf \"OK|%s|trajectory\\n\" \"$pid\"",
+                drive_name = request.mode.name(), speed = request.speed_limit,
+            )
+        }
         "status" => format!("{setup}{status_body}"),
         "stop" | "disable-stop" => format!(
             "{setup}{paths}{alive_fn}{stop_fn}\
@@ -1459,7 +1512,7 @@ async fn probe_arm_mode(profile: ConnectionProfile) -> Result<ArmModeStatus, Str
 }
 
 #[tauri::command]
-async fn start_arm_mode(window: tauri::Webview, profile: ConnectionProfile, mode: String, support_confirmed: Option<bool>,
+async fn start_arm_mode(window: tauri::Webview, profile: ConnectionProfile, mode: String, support_confirmed: Option<bool>, trajectory_drive: Option<trajectory_drive::Request>,
     app: AppHandle, hub: State<'_, session::runtime::Runtime>,
     on_progress: tauri::ipc::Channel<arm_workflow::Progress>,
 ) -> Result<RemoteActionResult, String> {
@@ -1467,7 +1520,8 @@ async fn start_arm_mode(window: tauri::Webview, profile: ConnectionProfile, mode
     if matches!(mode.as_str(), "teaching" | "disable-stop") && support_confirmed != Some(true) {
         return Err("请先确认现场支撑机械臂，且夹爪释放无风险".into());
     }
-    let remote = arm_mode_remote_command(&profile, &mode)?;
+    if let Some(request) = trajectory_drive { request.validate(&mode, support_confirmed == Some(true))?; }
+    let remote = arm_mode_remote_command_with_drive(&profile, &mode, trajectory_drive)?;
     if mode == "disable-stop" && hub.disable_finite_terminal(window.label(), &profile).await? {
         return Err("DISABLE 请求已受理；原控制操作已结束但恢复记录仍在清理。请核对新的输出关闭反馈；环境清理尚未执行".into());
     }
@@ -1475,7 +1529,7 @@ async fn start_arm_mode(window: tauri::Webview, profile: ConnectionProfile, mode
         let _ = app.emit("native-tasks-changed", ());
         return Err("已请求关闭输出；正在等待当前控制切换结束及新的关闭反馈。控制环境清理尚未执行，请待共享任务结束后重试退出".into());
     }
-    session::arm_operation::start(app, window.label().to_owned(), &hub, profile, mode, remote, on_progress).await
+    session::arm_operation::start(app, window.label().to_owned(), &hub, profile, mode, remote, trajectory_drive, on_progress).await
 
 }
 
@@ -1663,6 +1717,23 @@ mod tests {
             joint_state_topic: "/stm32/joint_states".into(),
             command_topic: "/stm32/joint_commands".into(),
             status_topic: "/stm32/status".into(),
+        }
+    }
+
+    #[test]
+    fn managed_trajectory_command_requires_verified_stop_and_no_pos_vel_effort() {
+        for mode in [trajectory_drive::Mode::MIT, trajectory_drive::Mode::PosVel] {
+            let request = trajectory_drive::Request { mode, speed_limit: 0.2 };
+            let command = arm_mode_remote_command_with_drive(&profile(""), "trajectory", Some(request)).unwrap();
+            assert!(command.contains(&format!("--trajectory-drive={}", mode.name())));
+            assert!(command.contains("--pos-vel-speed=0.2 --support-confirmed=true"));
+            assert!(command.contains(if mode == trajectory_drive::Mode::MIT { "--gravity=true --joint4-calibration=false" } else { "--gravity=false --joint4-calibration=false" }));
+            assert!(command.find("trajectory_drive_manage prepare ||").unwrap() < command.find("arm_clean_environment disable ||").unwrap());
+            assert!(command.find("moveit_manage start ||").unwrap() < command.find("trajectory_drive_manage ready ||").unwrap());
+            assert!(session::controller_journal::Job::new(session::controller_journal::new_arm_id().unwrap(), command.clone()).is_ok());
+            let check = format!("bash() {{ command bash -n -c \"$2\"; }}\n{command}");
+            let result = std::process::Command::new("bash").args(["-c", &check]).output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         }
     }
 
