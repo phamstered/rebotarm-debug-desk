@@ -5,8 +5,10 @@ import type { BridgeEnvelope } from "./types";
 import { usePositionMotion } from "./positionMotionLogic";
 import type { CustomPosition } from "./positionLogic";
 const native = vi.hoisted(() => ({ enabled: false }));
+const shared = vi.hoisted(() => ({ task: null as null | {kind:string;phase:string}, error:"", loaded:true }));
+vi.mock("./nativeTaskSnapshotLogic", () => ({ useNativeTaskSnapshot: () => shared }));
 vi.mock("./nativeWorkspaceLogic", () => ({ nativeDesktop: () => native.enabled }));
-afterEach(() => { native.enabled = false; vi.useRealTimers(); vi.restoreAllMocks(); });
+afterEach(() => { native.enabled = false; shared.task=null; shared.error=""; shared.loaded=true; vi.useRealTimers(); vi.restoreAllMocks(); });
 const point: CustomPosition = { id: "p1", name: "取料", group: "arm", jointNames: ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"], positions: [0, -.2, -.3, 0, 0, 0], source: "manual", note: "", capturedAt: null, createdAt: 0, updatedAt: 0 };
 function setup(info: Partial<BridgeEnvelope> = {}) {
   let listener: (m: BridgeEnvelope) => void = () => {};
@@ -19,6 +21,34 @@ function setup(info: Partial<BridgeEnvelope> = {}) {
   return { ...hook, request, emit: (m: BridgeEnvelope) => act(() => listener(m)) };
 }
 describe("saved MoveIt motion", () => {
+  it("blocks a pose before submission while another window is changing the control environment", async () => {
+    shared.task = {kind:"arm_mode",phase:"running"};
+    const {result, request, rerender} = setup();
+    await waitFor(() => expect(result.current.reason).toContain("共享控制任务"));
+    act(() => result.current.setArmed(true));
+    await act(async () => { await result.current.execute(point); });
+    expect(request.mock.calls.some(([m]) => m.op === "position_move")).toBe(false);
+    expect(result.current.busy).toBe(false);
+    shared.task = null;
+    rerender({connected:true,profile:"jetson",block:""});
+    await act(async () => { await result.current.execute(point); });
+    expect(request.mock.calls.some(([m]) => m.op === "position_move")).toBe(true);
+  });
+  it("keeps healthy cached drive feedback fresh across successive refreshes, but expires a stalled source", async () => {
+    vi.useFakeTimers();
+    const info: Partial<BridgeEnvelope> = {trajectory_drive:{discovered:true,fresh:true,managed:true,ready:true,active:true,
+      drive_mode:"POS_VEL",age_ms:200,motion_inhibited:false,hold_for_switch:false,message:""}};
+    const {result,unmount} = setup(info);
+    await act(async () => {});
+    for(let i=0;i<20;i++) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+      expect(result.current.trajectoryDrive?.ready).toBe(true);
+    }
+    info.trajectory_drive = {...info.trajectory_drive!,age_ms:500};
+    await act(async () => { await vi.advanceTimersByTimeAsync(100); });
+    expect(result.current.trajectoryDrive?.ready).toBe(false);
+    unmount();
+  });
   it("expires managed drive readback including transport age and clears it on reconnect", async () => {
     native.enabled = true; vi.useFakeTimers();
     vi.spyOn(performance, "now").mockReturnValue(1000);

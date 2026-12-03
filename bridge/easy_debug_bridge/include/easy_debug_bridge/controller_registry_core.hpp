@@ -95,7 +95,12 @@ inline std::string controller_registry_json(const ControllerRegistrySnapshot &va
     if (i) out << ',';
     const auto &row = value.controllers[i];
     out << "{\"name\":" << position_json_quote(row.name) << ",\"type_name\":" << position_json_quote(row.type_name)
-        << ",\"state\":" << position_json_quote(row.state) << '}';
+        << ",\"state\":" << position_json_quote(row.state) << ",\"claimed_interfaces\":[";
+    for (size_t j = 0; j < row.claimed_interfaces.size(); ++j) {
+      if (j) out << ',';
+      out << position_json_quote(row.claimed_interfaces[j]);
+    }
+    out << "]}";
   }
   return out.str() + "]}";
 }

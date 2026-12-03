@@ -84,6 +84,8 @@ mod tests {
             let effort = vec![json!({"state":"active","claimed_interfaces":["joint1/effort"]})];
             assert_eq!(request.verified(&drive, &receipt, &effort), mode == Mode::MIT);
             assert!(!request.verified(&drive, &Value::Null, &controllers));
+            let unknown_claims = vec![json!({"state":"active"})];
+            assert_eq!(request.verified(&drive, &receipt, &unknown_claims), mode == Mode::MIT);
         }
     }
 }

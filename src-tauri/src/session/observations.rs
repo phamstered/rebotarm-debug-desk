@@ -49,6 +49,10 @@ impl Source {
             Self::Agent | Self::BagRecord | Self::BagPlay | Self::Collection => 5000,
             Self::Usb | Self::Arm => 10000,
             Self::Topics => topics_ms,
+            // Managed drive readback expires after 500 ms. Read the Bridge's
+            // cached status often enough to include its 200 ms plugin polling
+            // age and IPC transit, without extending the safety deadline.
+            Self::Motion => 100,
             Self::Pick => 500,
             _ => 1000,
         })
@@ -457,6 +461,24 @@ mod tests {
     async fn settle() {
         for _ in 0..20 {
             tokio::task::yield_now().await;
+        }
+    }
+    #[tokio::test]
+    async fn motion_polling_keeps_drive_readback_within_its_500ms_deadline() {
+        let service = Observations::default();
+        service.start(1, Arc::new(|source, _| Box::pin(async move {
+            Ok(if source == Source::Motion { json!({"trajectory_drive":{"age_ms":200}}) } else { json!({}) })
+        })));
+        settle().await;
+        let mut previous = service.snapshot().entries[&Source::Motion].sequence;
+        for _ in 0..4 {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            settle().await;
+            let snapshot = service.snapshot();
+            let entry = &snapshot.entries[&Source::Motion];
+            assert!(entry.sequence > previous);
+            assert!(entry.age_ms + 200 < 500);
+            previous = entry.sequence;
         }
     }
     fn controlled() -> (

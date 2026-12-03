@@ -256,7 +256,7 @@ export type BridgeEnvelope = {
   query_pending?: boolean;
   retry_after_ms?: number;
   request_wait_ms?: number;
-  controllers?: Array<{name:string; type_name:string; state:string}>;
+  controllers?: Array<{name:string; type_name:string; state:string; claimed_interfaces?:string[]}>;
   subscription_id?: string;
   frame_age_ms?: number;
   rgbd_subscription_id_supported?: boolean;
