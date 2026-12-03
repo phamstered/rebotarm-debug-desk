@@ -1,6 +1,6 @@
 import { openTerminal } from "./terminalLogLogic";
 vi.mock("./terminalLogLogic", async importOriginal => ({ ...await importOriginal<typeof import("./terminalLogLogic")>(), openTerminal: vi.fn() }));
-import { render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { defaultProfile, type TrajectoryDriveStatus } from "./types";
@@ -365,4 +365,42 @@ it("does not infer a ready preset from a manually active Controller",()=>{
  render(<StatusPage controlView {...baseProps} rosControl={{...baseProps.rosControl,controllers:[{name:"arm_trajectory_controller",typeName:"t",state:"active"}]}}/>);
  expect(screen.getByTestId("current-control-mode")).toHaveTextContent("自定义组合");
  expect(screen.queryByRole("button",{name:"当前模式已启用"})).not.toBeInTheDocument();
+});
+
+
+it("keeps POS_VEL identity and interrupted-session notices stable across freshness changes", () => {
+  const actual = { ...drive, drive_mode: "POS_VEL" as const, ready: false, motion_inhibited: true };
+  const props = { ...baseProps, controlView: true,
+    armMode: { ...baseProps.armMode, trajectoryRunning: true, trajectoryOwnsRos2Control: true },
+    hardwareStatus: { mode: 3, fault_code: 0 },
+    rosControl: { ...baseProps.rosControl, controllers: [{ name: "arm_trajectory_controller", typeName: "t", state: "active" }] } };
+  const { rerender } = render(<StatusPage {...props} trajectoryDrive={actual} />);
+  const notice = screen.getByRole("status", { name: "控制提示" });
+  const original = notice.textContent;
+  for (let i = 0; i < 20; i++) {
+    rerender(<StatusPage {...props} trajectoryDrive={{ ...actual, fresh: i % 2 === 0 }} />);
+    expect(notice.textContent).toBe(original);
+    expect(within(screen.getByLabelText("Trajectory / MoveIt")).getByText("JTC + POS_VEL + MoveIt")).toBeVisible();
+    expect(screen.queryByText("JTC + MIT + gravity + MoveIt")).not.toBeInTheDocument();
+  }
+});
+
+it("keeps a feedback warning through repeated short recoveries without moving its DOM slot", () => {
+  vi.useFakeTimers();
+  try {
+    const props = { ...baseProps, controlView: true,
+      armMode: { ...baseProps.armMode, trajectoryRunning: true, trajectoryOwnsRos2Control: true },
+      rosControl: { ...baseProps.rosControl, controllers: [{ name: "arm_trajectory_controller", typeName: "t", state: "active" }] } };
+    const actual = { ...drive, drive_mode: "POS_VEL" as const, fresh: false, ready: false };
+    const { rerender, unmount } = render(<StatusPage {...props} trajectoryDrive={actual} />);
+    const notice = screen.getByRole("status", { name: "控制提示" });
+    const warning = within(notice).getByText("驱动反馈待核验");
+    for (let i = 0; i < 10; i++) {
+      rerender(<StatusPage {...props} trajectoryDrive={{ ...actual, fresh: true, ready: true }} />);
+      act(() => vi.advanceTimersByTime(300));
+      expect(within(notice).getByText("驱动反馈待核验")).toBe(warning);
+      rerender(<StatusPage {...props} trajectoryDrive={actual} />);
+    }
+    unmount();
+  } finally { vi.useRealTimers(); }
 });

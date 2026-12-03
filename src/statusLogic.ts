@@ -1,3 +1,4 @@
+import { trajectoryDriveMode, trajectoryDriveFeedback } from "./trajectoryDriveDisplayLogic";
 import { teachingControllersReady } from "./teachingLogic";
 import { controllerStatusFresh, controllerStatusLabel } from "./controllersInfoLogic";
 import type { ClockSyncStatus } from "./clockSyncLogic";
@@ -690,8 +691,10 @@ export function buildStatusCards(input: {
 
   const trajControllerActive = isArmTrajectoryControllerActive(rosControl);
   const trajActive = !controlStopped && trajControllerActive;
-  const posVel = input.trajectoryDrive?.fresh && input.trajectoryDrive.managed && input.trajectoryDrive.drive_mode === "POS_VEL";
-  const trajGravityWarn = input.trajectoryDrive?.managed && !input.trajectoryDrive.fresh ? "驱动反馈待核验" : posVel ? (isGravityCompensationActive(rosControl) ? "POS_VEL 不允许同时启用重力补偿" : undefined) : gravityInactiveWarning(trajActive, rosControl);
+  const driveMode = trajectoryDriveMode(input.trajectoryDrive);
+  const posVel = driveMode === "POS_VEL";
+  const driveFeedback = trajectoryDriveFeedback(input.trajectoryDrive);
+  const trajGravityWarn = input.trajectoryDrive?.managed && driveFeedback !== "驱动已就绪" ? driveFeedback : posVel ? (isGravityCompensationActive(rosControl) ? "POS_VEL 不允许同时启用重力补偿" : undefined) : gravityInactiveWarning(trajActive, rosControl);
   const trajectoryCard: StatusCardModel = {
     id: "trajectory",
     title: "Trajectory / MoveIt",
@@ -703,7 +706,8 @@ export function buildStatusCards(input: {
     rows: [
       { label: "状态", value: !modeKnown ? "待确认" : trajActive ? "运行中" : "未运行", tone: trajActive ? "ok" : "idle" },
       { label: "PID", value: armMode?.trajectoryPid ? String(armMode.trajectoryPid) : "—" },
-      { label: "启动", value: posVel ? "JTC + POS_VEL + MoveIt" : "JTC + MIT + gravity + MoveIt" },
+      { label: "启动", value: posVel ? "JTC + POS_VEL + MoveIt" : driveMode === "MIT" ? "JTC + MIT + gravity + MoveIt" : "JTC + MoveIt（驱动模式待核验）" },
+      { label: "驱动反馈", value: driveFeedback, tone: driveFeedback === "驱动已就绪" ? "ok" : "warn" },
       { label: "控制器", value: ARM_TRAJECTORY_CONTROLLER, tone: trajControllerActive ? "ok" : trajActive ? "warn" : "idle" },
       { label: "互斥", value: "与 Teleop/VLA 互斥" },
       posVel ? { label: "重力补偿", value: "POS_VEL 模式停用", tone: "idle" } : gravityCompensationRow({ rosControl, modeActive: trajActive }),
