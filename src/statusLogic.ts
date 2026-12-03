@@ -6,6 +6,7 @@ import type {
   ArmModeStatus,
   ConnectionProfile,
   HardwareStatus,
+  TrajectoryDriveStatus,
   RosControlStatus,
   UsbProbeStatus,
 } from "./types";
@@ -411,6 +412,7 @@ export function buildClockSyncCard(value: ClockSyncStatus): StatusCardModel {
 }
 
 export function buildStatusCards(input: {
+  trajectoryDrive?: TrajectoryDriveStatus;
   clockSync?: ClockSyncStatus;
   stage: string;
   sshOk: boolean;
@@ -688,7 +690,8 @@ export function buildStatusCards(input: {
 
   const trajControllerActive = isArmTrajectoryControllerActive(rosControl);
   const trajActive = !controlStopped && trajControllerActive;
-  const trajGravityWarn = gravityInactiveWarning(trajActive, rosControl);
+  const posVel = input.trajectoryDrive?.fresh && input.trajectoryDrive.managed && input.trajectoryDrive.drive_mode === "POS_VEL";
+  const trajGravityWarn = input.trajectoryDrive?.managed && !input.trajectoryDrive.fresh ? "驱动反馈待核验" : posVel ? (isGravityCompensationActive(rosControl) ? "POS_VEL 不允许同时启用重力补偿" : undefined) : gravityInactiveWarning(trajActive, rosControl);
   const trajectoryCard: StatusCardModel = {
     id: "trajectory",
     title: "Trajectory / MoveIt",
@@ -700,12 +703,12 @@ export function buildStatusCards(input: {
     rows: [
       { label: "状态", value: !modeKnown ? "待确认" : trajActive ? "运行中" : "未运行", tone: trajActive ? "ok" : "idle" },
       { label: "PID", value: armMode?.trajectoryPid ? String(armMode.trajectoryPid) : "—" },
-      { label: "启动", value: "Trajectory 一键启动：JTC + gravity + MoveIt" },
+      { label: "启动", value: posVel ? "JTC + POS_VEL + MoveIt" : "JTC + MIT + gravity + MoveIt" },
       { label: "控制器", value: ARM_TRAJECTORY_CONTROLLER, tone: trajControllerActive ? "ok" : trajActive ? "warn" : "idle" },
       { label: "互斥", value: "与 Teleop/VLA 互斥" },
-      gravityCompensationRow({ rosControl, modeActive: trajActive }),
+      posVel ? { label: "重力补偿", value: "POS_VEL 模式停用", tone: "idle" } : gravityCompensationRow({ rosControl, modeActive: trajActive }),
     ],
-    note: "由上方模式区启动；清理旧控制环境后重新初始化，默认启用独立重力补偿。",
+    note: "由上方模式区选择 MIT / POS_VEL；核验实际驱动后启动，不续跑旧轨迹。",
     warning: trajGravityWarn,
   };
 

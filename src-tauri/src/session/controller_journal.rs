@@ -33,6 +33,7 @@ pub enum Proof {
     Unknown,
     Succeeded,
     ManagerSucceeded(Value),
+    TrajectorySucceeded(Value),
     CollectionSucceeded(Value),
     BagSucceeded(Value),
     Rejected(String),
@@ -131,7 +132,7 @@ impl Job {
                 } else if self.id.starts_with("arm-mode-") && value["receipt"].is_object() {
                     let receipt = &value["receipt"];
                     if receipt.to_string().len() > 1024 { return Err("Manager 回执过大".into()); }
-                    Ok(Proof::ManagerSucceeded(receipt.clone()))
+                    Ok(if receipt["kind"] == "trajectory_drive" { Proof::TrajectorySucceeded(receipt.clone()) } else { Proof::ManagerSucceeded(receipt.clone()) })
                 } else { Ok(Proof::Succeeded) }
             }
             Some("rejected") if value["started"] == false => Ok(Proof::Rejected(detail)),

@@ -356,3 +356,10 @@ POS_VEL lease-expiry HOLD is recognized independently by the Bridge command snap
 ### MIT 选择轴传递
 
 Motor 请求中的 active_joint_mask 经 Bridge 转为新增 JointCommandMasked，经 `_masked` Topic 到 MCU，再用于 CAN 使能及控制循环。协议 v4 使用既有 MotorControlStatus 宣告能力；旧 JointCommand 保留整组 Controller 链路。Bridge 在缺少新固件/消息支持时拒绝部分轴 MIT。HOLD 保留先前掩码，改变选择须经显式停止反馈确认。
+
+受管 JTC 驱动会话由 ROS hardware plugin 持有。Bridge 的 `TrajectoryDriveRegistry` 使用独立 ROS callback group
+查询 plugin 的只读状态，并与 `MotorControl` 的防旧 boot/epoch 回退缓存及共享 ControllerRegistry 交叉核验。
+桌面请求不持有 plugin 的固件租约，也不能通过请求字段指定/替换该身份。运行中的轨迹保存会话身份，
+规划结果在执行前再次核验；POS_VEL 使用统一的电机速度上限和夹爪标定换算，禁止 effort 控制器并存。
+受管轨迹中断通过 plugin 的终态 HOLD 请求停止旧命令，独立固件保持与停稳证据驱动任务终态；
+服务调用成功不是物理停止证明，保持也不是输出关闭证明。

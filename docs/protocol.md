@@ -633,7 +633,7 @@ Motor 的 DISABLE ACK 仅证明已发布。释放任务还需同一连接身份�
 
 能力满足时，Rust 将直接轨迹纳入共享运动和迁移锁。原生层消费的 `trajectory_command_ack` 必须匹配 `command_id` 和 `accepted:true`，仅表示受理；明确 `accepted:false,evidence:"not_published"` 可以释放尚未受理的任务，普通 error、旧式发布 ACK 和超时继续保留任务并请求取消。所属窗口的存活驱动每 500 ms 至多一次 `trajectory_heartbeat`，页面不能直接调用续租；超过 5 秒失联或页面退出请求编号匹配的 `trajectory_cancel`。取消具有保留发送容量，撤销之前排队的直接轨迹，ACK 不解除占用。
 
-原生终态消费格式为 `op:"trajectory_task_state"`、匹配 `command_id`、`terminal:true`，并严格匹配 `task_phase/evidence`：`succeeded/target_observed`、`canceled/output_disabled` 或 `failed/not_published`。缺失证据、其他编号、旧连接事件及 `uncertain` 保留占用。重连原机器人配置后只发 `trajectory_task_status`，要求 `known:true,terminal:true,busy:false` 和嵌套 `result` 中完整一致的上述终态；不重发轨迹或向替换连接发送取消。身份包括 SSH/远端 Bridge、ROS domain/setup 和反馈 Topic，不包含本地隧道端口。
+原生终态消费格式为 `op:"trajectory_task_state"`、匹配 `command_id`、`terminal:true`，并严格匹配 `task_phase/evidence`：`succeeded/target_observed`、`canceled/output_disabled`、受管驱动的 `canceled/hold_observed` 或 `failed/not_published`。缺失证据、其他编号、旧连接事件及 `uncertain` 保留占用。重连原机器人配置后只发 `trajectory_task_status`，要求 `known:true,terminal:true,busy:false` 和嵌套 `result` 中完整一致的上述终态；不重发轨迹或向替换连接发送取消。身份包括 SSH/远端 Bridge、ROS domain/setup 和反馈 Topic，不包含本地隧道端口。
 
 各页面读取 `native_task_snapshot` 可显示 `kind:"trajectory"`；`native_trajectory_cancel` 只登记本机取消意图，参数 `id` 与 `commandId` 必须同时匹配当前任务。网络发送由原生看门狗执行，IPC 返回成功不代表机械臂已停止。
 
@@ -851,3 +851,34 @@ Bridge 保留互斥，先发布 DISABLE 并等待源时间、序列号推进，�
 旧 JointCommand 消息及 Topic 仍为整组控制，不能靠清零未选中通道模拟选择。旧固件或未编译新消息的 Bridge 对部分轴 MIT 明确拒绝；不静默回退整组使能。消息包、Bridge 与 MCU 固件必须配套升级。现有整组 ros2_control 发布者保持兼容。
 
 显式 Motor 模式/租约事务的停机确认阶段使用 500 ms 有界 DISABLE 突发重发（每组 3 帧），每帧新 sequence，期限不延长。服务受理后不重发 STOP 或含糊结果的服务；故障恢复的 admission 重试继续沿用原 STOP 身份。此规则不自动关闭租约过期后的本地 HOLD。
+
+### JTC 驱动会话读回
+
+`position_motion_info`（含只读 `position_motion_observe`）增加 `trajectory_drive`：
+`discovered/fresh/managed/ready/active/motion_inhibited/hold_for_switch` 布尔值、
+`drive_mode`（`MIT` / `POS_VEL` / `unknown`）、`message`；有效快照还包含
+`joint_mask`、`motor_speed_limit`（电机 rad/s）、`boot_id/source_id`（十进制字符串）、
+`control_epoch/lease_id` 和 `age_ms`。`ready` 只是驱动准入，不能代替整条运动链的 `available`。
+
+Bridge 每 200 ms 查询 `/microros_stm32h723_hardware/trajectory_drive_status`，
+最多一个在途查询，500 ms 超时/新鲜度以请求起始时刻计。识别新接口后不会因服务消失退回旧栈。
+受管模式核验 plugin 与 MotorControlStatus 的 boot、epoch、模式、掩码及 POS_VEL 来源/租约；
+POS_VEL 同时要求新鲜 Controller 列表且无 active effort 接口占用。旧接口未被发现时仍执行旧 MIT 门禁。
+
+受管轨迹绑定驱动身份；规划期间身份变化不会执行旧轨迹。POS_VEL 路径按电机速度上限约束，
+夹爪使用标定比例转换到 m/s；自动时长规划先 plan-only，再按已有连续样条校验/重定时流程执行。
+直接轨迹不自动改时长，超速即拒绝。原有关节/路径/反馈/时钟/任务门禁继续有效。
+
+受管直接轨迹取消、心跳失效或健康检查失败会请求 plugin 的终态 `hold`，不自动发送 DISABLE。
+`trajectory_task_state` 可返回 `task_phase=canceled, terminal=true, evidence=hold_observed`：
+必须是原驱动会话锁存禁止运动、固件独立读回仍使能且处于 HOLD，并连续 200 ms 有新鲜停稳反馈。
+单独的服务 ACK、状态文字或输出关闭不构成此证据。无法核验时保留任务占用；该会话不能自动恢复旧轨迹。
+旧非受管直接轨迹的 `output_disabled` 终态保持兼容。显式用户 DISABLE 可将受管任务转为输出关闭核验，独立读回与旧轨迹消费/停稳检查通过后返回 `output_disabled`；取消与租约过期不能触发此转换。
+
+
+桌面原生 `start_arm_mode` 在 `mode="trajectory"` 时接受可选
+`trajectoryDrive:{mode:"MIT"|"POS_VEL",speedLimit:number}`，并要求 `supportConfirmed=true`。
+未知字段、非有限/非正速度、其他模式携带此选项会被拒绝。省略选项保持旧调用兼容；页面新入口发送显式选项。
+远端单次任务日志以 `ROBOT_CONSOLE_TRAJECTORY_RECEIPT=` 保存 `kind="trajectory_drive",schema_version=1`
+及上述模式身份字段；回执只表示远端步骤完成，原生还要核对同一连接中新鲜驱动读回和 active Controller 集合。
+该回执纳入原有任务编号与命令摘要绑定，重连/恢复仅查询，不重新执行切换。

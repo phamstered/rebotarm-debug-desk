@@ -323,6 +323,13 @@ MotorControl::MotorControl(rclcpp::Node &node, const std::string &topic, Disable
     : impl_(std::make_unique<Impl>(node, topic, std::move(d), std::move(q), std::move(sync), std::move(s))) {}
 MotorControl::~MotorControl() = default;
 bool MotorControl::supported() const { return Impl::compiled(); }
+motor_v2::Cache MotorControl::snapshot() const {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  auto result = impl_->cache;
+  // A runtime observation must not bypass an in-flight Motor operation or stop.
+  if (impl_->pending || impl_->stream_owner || impl_->stop_barrier) { result.seen = true; result.have = false; }
+  return result;
+}
 bool MotorControl::busy() const {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   return impl_->pending.has_value() || impl_->stream_owner || impl_->stop_barrier || !impl_->cache.mit_allowed(Clock::now());

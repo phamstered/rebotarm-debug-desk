@@ -1,3 +1,4 @@
+import { TrajectoryDriveControl, type TrajectoryDriveRequest } from "./TrajectoryDriveControl";
 import { ControlNoticeBar } from "./ControlNoticeBar";
 import { useTerminalMessage } from "./terminalLogLogic";
 import { workflowSteps } from "./armModeWorkflowLogic";
@@ -15,6 +16,7 @@ import type {
   ArmModeStatus,
   ConnectionProfile,
   HardwareStatus,
+  TrajectoryDriveStatus,
   RosControlStatus,
   UsbProbeStatus,
 } from "./types";
@@ -153,6 +155,7 @@ export function StatusPage({
   vlaChunkSample,
   actionBusy = null,
   workflow = null,
+  trajectoryDrive,
   onCardAction,
   onQuickAction,
   onSaveTeachingPose,
@@ -186,10 +189,11 @@ export function StatusPage({
   actionBusy?: string | null;
   actionNotice?: string;
   workflow?: ArmWorkflow | null;
+  trajectoryDrive?: TrajectoryDriveStatus;
   onClearHighlight?: () => void;
   onCardAction?: (action: StatusCardAction, card: StatusCardModel) => void;
   onSaveTeachingPose?: () => void;
-  onQuickAction?: (id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop") => void;
+  onQuickAction?: (id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop", drive?: TrajectoryDriveRequest) => void;
 }) {
   const managedView = controlView && Boolean(renderControl);
   const manager = useControllerManager(profile, stage === "connected" && managedView, managedView && controlActive);
@@ -214,6 +218,7 @@ export function StatusPage({
   const controlStopped = Boolean(workflow && ["stop", "disable-stop"].includes(workflow.mode) && workflow.stage === "ready" && !workflow.failed && hardwareStatus?.mode === 3 && hardwareStatus?.fault_code === 0);
   const cards = buildStatusCards({
     clockSync,
+    trajectoryDrive,
     controlStopped,
     stage,
     sshOk,
@@ -248,7 +253,7 @@ export function StatusPage({
   const presetEnvironment = activeMode === "teaching" ? Boolean(armMode?.teachingRunning) :
     activeMode === "teleop" ? Boolean(armMode?.teleopRunning && armMode.teleopOwnsRos2Control) :
     activeMode === "trajectory" || activeMode === "vla" ? Boolean(armMode?.trajectoryRunning && armMode.trajectoryOwnsRos2Control) : false;
-  const presetConfirmed = presetEnvironment && Boolean(rosControl?.controllers.some(c=>c.name === "gravity_compensation_controller" && c.state === "active"));
+  const presetConfirmed = presetEnvironment && (activeMode === "trajectory" && trajectoryDrive?.fresh && trajectoryDrive.managed && trajectoryDrive.ready || Boolean(rosControl?.controllers.some(c=>c.name === "gravity_compensation_controller" && c.state === "active")));
   const customCombination = (!managedView || reconciled.state === "ready") && controllerStatusFresh(rosControl) && !presetConfirmed && rosControl!.controllers.some(c=>c.state === "active") && !controlStopped;
   useEffect(() => { }, [activeMode, hardwareStatus?.mode, hardwareStatus?.fault_code]);
   const modeConfirmed = managedView ? reconciled.modeKnown : controllerStatusFresh(rosControl) || controlStopped;
@@ -348,8 +353,10 @@ export function StatusPage({
                           onClick={() => setTargetMode(action.id as typeof targetMode)}>{action.label}{controlView && <small aria-hidden="true">{{teleop:"主臂跟随与重力补偿",trajectory:"轨迹执行与 MoveIt 规划",teaching:"手动拖动、阻尼与重力补偿",vla:"策略推理驱动的关节目标"}[action.id as "teleop"|"trajectory"|"teaching"|"vla"]}</small>}</button>
                       ))}
                     </div>
-                    <ActionButton type="button" className="status-quick-action primary" title={modeBlock || undefined} disabled={Boolean(modeBlock) || targetAction.disabled || activeMode === "teaching" || returningSession || (modeConfirmed && !modeConflict && !disabledSession && presetConfirmed && activeMode === targetMode)}
-                      onClick={() => { if (targetMode === "teaching") { setSupported(false); setConfirmTeaching(true); } else onQuickAction?.(targetMode); }}>{modeBlock ? "等待状态核验" : actionBusy ? "切换中…" : activeMode === "teaching" ? "请先支撑并退出示教" : returningSession ? "等待回零完成" : disabledSession ? "重建控制会话" : presetConfirmed && activeMode === targetMode && modeConfirmed && !modeConflict ? "当前模式已启用" : activeMode ? "切换模式（先回零）" : "启动所选模式"}</ActionButton>
+                    {targetMode === "trajectory" ? <TrajectoryDriveControl key={`${stage}:${profile.host}:${profile.rosDomainId}:${profile.rosSetupScript}`} actual={trajectoryDrive}
+                      disabledReason={modeBlock || targetAction.disabledReason || (actionBusy ? "切换中" : activeMode === "teaching" ? "请先支撑并退出示教" : returningSession ? "等待回零完成" : "")}
+                      onApply={request => onQuickAction?.("trajectory", request)} /> : <ActionButton type="button" className="status-quick-action primary" title={modeBlock || undefined} disabled={Boolean(modeBlock) || targetAction.disabled || activeMode === "teaching" || returningSession || (modeConfirmed && !modeConflict && !disabledSession && presetConfirmed && activeMode === targetMode)}
+                      onClick={() => { if (targetMode === "teaching") { setSupported(false); setConfirmTeaching(true); } else onQuickAction?.(targetMode); }}>{modeBlock ? "等待状态核验" : actionBusy ? "切换中…" : activeMode === "teaching" ? "请先支撑并退出示教" : returningSession ? "等待回零完成" : disabledSession ? "重建控制会话" : presetConfirmed && activeMode === targetMode && modeConfirmed && !modeConflict ? "当前模式已启用" : activeMode ? "切换模式（先回零）" : "启动所选模式"}</ActionButton>}
 
                   </div>
                   <div className="status-mode-stops">

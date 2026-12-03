@@ -324,6 +324,7 @@ export type BridgeEnvelope = {
   home?: boolean;
   positions?: number[];
   home_positions?: number[];
+  trajectory_drive?: TrajectoryDriveStatus;
   gripper_supported?: boolean;
   gripper_available?: boolean;
   gripper_message?: string;
@@ -544,3 +545,23 @@ export type NativeCollectionOperation = {
   host: string; message: string; busy: boolean;
   recovery_error?: boolean;
 };
+
+/** Independently observed plugin session, cross-checked against firmware. */
+export interface TrajectoryDriveStatus {
+  discovered: boolean;
+  fresh: boolean;
+  managed: boolean;
+  ready: boolean;
+  message: string;
+  drive_mode: "MIT" | "POS_VEL" | "unknown";
+  active: boolean;
+  motion_inhibited: boolean;
+  hold_for_switch: boolean;
+  joint_mask?: number;
+  motor_speed_limit?: number;
+  boot_id?: string;
+  control_epoch?: number;
+  source_id?: string;
+  lease_id?: number;
+  age_ms?: number;
+}

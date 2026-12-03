@@ -1,6 +1,7 @@
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <boost/asio.hpp>
 #include "easy_debug_bridge/controller_registry.hpp"
+#include "easy_debug_bridge/trajectory_drive_registry.hpp"
 #include "easy_debug_bridge/motor_control.hpp"
 #include "easy_debug_bridge/motor_control_core.hpp"
 #include <boost/beast/core.hpp>
@@ -475,7 +476,8 @@ class BridgeNode : public rclcpp::Node {
         return easy_debug_bridge::motor_v2::mask_valid(mask) && have_status_ && have_joint_state_ && (recovery ? latest_status_.fault_code == 7 && latest_status_.mode == 3 : latest_status_.fault_code == 0) &&
           (latest_status_.active_joint_mask & mask) == mask && at-status_received_at_<std::chrono::seconds(1) && at-joint_received_at_<std::chrono::seconds(1); });
     controller_registry_ = std::make_shared<easy_debug_bridge::ControllerRegistry>(*this);
-    position_motion_ = std::make_unique<easy_debug_bridge::PositionMotion>(*this, joint_state_topic_, status_topic_, controller_registry_, [this] { return publish_task_disable(); });
+    trajectory_drive_ = std::make_shared<easy_debug_bridge::TrajectoryDriveRegistry>(*this, controller_registry_, *motor_control_);
+    position_motion_ = std::make_unique<easy_debug_bridge::PositionMotion>(*this, joint_state_topic_, status_topic_, controller_registry_, trajectory_drive_, [this] { return publish_task_disable(); });
     joint4_calibration_ = std::make_unique<easy_debug_bridge::Joint4Calibration>(*this, controller_registry_,
       [this] { return joint4_safety(); }, [this] { return publish_task_disable(); },
       [this](const std::string &event) { broadcast(event); });
@@ -617,7 +619,11 @@ class BridgeNode : public rclcpp::Node {
       std::unique_lock<std::mutex> ingress(actuation_ingress_mutex_,std::defer_lock);
       if (starts) ingress.lock();
       std::string admission_error;
-      if (starts && !motor_v2) motor_control_->require_mit();
+      const bool trajectory_start = op=="position_move" || op=="position_group_start" || op=="position_group_resume" ||
+          op=="visual_pick_start" || op=="trajectory_command";
+      // Trajectory admission runs on the motion executor with the actual joint
+      // set. Motor/identification remain MIT-only and retain their ownership gate.
+      if (starts && !motor_v2 && !trajectory_start) motor_control_->require_mit();
       if (motor_v2 && (position_motion_->busy() || visual_pick_->busy() || gravity_id_busy()))
         admission_error="已有运动任务，需等待停止确认后操作 Motor";
       if (joint4_calibration_->busy() && starts && op!="joint4_start" && op!="joint4_capture")
@@ -2383,6 +2389,7 @@ class BridgeNode : public rclcpp::Node {
 
   std::unique_ptr<easy_debug_bridge::MotorControl> motor_control_;
   std::shared_ptr<easy_debug_bridge::ControllerRegistry> controller_registry_;
+  std::shared_ptr<easy_debug_bridge::TrajectoryDriveRegistry> trajectory_drive_;
   std::unique_ptr<easy_debug_bridge::PositionMotion> position_motion_;
   std::unique_ptr<easy_debug_bridge::Joint4Calibration> joint4_calibration_;
   std::unique_ptr<easy_debug_bridge::VisualPick> visual_pick_;

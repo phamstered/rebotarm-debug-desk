@@ -51,6 +51,7 @@ import { positionMotionBusy, usePositionMotion } from "./positionMotionLogic";
 import { captureCurrentArmPose, nextCapturedPoseName, profileKeyFor, type PositionDraft } from "./positionLogic";
 import { usePositions } from "./usePositions";
 import previewUrdf from "./testFixtures/rebotarm-kinematics.urdf?raw";
+import type { TrajectoryDriveRequest } from "./TrajectoryDriveControl";
 import { StatusPage } from "./StatusPage";
 import { useArmModeWorkflow } from "./armModeWorkflowLogic";
 import type { BridgeHelloInfo, StatusCardAction, StatusCardModel } from "./statusLogic";
@@ -1104,7 +1105,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     }
   }
 
-  async function runStatusRestart(actionId: string, mode: "teaching" | "teleop" | "trajectory" | "realsense" | "stop" | "agent" | "moveit") {
+  async function runStatusRestart(actionId: string, mode: "teaching" | "teleop" | "trajectory" | "realsense" | "stop" | "agent" | "moveit", trajectoryDrive?: TrajectoryDriveRequest) {
     if (controllerAction && mode !== "stop") { setStatusActionNotice("Controller 切换进行中，请等待完成"); return; }
     if (statusActionBusy || statusActionInFlightRef.current) return;
     const actionGeneration = connectionGenerationRef.current;
@@ -1135,9 +1136,9 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         }
         // Teleop/Trajectory use SSH safe_stop (fail closed); do not publish one-shot Bridge HOLD.
         // Native lifecycle safely stops the owning hardware before removing any controller.
-        setStatusActionNotice("安全回零 → 清理旧进程 → 启动并核验目标模式…");
+        setStatusActionNotice(trajectoryDrive ? "保持并核验静止 → 已确认关闭输出 → 配置驱动并核验新会话…" : "安全回零 → 清理旧进程 → 启动并核验目标模式…");
       }
-      const result = await armWorkflow.run(mode, mode === "teaching");
+      const result = await armWorkflow.run(mode, mode === "teaching" || Boolean(trajectoryDrive), trajectoryDrive);
       if (actionGeneration !== connectionGenerationRef.current) return;
       setStatusActionNotice(result.ok ? result.message : `${result.message}：${result.detail || result.exitCode}`,!result.ok);
       await refreshUsbAndArm();
@@ -1173,7 +1174,8 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       return;
     }
     if (action.id === "trajectory-restart") {
-      void runStatusRestart("trajectory-restart", "trajectory");
+      setAppPage("control");
+      setStatusActionNotice("请在 Trajectory 中选择驱动模式并确认切换");
       return;
     }
     if (action.id === "realsense-restart") {
@@ -1189,10 +1191,10 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     }
   }
 
-  function handleStatusQuickAction(id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop") {
+  function handleStatusQuickAction(id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop", trajectoryDrive?: TrajectoryDriveRequest) {
     if (id === "teaching") void runStatusRestart("teaching-restart", "teaching");
     else if (id === "teleop") void runStatusRestart("teleop-restart", "teleop");
-    else if (id === "trajectory") void runStatusRestart("trajectory-restart", "trajectory");
+    else if (id === "trajectory") void runStatusRestart("trajectory-restart", "trajectory", trajectoryDrive);
     else if (id === "vla") void runVlaStart();
     else void runVlaStop(true, id === "disable-stop");
   }
@@ -2029,6 +2031,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           renderControl={(presets, manager, stateReason, notices) => <main className="status-page"><header className="status-page-header native-window-header"><div><h1>控制模式</h1><span>Controller Manager · 模式预设与按需启停</span></div><NativePageActions /></header><ControllerManagerPanel notices={notices} manager={manager} profile={profile} connected={stage === "connected"} active={appPage === "control" && windowVisible} disabledReason={stateReason || controllerDisabledReason || (armMode?.teachingRunning ? "拖动示教运行中，请在模式预设中支撑并退出示教后再管理 Controller" : "")} presets={presets}/></main>}
           clockSync={clockSync}
           workflow={armWorkflow.workflow}
+          trajectoryDrive={positionMotion.trajectoryDrive}
           stage={stage}
           sshOk={sshOk}
           bridgeUp={bridgeUp || stage === "connected"}
