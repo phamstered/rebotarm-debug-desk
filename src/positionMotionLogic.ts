@@ -2,6 +2,8 @@ import { terminalPublish } from "./terminalLogLogic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bridgeReceivedAt } from "./nativeBridgeLogic";
 import { nativeDesktop } from "./nativeWorkspaceLogic";
+import { useNativeTaskSnapshot } from "./nativeTaskSnapshotLogic";
+import { controlTaskReason } from "./controlStateLogic";
 import type { BridgeClient } from "./bridge";
 import type { BridgeEnvelope, TrajectoryDriveStatus, MotionArrivalError, MotionHoldFailure, MotionLogEntry, TcpPose } from "./types";
 import { parseMotionArrivalErrors, parseMotionHoldFailure } from "./motionFeedbackLogic";
@@ -45,6 +47,11 @@ const idle: PositionMotionState = { commandId: "", label: "", phase: "idle", mes
 const phases: PositionMotionPhase[] = ["validating", "planning", "executing", "verifying", "waiting", "paused", "canceling", "stopping", "stop_failed", "succeeded", "failed", "canceled"];
 
 export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMessage">, connected: boolean, profileKey: string, localBlock: string): PositionMotionControls {
+  const shared = useNativeTaskSnapshot(nativeDesktop() && connected);
+  // A different window's environment transition is not a submitted pose goal.
+  // Block before creating a local command id or entering uncertain ACK recovery.
+  localBlock = shared.error || (!shared.loaded ? "正在核验共享任务状态" :
+    shared.task && ["arm_mode", "controller"].includes(shared.task.kind) ? controlTaskReason(shared.task) : "") || localBlock;
   const [logs, setLogs] = useState<MotionLogEntry[]>([]);
   const localSequence = useRef(0);
   const logContext = useMemo(() => ({ valid: connected }), [bridge, connected, profileKey]);
@@ -218,7 +225,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
       if (!locked.current) void poll();
     });
     void poll();
-    const timer = nativeDesktop() ? undefined : window.setInterval(() => void poll(), 1000);
+    const timer = nativeDesktop() ? undefined : window.setInterval(() => void poll(), 100);
     return () => { generation.current++; abort.abort(); window.clearInterval(timer); if (driveExpiry !== undefined) window.clearTimeout(driveExpiry); if (gripperExpiry !== undefined) window.clearTimeout(gripperExpiry); if (liveExpiry !== undefined) window.clearTimeout(liveExpiry); off(); };
   }, [bridge, connected, profileKey]);
 

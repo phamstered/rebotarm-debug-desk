@@ -89,6 +89,8 @@ int main() {
     const auto barrier = registry.snapshot(zero).started_query + 1; // Force arrives during query 1.
     assert(registry.snapshot(zero).query_pending && registry.snapshot(zero).query_state == "pending");
     registry.success(zero + 100ms, 1000000, {{"arm", "JTC", "active", {"joint1/position"}}});
+    assert(controller_registry_json(registry.snapshot(zero + 100ms), "test").find(
+      "\"claimed_interfaces\":[\"joint1/position\"]") != std::string::npos);
     assert(registry.snapshot(zero + 100ms).fresh && registry.snapshot(zero + 100ms).completed_query < barrier);
     assert(!registry.poll.due(zero + 500ms));
     registry.poll.expedite_success(zero + 500ms);
@@ -115,6 +117,7 @@ int main() {
     const auto failed = registry.snapshot(zero + 4800ms);
     assert(!failed.fresh && failed.has_snapshot && failed.controllers.front().state == "inactive" && failed.sequence == 3);
     const auto json = controller_registry_json(failed, "test");
+    assert(json.find("\"claimed_interfaces\":[]") != std::string::npos);
     assert(json.find("\"available\":false") != std::string::npos && json.find("\"type_name\":\"JTC\"") != std::string::npos);
     ControllerRegistryCore unsupported; unsupported.cache.supported = false;
     assert(unsupported.snapshot(zero).query_state == "unsupported");

@@ -882,3 +882,9 @@ POS_VEL 同时要求新鲜 Controller 列表且无 active effort 接口占用。
 远端单次任务日志以 `ROBOT_CONSOLE_TRAJECTORY_RECEIPT=` 保存 `kind="trajectory_drive",schema_version=1`
 及上述模式身份字段；回执只表示远端步骤完成，原生还要核对同一连接中新鲜驱动读回和 active Controller 集合。
 该回执纳入原有任务编号与命令摘要绑定，重连/恢复仅查询，不重新执行切换。
+
+### Controller 接口读回与桌面刷新
+
+`controllers_info.controllers[]` 包含 `claimed_interfaces: string[]`，直接来自同一份 ListControllers 快照；空数组表示该 Controller 当前未占用命令接口，字段缺失表示旧版本未知。POS_VEL 桌面核验不将缺失字段视为空数组，任何 active effort 接口仍拒绝就绪。
+
+原生共享 Motion 观察读取 Bridge 缓存的周期为 100 ms（单个在途查询），不会触发额外 ROS Controller 查询或控制指令。驱动来源龄加原生缓存与 IPC 龄必须小于 500 ms；断线和缓存过期不续期。

@@ -425,7 +425,12 @@ pub async fn start(
                         super::finite_recovery::wait_released(&guard.app, id).await;
                         return Err("控制环境已结束；已按停止请求核验输出关闭".into());
                     }
-                    guard.progress("远端步骤完成，等待原机器人新鲜目标模式状态");
+                    let snapshot = hub.observations.snapshot();
+                    let detail = fresh_drive(&snapshot).and_then(|d| d["message"].as_str())
+                        .filter(|s| !s.is_empty()).unwrap_or("等待原机器人新鲜目标模式状态与 Controller 接口核验");
+                    let message = format!("远端步骤完成，{detail}");
+                    guard.progress(&message);
+                    let _ = progress.send(Progress { stage: "verify".into(), message, failed: false });
                 } else {
                     match job.query(&profile).await {
                         Ok(value) => proof = Some(value),
