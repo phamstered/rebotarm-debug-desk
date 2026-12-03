@@ -1,3 +1,4 @@
+import { useStableTrajectoryFeedback } from "./trajectoryDriveDisplayLogic";
 import { TrajectoryDriveControl, type TrajectoryDriveRequest } from "./TrajectoryDriveControl";
 import { ControlNoticeBar } from "./ControlNoticeBar";
 import { useTerminalMessage } from "./terminalLogLogic";
@@ -216,9 +217,10 @@ export function StatusPage({
   const [supported, setSupported] = useState(false);
   useEffect(() => { setConfirmTeaching(false); setConfirmDisable(false); setSupported(false); }, [stage, profile.host, profile.rosDomainId, profile.rosSetupScript]);
   const controlStopped = Boolean(workflow && ["stop", "disable-stop"].includes(workflow.mode) && workflow.stage === "ready" && !workflow.failed && hardwareStatus?.mode === 3 && hardwareStatus?.fault_code === 0);
+  const displayFresh = useStableTrajectoryFeedback(trajectoryDrive, `${stage}:${profile.host}:${profile.rosDomainId}:${profile.rosSetupScript}`);
   const cards = buildStatusCards({
     clockSync,
-    trajectoryDrive,
+    trajectoryDrive: trajectoryDrive ? { ...trajectoryDrive, fresh: displayFresh } : undefined,
     controlStopped,
     stage,
     sshOk,
