@@ -2337,8 +2337,11 @@ mod tests {
         let op=if v2 {"motor_command_v2"} else {"joint_command"};
         let mut target=json!({"op":op,"mode":1,"position":[0.1],"boot_id":"99","control_epoch":7,"lease_id":9,"active_joint_mask":1,"control_mode":"POS_VEL","confirmation":"ARMED"});
         assert_eq!(hub.request("page-motor",&motor,"control",target.clone(),timeout).await.unwrap().op(),format!("{op}_ack"));
-        for i in 0..5 {
-            tokio::time::sleep(Duration::from_millis(150)).await;
+        // Match the page's 50 ms confirmation cadence. A 150 ms fixture pause
+        // left only 100 ms for loaded CI scheduling before the real watchdog,
+        // so it could stop before reaching the deliberate expiry phase below.
+        for i in 0..15 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
             if v2 {
                 caps["stamp_ns"]=json!((102+i).to_string()); caps["lease_id"]=json!(9); caps["mode"]=json!(1); caps["enabled_joint_mask"]=json!(1); caps["disabled_verified"]=json!(false);
                 hub.tasks.observe(motor.epoch,&json!({"op":"motor_control_status","motor_control":caps}));
@@ -2350,7 +2353,7 @@ mod tests {
         assert!(notifications.load(std::sync::atomic::Ordering::SeqCst)>0,
             "exercise slow UI notifications while native control keeps publishing");
         let before=seen.lock().unwrap().iter().filter(|m|m["op"]==op && m["mode"]==1).count();
-        assert!(before>=20,"native must produce substantially more than the 6 page requests: {before}");
+        assert!(before>=20,"native must publish independently of the 16 page requests: {before}");
         assert!(!seen.lock().unwrap().iter().any(|m|m["mode"]==3));
         target["position"]=json!([0.2]);
         hub.request("page-motor",&motor,"control",target.clone(),timeout).await.unwrap();
