@@ -351,6 +351,11 @@ Manager startup/load ensures a companion robot_state_publisher before reporting 
 
 WebView 每 50 ms 确认已提交的参数快照；安装版 Rust 在首帧 ACK 后每 20 ms 续发当前目标到 Bridge。原生独立保留 250 ms 页面确认截止时间，续发与 ACK 不延长该期限；更新目标使旧排队帧及旧回执失效，停止/离开页面/重连清空快照，不自动恢复。原生每帧仍经过任务与固件证据准入，最多 8 帧在途，队列拥塞时不无限积压。Bridge 对有效 POS_VEL 指令进行校验并保存至当前连接的内存流。ROS 侧 20 ms 定时器续发同一目标，以隔离页面与 SSH 调度抖动。每一帧都重新检查硬件新鲜度、订阅者、boot/epoch/lease/来源/掩码与参数，并使用新的 sequence。该流与 DISABLE、断开及模式撤销共用互斥锁；撤销会清除快照，停止之后不能排入旧目标。客户端 250 ms 超时与固件 100 ms 看门狗分别保留；本机发布不刷新客户端计时。快照不持久化、不跨重连恢复，不自动续租。
 
+
+Manager 自建的 TF 链路独立于 Controller 激活状态：启动/补加载时复用或启动 `robot_feedback_republisher`，从实际 Manager URDF 读取原始反馈 Topic 与夹爪标定；只读转发经过源时间校验的反馈至 `/robot_feedback/tf_joint_states`。自建 `robot_state_publisher` 订阅此 Topic，启用 `ignore_timestamp` 仅绕过旧时间基准节流，源时间准入仍由反馈转发节点负责。所有 Controller 保持原状态，不为显示相机而激活硬件。
+
+旧版应用拥有的 RSP 在无活动命令 Controller 时可迁移；外部 RSP 不改写、不停止。已有反馈发布者必须通过 Topic、参数与标定一致性检查，重复/不完整发布者或未就绪的既有进程会明确拒绝，不重复启动。Manager 停止时只清理本应用按 PID/启动身份记录的 RSP 与反馈转发；时钟异常或源反馈缺失不会伪造 TF。独立 ROS 回归入口：`ROS_DOMAIN_ID=199 python3 src-tauri/tests/test_manager_feedback_ros.py src-tauri/src/manager_remote.py`，仅发布隔离域的合成反馈，不启动控制器或发布电机指令。
+
 POS_VEL lease-expiry HOLD is recognized independently by the Bridge command snapshot, the native Motor operation and the page's applied payload. Fresh identity/mask/mode/enable readback is required before entering this state. The Bridge revokes retained frames and keeps its stop barrier; the native task stays occupied with renewal disabled. Automatic late-error/timeout cleanup cannot supersede this latched HOLD, while explicit DISABLE still fences it and requires fresh output-off proof. No new ROS message or lease is created; holding remains local to the MCU. This does not change unknown-state or restart recovery, pending-enable protection, or hardware fault shutdown.
 
 ### MIT 选择轴传递

@@ -16,6 +16,8 @@ Robot View 支持可选的桌面物体几何检测与同帧三维框显示。确
 
 Motor 页支持独立 MIT / POS_VEL 驱动选择与读回确认。旧 MIT 接口保持兼容；POS_VEL 需配套 V2 Bridge、ROS 消息与已验证的固件能力，默认未通过台架验证的轴不会开放。界面一次点击执行目标后后台仍周期续发，停止以真实反馈核验。见 [电机控制](docs/basic-features.md#_6-mit-pos-vel-电机控制) 与 [V2 协议](docs/protocol.md#motor-v2-能力、模式事务与-pos-vel)。
 
+Manager 自建的机器人 TF 使用独立的只读关节反馈转发，不依赖运动 Controller 或 JointState Broadcaster 激活；源时间校验和夹爪标定来自控制栈与实际 URDF。启动/补加载时可迁移本应用拥有的旧 TF 发布进程，外部进程保持原有归属。
+
 ## 相关仓库 / 职责
 
 | 仓库 | 职责 | 文档 |

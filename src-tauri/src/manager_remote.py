@@ -6,6 +6,7 @@ on timeout; only explicitly allowlisted read-only services may retry within thei
 """
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -144,6 +145,31 @@ class Ros:
             return False
         finally:
             self.node.destroy_subscription(sub)
+
+    def feedback_ready(self, expected, timeout=2):
+        # Discovery/parameter proof is enough to start a Manager with hardware
+        # off. Data freshness remains enforced by the relay and RGBD consumer.
+        topics = ('/robot_feedback/joint_states', '/robot_feedback/tf_joint_states')
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            self.rclpy.spin_once(self.node, timeout_sec=.1)
+            endpoints = [self.node.get_publishers_info_by_topic(topic) for topic in topics]
+            if any(len(items) > 1 for items in endpoints):
+                raise ValueError('Multiple robot feedback publishers; preserve existing processes and resolve duplicates')
+            if not all(endpoints):
+                continue
+            owners = {(item.node_namespace.rstrip('/') + '/' + item.node_name) for items in endpoints for item in items}
+            if len(owners) != 1:
+                raise ValueError('Robot feedback topics have different publishers')
+            values = self.params(owners.pop(), list(expected))
+            actual = {key: {1: value.bool_value, 3: value.double_value, 4: value.string_value}.get(value.type)
+                      for key, value in zip(expected, values)}
+            if actual != expected:
+                raise ValueError('Existing robot feedback calibration/topics differ from Manager URDF; publisher preserved')
+            return True
+        if any(self.node.get_publishers_info_by_topic(topic) for topic in topics):
+            raise ValueError('Incomplete robot feedback publisher; inspect its configuration')
+        return False
 
     def snapshot(self):
         from controller_manager_msgs.srv import ListControllers, ListHardwareComponents
@@ -348,9 +374,110 @@ def model_geometry(description):
     return ET.canonicalize(ET.tostring(root, encoding='unicode'), strip_text=True)
 
 
+def feedback_parameters(description):
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(description)
+    systems = [c for c in root.findall('ros2_control')
+               if c.findtext('hardware/plugin') == 'microros_stm32h723_bridge/MicroRosSystem']
+    if not systems:
+        return None  # Mock/other hardware keeps its own feedback path.
+    if len(systems) != 1:
+        raise ValueError('Expected one MicroRosSystem for robot feedback')
+    system = systems[0]
+    params = {p.attrib['name']: p.text for p in system.findall('hardware/param')}
+    include = any(j.get('name') == 'gripper_finger_left_joint' for j in system.findall('joint'))
+    scale = float(params.get('gripper_position_scale', 'nan') if include else 1.)
+    offset = float(params.get('gripper_position_offset', 'nan') if include else 0.)
+    if not math.isfinite(scale) or abs(scale) < 1e-12 or not math.isfinite(offset):
+        raise ValueError('Missing or invalid gripper calibration in Manager URDF')
+    topic = params.get('state_topic', '/stm32/joint_states')
+    if not topic or not topic.startswith('/') or not NAME.fullmatch(topic):
+        raise ValueError('Invalid hardware state_topic in Manager URDF')
+    return dict(use_sim_time=False, input_topic=topic, output_topic='/robot_feedback/joint_states',
+                include_gripper=include, publish_tf_feedback=True,
+                gripper_position_scale=scale, gripper_position_offset=offset)
+
+
+def record_auxiliary(child, filename, executable):
+    # A script can briefly be /usr/bin/env before exec; do not journal that
+    # transient identity or later cleanup would mistake our child for external.
+    expected = str(Path(executable).resolve())
+    deadline = time.monotonic() + 2
+    while time.monotonic() < deadline and child.poll() is None:
+        saved = identity(child.pid)
+        if saved['exe'] == expected:
+            (cache() / filename).write_text(json.dumps(saved))
+            return
+        time.sleep(.01)
+    raise RuntimeError('Auxiliary executable identity not confirmed: ' + str(child.pid))
+
+
+def feedback_processes():
+    # The relay is a Python executable, so /proc/exe points to Python.
+    result = []
+    for entry in Path('/proc').iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            args = (entry / 'cmdline').read_bytes().split(b'\0')
+            env = dict(item.split(b'=', 1) for item in (entry / 'environ').read_bytes().split(b'\0') if b'=' in item)
+            if (any(arg.endswith(b'/stm32_state_republisher.py') for arg in args)
+                    and b'__node:=robot_feedback_republisher' in args
+                    and env.get(b'ROS_DOMAIN_ID', b'0').decode() == os.environ.get('ROS_DOMAIN_ID', '0')):
+                result.append(identity(int(entry.name)))
+        except (OSError, ValueError, IndexError):
+            continue
+    return result
+
+
+def ensure_feedback(ros, parameters):
+    if ros.feedback_ready(parameters):
+        return
+    if owned_process('feedback-process.json') or feedback_processes():
+        if ros.feedback_ready(parameters, timeout=5):
+            return
+        raise ValueError('Robot feedback process exists but is unavailable; inspect its log')
+    from ament_index_python.packages import get_package_prefix
+    import yaml
+    executable = Path(get_package_prefix('microros_stm32h723_bridge')) / 'lib/microros_stm32h723_bridge/stm32_state_republisher.py'
+    if not executable.is_file():
+        raise ValueError('Installed ROS stack lacks stm32_state_republisher.py; update the stack')
+    root = cache(); root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    params = root / 'feedback.yaml'
+    params.write_text(yaml.safe_dump({'robot_feedback_republisher': {'ros__parameters': parameters}}))
+    stage('startup', '启动只读反馈转发，独立提供机器人 TF')
+    with (root / 'feedback.log').open('ab', buffering=0) as log:
+        child = subprocess.Popen([sys.executable, str(executable), '--ros-args', '-r', '__node:=robot_feedback_republisher',
+                                  '--params-file', str(params)],
+                                 stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
+    record_auxiliary(child, 'feedback-process.json', sys.executable)
+    if not ros.feedback_ready(parameters, timeout=5) or child.poll() is not None:
+        raise RuntimeError('Robot feedback startup unconfirmed; inspect ' + str(root / 'feedback.log'))
+
+
+def owned_rsp_uses_feedback(saved):
+    try:
+        args = Path('/proc', str(saved['pid']), 'cmdline').read_bytes().split(b'\0')
+        return b'/joint_states:=/robot_feedback/tf_joint_states' in args
+    except OSError:
+        return False
+
+
 def ensure_state_publisher(ros, description):
     model_geometry(description)
-    if ros.description_ready(description):
+    feedback = feedback_parameters(description)
+    ready = ros.description_ready(description)  # Reject incompatible/duplicate URDF before mutations.
+    owned = owned_process('state-publisher-process.json') if feedback else None
+    if owned and not owned_rsp_uses_feedback(owned):
+        snapshot = ros.snapshot()
+        if any(r['state'] == 'active' and r['claimedInterfaces'] for r in snapshot['controllers']):
+            raise ValueError('Stop command Controllers before upgrading owned TF feedback')
+        ensure_feedback(ros, feedback)
+        stop_state_publisher()  # Only this application's exact legacy RSP, never Manager/hardware.
+        ready = False
+    elif feedback:
+        ensure_feedback(ros, feedback)
+    if ready:
         stage('startup', '复用现有 /robot_description 发布者，URDF 已核验')
         return
     # The shared arm-mode lock serializes our starts. An existing but not yet
@@ -364,13 +491,14 @@ def ensure_state_publisher(ros, description):
     root = cache(); root.mkdir(parents=True, exist_ok=True, mode=0o700)
     params = root / 'state-publisher.yaml'
     params.write_text(yaml.safe_dump({'robot_state_publisher': {'ros__parameters': {
-        'robot_description': description, 'use_sim_time': False}}}))
+        'robot_description': description, 'use_sim_time': False, 'ignore_timestamp': bool(feedback)}}}))
     executable = Path(get_package_prefix('robot_state_publisher')) / 'lib/robot_state_publisher/robot_state_publisher'
     stage('startup', '启动 robot_state_publisher，等待 /robot_description')
     with (root / 'state-publisher.log').open('ab', buffering=0) as log:
-        child = subprocess.Popen([str(executable), '--ros-args', '--params-file', str(params)],
+        child = subprocess.Popen([str(executable), '--ros-args', '--params-file', str(params)] +
+            (['-r', '/joint_states:=/robot_feedback/tf_joint_states'] if feedback else []),
             stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
-    (root / 'state-publisher-process.json').write_text(json.dumps(identity(child.pid)))
+    record_auxiliary(child, 'state-publisher-process.json', executable)
     if not ros.description_ready(description, timeout=5):
         raise RuntimeError('robot_state_publisher did not publish URDF; see ' + str(root / 'state-publisher.log'))
     if child.poll() is not None:
@@ -378,7 +506,10 @@ def ensure_state_publisher(ros, description):
 
 
 def stop_state_publisher():
-    filename = 'state-publisher-process.json'
+    stop_owned_auxiliary('state-publisher-process.json')
+
+
+def stop_owned_auxiliary(filename):
     saved = owned_process(filename)
     if not saved:
         return  # Reused external publishers are never stopped.
@@ -391,7 +522,7 @@ def stop_state_publisher():
         while time.monotonic() < deadline and owned_process(filename):
             time.sleep(.1)
         if owned_process(filename):
-            raise RuntimeError('Owned robot_state_publisher stop unconfirmed')
+            raise RuntimeError('Owned auxiliary stop unconfirmed: ' + filename)
     finally:
         os.close(fd)
 
@@ -454,6 +585,7 @@ def stop_manager(ros, request):
         if owned_process() or ros.snapshot()['available']:
             raise RuntimeError('Manager stop unconfirmed')
         stop_state_publisher()
+        stop_owned_auxiliary('feedback-process.json')
     finally:
         os.close(fd)
 
