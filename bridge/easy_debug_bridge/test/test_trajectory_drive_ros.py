@@ -21,6 +21,7 @@ from microros_stm32h723_bridge.msg import MotorControlStatus, JointCommand
 from test_gripper_motion_ros import MockRobot, WebSocket, wait_for, ARM, GRIPPER
 from test_trajectory_task_ros import Robot as DirectRobot
 from trajectory_msgs.msg import JointTrajectory
+from moveit_msgs.action import ExecuteTrajectory
 
 
 class DriveRobot(MockRobot):
@@ -34,6 +35,7 @@ class DriveRobot(MockRobot):
         self.frozen = None
         self.omit_reference = self.stale_state = False
         self.follow = False
+        self.fail_execution = False
         self.reference_goal, self.starts, self.ends = {}, {}, {}
         super().__init__()
         self.runtime = dict(schema_version=1, managed=True, active=True, ready=True,
@@ -94,12 +96,19 @@ class DriveRobot(MockRobot):
 
     def hold(self, _, response):
         self.holds += 1
-        self.runtime['ready'] = False
-        self.runtime['motion_inhibited'] = True
-        self.motor.mode = self.mode = 0
-        self.motor.lease_id = 0
+        self.runtime['hold_for_switch'] = True
+        self.motor.mode = self.mode = 1 if self.runtime['drive_mode'] == 'POS_VEL' else 0
         response.success = True
         return response
+
+    def run(self, handle):
+        if not self.fail_execution:
+            return super().run(handle)
+        self.executions.append(handle.request.trajectory.joint_trajectory)
+        result = ExecuteTrajectory.Result()
+        result.error_code.val = -4
+        handle.abort()
+        return result
 
     def command(self, message):
         if message.mode == 3:
@@ -112,7 +121,7 @@ class DriveRobot(MockRobot):
     def configure_mode(self, mode):
         # A new hardware/JTC lifecycle initializes references from measured state.
         self.reference_goal.clear(); self.starts.clear(); self.ends.clear()
-        self.runtime.update(drive_mode=mode, ready=True, motion_inhibited=False,
+        self.runtime.update(drive_mode=mode, ready=True, motion_inhibited=False, hold_for_switch=False,
                             control_epoch=self.runtime['control_epoch']+1,
                             lease_id=9 if mode == 'POS_VEL' else 0)
         self.motor.disabled_verified = False
@@ -209,6 +218,22 @@ def main(binary):
             assert result['motion_phase'] in ('canceled', 'failed'), result
             robot.hold_plan = False
             assert len(robot.executions) == count
+            # An aborted MoveIt execution must settle under healthy energized
+            # hold, including POS_VEL TRACK with its still-valid lease.
+            for mode in ('MIT', 'POS_VEL'):
+                robot.configure_mode(mode)
+                ready(mode)
+                robot.fail_execution = True
+                holds = robot.holds
+                command = move({'joint1': .2})
+                result = terminal(command)
+                assert result['motion_phase'] == 'failed', result
+                assert robot.holds > holds and not robot.disables
+                assert robot.runtime['ready'] and robot.runtime['hold_for_switch']
+                assert not robot.runtime['motion_inhibited']
+                assert robot.motor.enabled_joint_mask == 127
+                assert robot.motor.lease_id == (9 if mode == 'POS_VEL' else 0)
+                robot.fail_execution = False
             # Direct JTC cancellation/lease loss must HOLD, never DISABLE.
             robot.configure_mode('POS_VEL')
             robot.direct_feedback = True

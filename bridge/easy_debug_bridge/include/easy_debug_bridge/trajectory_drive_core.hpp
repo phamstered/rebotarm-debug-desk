@@ -31,8 +31,15 @@ struct TrajectoryDriveCore {
     return have && now >= received && now - received < std::chrono::milliseconds(500);
   }
   bool holding(const motor_v2::Cache &firmware, motor_v2::Time now) const {
-    if (!fresh(now) || !runtime.managed || !runtime.active || !runtime.inhibited || runtime.ready || !firmware.fresh(now)) return false;
+    if (!fresh(now) || !runtime.managed || !runtime.active || !firmware.fresh(now)) return false;
     const auto &s = firmware.status;
+    // A healthy plugin freezes its target while continuing the command stream.
+    // POS_VEL remains TRACK with a live lease; MIT publishes HOLD. Require the
+    // same independent firmware admission as motion, plus the frozen latch.
+    if (runtime.switch_hold && runtime.ready && !runtime.inhibited)
+      return firmware_error(firmware, now).empty() &&
+          s.mode == (runtime.mode == motor_v2::pos_vel ? 1 : 0);
+    if (!runtime.inhibited || runtime.ready) return false;
     // A terminal plugin inhibit cannot resume old JTC targets. Prove energized
     // HOLD independently; neither a Trigger ACK nor output-off proves HOLD.
     return s.protocol_version == 4 && s.boot_id == runtime.boot && s.control_epoch == runtime.epoch &&
@@ -53,6 +60,12 @@ struct TrajectoryDriveCore {
     if ((runtime.mask & required_mask) != required_mask) return "轨迹请求包含控制会话之外的关节";
     if (!runtime.managed)
       return runtime.mode == motor_v2::mit && firmware.mit_allowed(now) ? "" : "旧硬件实例不能执行 POS_VEL 轨迹";
+    if (auto reason = firmware_error(firmware, now); !reason.empty()) return reason;
+    if (runtime.mode == motor_v2::pos_vel && (!controllers_fresh || effort_active))
+      return "POS_VEL 轨迹要求新鲜 Controller 状态且无 effort 控制器占用";
+    return "";
+  }
+  std::string firmware_error(const motor_v2::Cache &firmware, motor_v2::Time now) const {
     if (!firmware.fresh(now)) return "轨迹需要新鲜固件模式反馈";
     const auto &s = firmware.status;
     if (s.protocol_version != 4 || s.boot_id != runtime.boot || s.control_epoch != runtime.epoch ||
@@ -66,7 +79,6 @@ struct TrajectoryDriveCore {
       if (!runtime.lease || runtime.lease != s.lease_id || runtime.source != s.owner_source_id ||
           !s.actual(runtime.mask, motor_v2::pos_vel) || (s.pos_vel_supported_mask & runtime.mask) != runtime.mask)
         return "POS_VEL 轨迹租约、实际模式或能力不匹配";
-      if (!controllers_fresh || effort_active) return "POS_VEL 轨迹要求新鲜 Controller 状态且无 effort 控制器占用";
       for (size_t i = 0; i < 7; ++i)
         if ((runtime.mask & (1u << i)) && runtime.speed > s.velocity_limit_max[i] + 1e-7)
           return "POS_VEL 轨迹速度上限超过固件验证值";

@@ -64,6 +64,40 @@ int main() {
     stopped.status.mode=0;stopped.status.fault_code=7;assert(!held.holding(stopped,now));
     stopped.status.fault_code=0;stopped.status.enabled_joint_mask=0;assert(!held.holding(stopped,now));
     assert(!d.holding(f,now));
+    auto frozen=d;frozen.runtime.switch_hold=true;
+    auto live=f;live.status.mode=mode==motor_v2::pos_vel?1:0;
+    assert(frozen.holding(live,now));
+    assert(!frozen.error(live,now,65,true,false).empty()); // Hold cannot authorize another trajectory.
+    assert(!frozen.holding(live,now+500ms));
+    for (int fault=0;fault<23;++fault) {
+      auto broken=frozen;auto bad=live;
+      switch(fault) {
+        case 0:broken.runtime.active=false;break;
+        case 1:broken.runtime.ready=false;break;
+        case 2:broken.runtime.inhibited=true;bad.status.mode=1;break;
+        case 3:broken.runtime.switch_hold=false;break;
+        case 4:bad.have=false;break;
+        case 5:bad.status.boot_id++;break;
+        case 6:bad.status.control_epoch++;break;
+        case 7:bad.status.switching=true;break;
+        case 8:bad.status.operation_state=1;break;
+        case 9:bad.status.fault_code=11;break;
+        case 10:bad.status.error_code=10;break;
+        case 11:bad.status.disabled_verified=true;break;
+        case 12:bad.status.mode=3;break;
+        case 13:bad.status.enabled_joint_mask=1;break;
+        case 14:bad.status.selected_joint_mask=1;break;
+        case 15:bad.status.control_modes[0]=mode==motor_v2::mit?motor_v2::pos_vel:motor_v2::mit;break;
+        case 16:bad.status.verified_joint_mask=1;break;
+        case 17:bad.status.lease_id++;break;
+        case 18:bad.status.owner_source_id++;break;
+        case 19:bad.status.mode=mode==motor_v2::pos_vel?0:1;break;
+        case 20:bad.status.protocol_version=3;break;
+        case 21:if(mode==motor_v2::pos_vel)bad.status.pos_vel_supported_mask=1;else broken.have=false;break;
+        case 22:if(mode==motor_v2::pos_vel)bad.status.velocity_limit_max[6]=.1;else broken.runtime.managed=false;break;
+      }
+      assert(!broken.holding(bad,now));
+    }
   }
   auto d=drive(motor_v2::pos_vel);
   assert(!d.error(pos,now,65,true,true).empty());
