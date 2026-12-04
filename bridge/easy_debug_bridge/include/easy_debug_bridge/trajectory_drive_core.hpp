@@ -30,8 +30,10 @@ struct TrajectoryDriveCore {
   bool fresh(motor_v2::Time now) const {
     return have && now >= received && now - received < std::chrono::milliseconds(500);
   }
-  bool holding(const motor_v2::Cache &firmware, motor_v2::Time now) const {
+  bool holding(const motor_v2::Cache &firmware, motor_v2::Time now,
+               motor_v2::Time requested = {}) const {
     if (!fresh(now) || !runtime.managed || !runtime.active || !firmware.fresh(now)) return false;
+    if (requested != motor_v2::Time{} && (received < requested || firmware.received <= requested)) return false;
     const auto &s = firmware.status;
     // A healthy plugin freezes its target while continuing the command stream.
     // POS_VEL remains TRACK with a live lease; MIT publishes HOLD. Require the

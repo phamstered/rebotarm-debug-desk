@@ -58,7 +58,7 @@ struct TrajectoryDriveRegistry::Impl {
   bool hold_requested{}, hold_pending{};
   std::string hold_identity;
   int64_t hold_request_id{};
-  Clock::time_point hold_sent{};
+  Clock::time_point hold_sent{}, hold_started{};
   rclcpp::TimerBase::SharedPtr timer;
   Impl(rclcpp::Node &node, std::shared_ptr<ControllerRegistry> c, MotorControl &m)
       : controllers(std::move(c)), motor(m) {
@@ -114,11 +114,15 @@ void TrajectoryDriveRegistry::request_hold(const std::string &expected_identity)
   std::lock_guard<std::mutex> lock(impl_->mutex);
   Snapshot current; current.drive = impl_->core;
   if (!impl_->core.have || !impl_->core.runtime.managed || current.identity() != expected_identity) return;
+  if (impl_->hold_identity != expected_identity || impl_->hold_started == Impl::Clock::time_point{})
+    impl_->hold_started = Impl::Clock::now();
   impl_->hold_identity = expected_identity; impl_->hold_requested = true;
 }
 TrajectoryDriveRegistry::Snapshot TrajectoryDriveRegistry::snapshot() const {
   Snapshot value;
-  { std::lock_guard<std::mutex> lock(impl_->mutex); value.drive = impl_->core; }
+  { std::lock_guard<std::mutex> lock(impl_->mutex); value.drive = impl_->core;
+    if (value.identity() == impl_->hold_identity) value.hold_started = impl_->hold_started;
+  }
   value.firmware = impl_->motor.snapshot();
   const auto controllers = impl_->controllers->snapshot();
   value.controllers_fresh = controllers.fresh;

@@ -67,6 +67,12 @@ int main() {
     auto frozen=d;frozen.runtime.switch_hold=true;
     auto live=f;live.status.mode=mode==motor_v2::pos_vel?1:0;
     assert(frozen.holding(live,now));
+    assert(frozen.holding(live,now,now-1ms));
+    assert(!frozen.holding(live,now,now)); // A pre-request MCU snapshot cannot prove healthy TRACK hold.
+    auto before_hold=live;before_hold.received=now-2ms;
+    assert(!frozen.holding(before_hold,now,now-1ms));
+    auto old_plugin=frozen;old_plugin.received=now-2ms;
+    assert(!old_plugin.holding(live,now,now-1ms));
     assert(!frozen.error(live,now,65,true,false).empty()); // Hold cannot authorize another trajectory.
     assert(!frozen.holding(live,now+500ms));
     for (int fault=0;fault<23;++fault) {

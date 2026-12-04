@@ -1214,7 +1214,7 @@ struct PositionMotion::Impl {
       log(task.owner,task.id,"trajectory_hold","请求 plugin 中断轨迹并保持；等待独立反馈核验","warn");
     }
     TrajectoryTaskCore::Feedback f;
-    f.hold_confirmed = drive.identity() == direct_drive_identity && drive.drive.holding(drive.firmware, drive.at);
+    f.hold_confirmed = drive.identity() == direct_drive_identity && drive.holding();
     const auto sync=clock_snapshot();f.ros_now=node.now().nanoseconds();f.clock_valid=sync.healthy();f.clock_epoch=sync.generation;
     f.reference={source_stamp(feedback.header.stamp),received,feedback.joint_names,feedback.desired.positions,feedback.desired.velocities};
     const auto &elapsed=feedback.desired.time_from_start;
@@ -1415,7 +1415,7 @@ struct PositionMotion::Impl {
       const auto stop_drive = drive_registry->snapshot();
       const bool held_after_cancel = !(m->cancel_requested || m->failed_result) || !m->drive_managed || !m->execution_sent ||
           (m->explicit_disable ? stop_drive.firmware.fresh(stop_drive.at) && stop_drive.firmware.status.disabled() && hardware.mode == 3 :
-           stop_drive.identity() == m->drive_identity && stop_drive.drive.holding(stop_drive.firmware, stop_drive.at));
+           stop_drive.identity() == m->drive_identity && stop_drive.holding());
       if (((m->cancel_requested || m->failed_result) && stopped && held_after_cancel) || (m->phase == "verifying" && reached)) {
         if (m->settled_at == Clock::time_point{}) m->settled_at = Clock::now();
         if (!fresh(m->settled_at, 0.2)) {
