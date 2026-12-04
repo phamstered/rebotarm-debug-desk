@@ -1,4 +1,4 @@
-import { trajectoryDriveMode, trajectoryDriveFeedback, useStableTrajectoryFeedback } from "./trajectoryDriveDisplayLogic";
+
 import { useEffect, useRef, useState } from "react";
 import { ActionButton } from "./ActionButton";
 import type { TrajectoryDriveStatus } from "./types";
@@ -23,9 +23,6 @@ export function TrajectoryDriveControl({ actual, disabledReason, onApply }: {
   }, [actual]);
   useEffect(() => { if (disabledReason) { setConfirmation(null); setSupported(false); } }, [disabledReason]);
   useEffect(() => { setConfirmation(null); setSupported(false); }, [actual?.boot_id, actual?.control_epoch, actual?.source_id, actual?.lease_id]);
-  const displayFresh = useStableTrajectoryFeedback(actual);
-  const displayMode = trajectoryDriveMode(actual);
-  const displayFeedback = trajectoryDriveFeedback(actual ? { ...actual, fresh: displayFresh } : undefined);
   const value = Number(speed);
   const valid = speed.trim() !== "" && Number.isFinite(value) && value > 0;
   const same = actual?.fresh && actual.managed && actual.ready && !actual.hold_for_switch && !actual.motion_inhibited &&
@@ -42,7 +39,6 @@ export function TrajectoryDriveControl({ actual, disabledReason, onApply }: {
         {same ? "驱动已就绪" : actual?.active ? "应用驱动并重建会话…" : "启动 Trajectory…"}
       </ActionButton>
     </div>
-    <p className="trajectory-drive-readback">最近读回：{displayMode === "unknown" ? "模式待核验" : displayMode} · {displayFeedback}</p>
     <p>{mode === "POS_VEL" ? "使用驱动器位置环；停用重力补偿与 effort Controller。" : "使用位置、速度与 Kp/Kd；启用独立重力补偿。"}</p>
     {confirmation && <div className="modal-backdrop"><section className="toolbar-modal" role="dialog" aria-modal="true" aria-label="Trajectory 驱动切换确认">
       <header className="toolbar-modal-title"><strong>切换为 {confirmation.mode}</strong></header>

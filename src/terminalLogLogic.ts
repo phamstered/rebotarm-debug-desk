@@ -51,11 +51,12 @@ export function terminalPublish(entry: TerminalInput, context?: string) {
   if (!entry.message.trim()) return;
   let message=entry.message.slice(0,16000);
   if(message.length<entry.message.length){if(/[\uD800-\uDBFF]$/.test(message))message=message.slice(0,-1);message+='…[前端截断]';}
-  const bounded = { ...entry, message, task: entry.task?.slice(0, 200) };
+  const bounded = { ...entry, message, task: entry.task?.slice(0, 200),
+    failure: /^(Controller|Controller 操作|控制任务|控制环境)$/.test(entry.source) ? undefined : entry.failure };
   if (!nativeDesktop()) {
     const row = { ...bounded, id: ++seq, time: Date.now(), session: context ?? session, host: '本地', task: entry.task ?? '' };
     local = retainTerminal([...local, row]);
-    if (entry.failure) window.dispatchEvent(new CustomEvent('operation-failure', {detail:{entry:row,...entry.failure}}));
+    if (bounded.failure) window.dispatchEvent(new CustomEvent('operation-failure', {detail:{entry:row,...entry.failure}}));
     return;
   }
   if (queue.length >= 256) { queue.shift(); dropped++; }

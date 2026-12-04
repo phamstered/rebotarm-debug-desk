@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { readinessLevel, operationFailureSummary, filterTerminal, formatTerminal, logLevel, terminalPublish, readTerminal, retainTerminal, type TerminalEntry } from './terminalLogLogic';
 const entry = (id:number, patch:Partial<TerminalEntry>={}):TerminalEntry => ({id,time:id,session:'one',host:'jetson',source:'Controller',task:'switch-1',message:'已请求 DISABLE',level:'info',...patch});
 describe('unified Terminal history',()=>{
@@ -36,4 +36,16 @@ it('separates passive readiness from actionable failures without masking mixed e
  for(const message of ['等待共享 Controller 查询','等待共享状态查询','等待共享采集状态','Bridge 尚未连接']) expect(readinessLevel(message,'error')).toBe('info');
  for(const message of ['ControllerManager ListControllers 服务不可用','RGBD 图像流缺失、配对失败或已过期','尚未收到 JointState, Monitor/Motor 与 Teleop/Trajectory 一键启动暂不可用']) expect(readinessLevel(message,'error')).toBe('warn');
  for(const message of ['Bridge 连接失败','Motor 指令流已中断','等待共享采集状态\n文件写入失败']) expect(readinessLevel(message,'error')).toBe('error');
+});
+
+it('Controller failures are retained in Terminal without a duplicate popup',async()=>{
+ const listener=vi.fn();window.addEventListener('operation-failure',listener);
+ try {
+  const after=(await readTerminal(0)).latest;
+  terminalPublish({source:'Controller',level:'error',message:'launch failed',failure:{key:'launch',title:'控制失败'}});
+  expect(listener).not.toHaveBeenCalled();
+  expect((await readTerminal(after)).entries[0]).toMatchObject({source:'Controller',level:'error',message:'launch failed'});
+  terminalPublish({source:'Motor',level:'error',message:'fault',failure:{key:'motor',title:'故障'}});
+  expect(listener).toHaveBeenCalledOnce();
+ } finally {window.removeEventListener('operation-failure',listener);}
 });

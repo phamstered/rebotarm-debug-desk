@@ -866,6 +866,8 @@ describe("App workflow", () => {
     expect(screen.queryByRole("button",{name:"停用 joint_state_broadcaster"})).not.toBeInTheDocument();
     await user.click(screen.getByRole("button",{name:"管理 Controller"}));
     expect(await screen.findByRole("heading",{name:"控制模式"})).toBeVisible();
+    await user.click(screen.getByRole("tab",{name:"Controller 管理"}));
+    await user.click(screen.getByRole("button",{name:"刷新"}));
     await user.click(await screen.findByRole("button",{name:"停用"}));
     expect(doubles.invoke.mock.calls.some(([c])=>c==="controller_manager_manage")).toBe(false);
     await user.click(screen.getByRole("checkbox",{name:"已核对操作对象、现场支撑及运动区域"}));
@@ -1960,8 +1962,10 @@ describe("App workflow", () => {
     doubles.controllers.mockImplementation(()=>({manager:"/controller_manager",available:started,controllers:started?[{name:"arm_teleop_controller",typeName:"test/Controller",state:"active"},{name:"gravity_compensation_controller",typeName:"test/Controller",state:"active"}]:[],message:started?"":"等待 Controller Manager 启动"}));
     doubles.invoke.mockImplementation((command,args)=>{if(command==="start_arm_mode"&&args.mode==="teleop")started=true;if(command==="probe_arm_mode"&&started)return Promise.resolve({mode:"teleop",teleopRunning:true,teleopOwnsRos2Control:true,trajectoryRunning:false,trajectoryOwnsRos2Control:false,realsenseRunning:false,teleopPid:42,trajectoryPid:0,realsensePid:0,message:""});return base(command,args);});
     const user=userEvent.setup();render(<App/>);await user.click(screen.getByRole("button",{name:"连接 Jetson"}));await user.click(screen.getByRole("button",{name:"Status"}));await user.click(screen.getByRole("button",{name:"控制模式"}));await user.click(screen.getByRole("tab",{name:"模式预设"}));emitRosReady();
-    expect(screen.getByTestId("current-control-mode")).toHaveTextContent("未启用控制");
+    expect(screen.getByTestId("current-control-mode")).toHaveTextContent("待确认");
     await user.click(screen.getByRole("button",{name:"启动所选模式"}));
+    await waitFor(()=>expect(doubles.invoke).toHaveBeenCalledWith("start_arm_mode",expect.objectContaining({mode:"teleop"})));
+    await user.click(screen.getByRole("button",{name:"手动检查状态"}));
     await waitFor(()=>expect(screen.getByTestId("current-control-mode")).toHaveTextContent("Teleop"));
     expect(doubles.controllers.mock.calls.filter(([message])=>message.refresh===true).length).toBeGreaterThanOrEqual(2);
     expect(doubles.invoke).toHaveBeenCalledWith("start_arm_mode",expect.objectContaining({mode:"teleop"}));
@@ -1972,7 +1976,7 @@ describe("App workflow", () => {
     const user=userEvent.setup();render(<App/>);await user.click(screen.getByRole("button",{name:"连接 Jetson"}));await user.click(screen.getByRole("button",{name:"Status"}));await user.click(screen.getByRole("button",{name:"控制模式"}));await user.click(screen.getByRole("tab",{name:"模式预设"}));emitRosReady();
     await user.click(screen.getByRole("button",{name:"启动所选模式"}));
     await waitFor(async()=>expect(await logText()).toContain("模式启动后 Controller 状态未确认"));
-    expect(screen.getByTestId("current-control-mode")).toHaveTextContent("未启用控制");
+    expect(screen.getByTestId("current-control-mode")).toHaveTextContent("待确认");
   });
 
 

@@ -28,18 +28,19 @@ it('keeps logs in Terminal and shares one top notice across tabs and shows an un
  state.manager={snapshot:{manager:'/controller_manager',available:true,owned:true,updateRate:100,controllers:[],hardware:[],fingerprint:'test'},fresh:true,refresh:vi.fn(),busy:false,refreshing:false,syncing:false,error:''};
  state.task={kind:'arm_mode',phase:'stopping',message:'remote pending'};
  render(<StatusPage {...props} rosControl={{...props.rosControl,controllers:[]}} onQuickAction={action}
-   renderControl={(presets,manager,reason,notices)=><ControllerManagerPanel notices={notices} profile={defaultProfile} connected active disabledReason={reason} manager={manager} presets={presets}/>}/>);
- expect(screen.getAllByText(/已有共享控制任务尚未结束/)).toHaveLength(1);
- expect(screen.getByRole('status',{name:'控制提示'})).toHaveTextContent('已有共享控制任务尚未结束');
+   renderControl={(presets,manager,reason)=><ControllerManagerPanel profile={defaultProfile} connected active disabledReason={reason} manager={manager} presets={presets}/>}/>);
+ expect(screen.queryByText(/已有共享控制任务尚未结束/)).not.toBeInTheDocument();
+ expect(screen.queryByRole('status',{name:'控制提示'})).not.toBeInTheDocument();
  expect(screen.queryByRole('button',{name:'查看日志'})).not.toBeInTheDocument();
  expect(screen.getByText(/默认全部加载并配置为 inactive/)).not.toBeVisible();
  await user.click(screen.getByText('操作说明'));
  expect(screen.getByText(/默认全部加载并配置为 inactive/)).toBeVisible();
+ await user.click(screen.getByRole('tab',{name:'Controller 管理'}));
  expect(screen.getByRole('button',{name:'补加载 / 重试未配置项'})).toBeDisabled();
- await user.click(screen.getByRole('button',{name:'前往停止操作'}));
+ await user.click(screen.getByRole('tab',{name:'模式预设'}));
  expect(screen.getByRole('tab',{name:'模式预设'})).toHaveAttribute('aria-selected','true');
- expect(screen.getAllByText(/已有共享控制任务尚未结束/)).toHaveLength(1);
- expect(screen.getByRole('status',{name:'控制提示'})).toHaveTextContent('已有共享控制任务尚未结束');
+ expect(screen.queryByText(/已有共享控制任务尚未结束/)).not.toBeInTheDocument();
+ expect(screen.queryByRole('status',{name:'控制提示'})).not.toBeInTheDocument();
  expect(screen.queryByRole('button',{name:'查看日志'})).not.toBeInTheDocument();
  expect(screen.getByRole('button',{name:'等待状态核验'})).toBeDisabled();
  await user.click(screen.getByRole('button',{name:'直接解除电机输出'}));
