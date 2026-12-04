@@ -15,6 +15,8 @@ const queue: { session: string | null; entry: TerminalInput }[] = [];
 let flushing = false, dropped = 0;
 export function terminalSession() { return session; }
 export function logLevel(message: string): LogLevel {
+  const tagged = message.match(/\[(DEBUG|INFO|WARN(?:ING)?|ERROR|FATAL)\]/i)?.[1]?.toLowerCase();
+  if (tagged) return tagged === 'fatal' ? 'error' : tagged === 'warning' ? 'warn' : tagged as LogLevel;
   message=message.replace(/\berror(?:_code)?\s*[=:]\s*0\b/gi, "");
   return /\b(error|fatal)\b|失败|异常/i.test(message) ? 'error' : /\bwarn(?:ing)?\b|未确认|待核验/i.test(message) ? 'warn' : 'info';
 }
