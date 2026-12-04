@@ -2,4 +2,4 @@
 #pragma once
 
 #define EASY_DEBUG_BRIDGE_VERSION "0.1.0"
-#define EASY_DEBUG_BRIDGE_BUILD_ID "a5dc0b292e87"
+#define EASY_DEBUG_BRIDGE_BUILD_ID "ed041b4bc9eb"

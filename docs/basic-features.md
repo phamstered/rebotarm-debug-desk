@@ -816,3 +816,11 @@ Controller 已启动而 MoveIt 规划器正常失败退出时，启动脚本会�
 Teleop、Trajectory、拖动示教及 VLA 沿用机器人工作区的模式启动入口，底层由 `ros2 launch` 加载对应控制栈；Trajectory 继续支持 MIT / POS_VEL。启动事务仍执行所需的限位、输出与真实驱动准入校验，运行中的反馈新鲜度、Controller 接口、故障与 HOLD 保护继续自动执行。手动诊断不替代这些保护。Controller 操作的进度与错误仅记入 Terminal，不再弹出重复的错误浮层。
 
 MoveIt 启动前的夹爪 Controller 查询复用同一 ROS 客户端，在 10 秒总预算内最多尝试两次只读查询；超时清理待处理请求，不猜测夹爪配置，不自动重发启动或控制指令。
+
+### Runtime diagnostics and model query recovery
+
+Terminal preserves explicit ROS `[DEBUG/INFO/WARN/ERROR/FATAL]` severity before applying keyword inference to unstructured lines. A scheduler warning containing “error number” remains WARN; actual ERROR/FATAL records remain errors. History is retained.
+
+MoveIt model polling keeps a single `/move_group/get_parameters` client. Requests still expire after three seconds; expired pending requests are removed, late replies cannot restore the model, and malformed or missing parameters continue to block motion. Recovery requires a new valid response.
+
+RGBD subscriptions retain the publisher-compatible reliability policy with a three-frame queue and volatile durability. Reliable camera publishers can repair lost image fragments; best-effort publishers remain supported. Pairing, capture-time TF and the 500 ms age/expiry checks remain mandatory. A real camera interruption is still reported rather than displaying an old cloud as current.

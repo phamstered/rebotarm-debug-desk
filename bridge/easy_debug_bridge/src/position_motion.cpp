@@ -13,7 +13,7 @@
 #include "easy_debug_bridge/tcp_pose_model.hpp"
 #include <shape_msgs/msg/solid_primitive.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
-#include <rclcpp/parameter_client.hpp>
+#include <rcl_interfaces/srv/get_parameters.hpp>
 #include <moveit_msgs/action/move_group.hpp>
 #include <moveit_msgs/action/execute_trajectory.hpp>
 #include "easy_debug_bridge/controller_registry.hpp"
@@ -156,7 +156,9 @@ struct PositionMotion::Impl {
   std::vector<double> velocity_limits, acceleration_limits;
   std::shared_ptr<ControllerRegistry> controller_registry;
   std::shared_ptr<TrajectoryDriveRegistry> drive_registry;
-  std::shared_ptr<rclcpp::AsyncParametersClient> parameters;
+  using ModelParameters = rcl_interfaces::srv::GetParameters;
+  rclcpp::Client<ModelParameters>::SharedPtr parameters;
+  int64_t model_request_id{};
   rclcpp::Subscription<Joints>::SharedPtr joints_sub, broadcaster_sub;
   rclcpp::Subscription<State>::SharedPtr state_sub, gripper_state_sub;
   rclcpp::Subscription<Hardware>::SharedPtr hardware_sub;
@@ -195,7 +197,7 @@ struct PositionMotion::Impl {
         node.get_node_logging_interface(), node.get_node_waitables_interface(), "/move_action", callback_group);
     execute_action = rclcpp_action::create_client<Execute>(node.get_node_base_interface(), node.get_node_graph_interface(),
         node.get_node_logging_interface(), node.get_node_waitables_interface(), "/execute_trajectory", callback_group);
-    parameters = std::make_shared<rclcpp::AsyncParametersClient>(&node, "/move_group", rmw_qos_profile_parameters, callback_group);
+    parameters = node.create_client<ModelParameters>("/move_group/get_parameters", rmw_qos_profile_parameters, callback_group);
     const auto qos = rclcpp::QoS(10).best_effort();
     rclcpp::SubscriptionOptions options; options.callback_group = callback_group;
     joints_sub = node.create_subscription<Joints>(joint_topic, qos, [this](Joints::ConstSharedPtr m) {
@@ -324,17 +326,24 @@ struct PositionMotion::Impl {
   void poll_model() {
     if (model_pending) {
       if (fresh(model_request_at, 3)) return;
+      parameters->remove_pending_request(model_request_id);
+      ++model_generation;  // A queued late reply cannot make an expired model fresh.
       model_pending = false; model_error = "MoveIt 模型查询超时"; model_at = {};
-      parameters = std::make_shared<rclcpp::AsyncParametersClient>(&node, "/move_group", rmw_qos_profile_parameters, callback_group);
     }
     if (!parameters->service_is_ready()) return;
     model_pending = true; model_request_at = Clock::now();
     const auto generation = ++model_generation;
-    parameters->get_parameters(model_keys(), [this, generation](std::shared_future<std::vector<rclcpp::Parameter>> future) {
+    auto request = std::make_shared<ModelParameters::Request>();
+    request->names = model_keys();
+    const auto pending = parameters->async_send_request(request, [this, generation, names = request->names](rclcpp::Client<ModelParameters>::SharedFuture future) {
       if (generation != model_generation) return;
       model_pending = false;
       try {
-        auto p = future.get();
+        const auto response = future.get();
+        if (response->values.size() != names.size()) throw std::runtime_error("MoveIt 参数响应长度不匹配");
+        std::vector<rclcpp::Parameter> p;
+        for (size_t i = 0; i < names.size(); ++i)
+          p.emplace_back(names[i], rclcpp::ParameterValue(response->values[i]));
         if (p.size() != 44 || p[2].as_bool()) throw std::runtime_error("MoveIt 必须配置 moveit_manage_controllers=false");
         const auto configured_controllers = p[3].as_string_array();
         const bool includes_gripper = same_motion_joints(configured_controllers, {controller, gripper_controller});
@@ -376,6 +385,7 @@ struct PositionMotion::Impl {
         model = std::move(parsed); model_signature = std::move(signature); model_urdf = p[0].as_string(); model_error.clear(); model_at = Clock::now();
       } catch (const std::exception &e) { model_error = std::string("MoveIt 配置不可用：") + e.what(); model_at = {}; }
     });
+    model_request_id = pending.request_id;
   }
   std::string controller_readiness() const {
     const auto latest = controller_registry->snapshot();

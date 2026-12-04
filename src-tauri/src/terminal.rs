@@ -399,6 +399,16 @@ pub fn publish(app: &tauri::AppHandle, source: &str, level: &str, message: &str)
 
 fn level_from_text(message: &str) -> &'static str {
     let lower = message.to_ascii_lowercase();
+    // Explicit ROS severity wins over words such as "error number" in its body.
+    for part in lower.split('[').skip(1) {
+        match part.split(']').next().unwrap_or("") {
+            "debug" => return "debug",
+            "info" => return "info",
+            "warn" | "warning" => return "warn",
+            "error" | "fatal" => return "error",
+            _ => {}
+        }
+    }
     if lower.contains("[debug]") {
         "debug"
     } else if lower.contains("[info]") {
@@ -788,6 +798,15 @@ fn write_archive(dir: &std::path::Path, rows: &[Entry]) -> Result<(), String> {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn explicit_ros_level_overrides_message_keywords() {
+        assert_eq!(super::level_from_text("[WARN] [controller_manager]: error number <1>"), "warn");
+        assert_eq!(super::level_from_text("[INFO] previous ERROR recovered"), "info");
+        assert_eq!(super::level_from_text("[ERROR] warning handler failed"), "error");
+        assert_eq!(super::level_from_text("[FATAL] shutdown"), "error");
+        assert_eq!(super::level_from_text("unstructured operation failed: error"), "error");
+    }
+
     use super::*;
     fn setup() -> Terminal {
         let t = Terminal::default();

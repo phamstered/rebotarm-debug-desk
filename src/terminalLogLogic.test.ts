@@ -4,6 +4,12 @@ const entry = (id:number, patch:Partial<TerminalEntry>={}):TerminalEntry => ({id
 describe('unified Terminal history',()=>{
  it('marks producer truncation without splitting UTF-16 surrogate pairs',async()=>{const after=(await readTerminal(0)).latest;terminalPublish({source:'System',level:'info',message:'x'.repeat(15999)+'😀end'});const message=(await readTerminal(after)).entries[0].message;expect(message).toBe('x'.repeat(15999)+'…[前端截断]');});
  it('does not turn a zero firmware error code into a reported failure',()=>{expect(logLevel('固件读回成功 error=0')).toBe('info');expect(logLevel('ERROR command failed')).toBe('error');});
+ it('respects explicit ROS severity even when the body contains error or warning words',()=>{
+  expect(logLevel('[WARN] [controller_manager]: FIFO: error number <1> (Operation not permitted)')).toBe('warn');
+  expect(logLevel('[INFO] [driver]: previous ERROR recovered')).toBe('info');
+  expect(logLevel('[ERROR] [driver]: warning handler failed')).toBe('error');
+  expect(logLevel('[FATAL] shutdown')).toBe('error');
+ });
  it('combines session, task, source, level and case-insensitive metadata search',()=>{
   const rows=[entry(1),entry(2,{session:'two'}),entry(3,{level:'error'}),entry(4,{task:'switch-2'}),entry(5,{level:'debug'})];
   const filter={session:'one',source:'Controller',level:'info+',task:'switch-1',search:'JETSON',after:0};
