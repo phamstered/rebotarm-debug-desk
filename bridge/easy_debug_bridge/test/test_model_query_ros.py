@@ -23,11 +23,15 @@ class ModelRobot(MockRobot):
         self.delay = 0.
         self.calls = []
         self.bad = False
+        removed = 0
         for service in list(self.services):
-            if service.srv_name == '/move_group/get_parameters':
+            if service.srv_name.lstrip('/') == 'move_group/get_parameters':
                 self.destroy_service(service)
+                removed += 1
+        assert removed == 1, 'Replace exactly one parameter server for fault injection'
+        self.model_group = ReentrantCallbackGroup()
         self.create_service(GetParameters, '/move_group/get_parameters', self.model,
-                            qos_profile=qos_profile_parameters, callback_group=ReentrantCallbackGroup())
+                            qos_profile=qos_profile_parameters, callback_group=self.model_group)
 
     def model(self, request, response):
         self.calls.append(time.monotonic())
@@ -62,6 +66,7 @@ def main(binary):
             wait_for(lambda: info()['available'], timeout=20)
             robot.delay = 4.
             calls = len(robot.calls)
+            wait_for(lambda: len(robot.calls) > calls, timeout=5)
             wait_for(lambda: '模型查询超时' in info()['message'], timeout=12)
             assert not info()['available']
             # Late replies must not restore availability while all queries exceed the deadline.
