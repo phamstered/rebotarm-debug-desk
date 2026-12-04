@@ -125,12 +125,12 @@ describe("StatusPage", () => {
       />,
     );
     expect(screen.queryByTestId("status-sticky-alert")).not.toBeInTheDocument();
-    expect(screen.getByLabelText("Teleop")).toBeVisible();
+    expect(screen.queryByLabelText("Teleop")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Trajectory / MoveIt")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("VLA")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Teleop" })).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByText("arm_teleop_controller")).toBeVisible();
-    expect(screen.getByText(/Gravity/)).toBeVisible();
+    expect(screen.queryByText("arm_teleop_controller")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Gravity/)).not.toBeInTheDocument();
     // Mode cards no longer expose primary restart; Agent/RealSense may still offer 重新拉起.
     expect(screen.queryByLabelText("Teleop 操作")).not.toBeInTheDocument();
   });
@@ -160,8 +160,8 @@ it("prefers list_controllers over teleopRunning for strip selection after switch
     );
     expect(screen.getByRole("button", { name: "Trajectory" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Teleop" })).toHaveAttribute("aria-pressed", "false");
-    expect(screen.getByLabelText("Trajectory / MoveIt")).toBeVisible();
-    expect(screen.getByText("arm_trajectory_controller")).toBeVisible();
+    expect(screen.queryByLabelText("Trajectory / MoveIt")).not.toBeInTheDocument();
+    expect(screen.queryByText("arm_trajectory_controller")).not.toBeInTheDocument();
   });
 
 
@@ -185,7 +185,7 @@ it("surfaces disabledReasons as on-page hints for gated quick actions", async ()
       />,
     );
     expect(screen.getByRole("button", { name: "Teleop" })).toBeDisabled();
-    expect(screen.getByRole("status", {name:"控制提示"})).toHaveTextContent("SSH 未就绪");
+    expect(screen.getByRole("button", {name:"Teleop"})).toHaveAttribute("title", "SSH 未就绪");
   });
 });
 
@@ -240,7 +240,7 @@ it("shows one busy notice and disables conflicting mode and stop operations", as
   expect(screen.getByRole("button", {name: "Trajectory"})).toHaveTextContent("Trajectory");
   expect(screen.getByRole("button", {name: "切换中…"})).toBeDisabled();
   expect(screen.getByRole("button", {name: "回零并退出控制"})).toBeDisabled();
-  expect(screen.getAllByText("操作进行中")).toHaveLength(1);
+  expect(screen.queryByRole("status", {name:"控制提示"})).not.toBeInTheDocument();
 });
 
 it("offers explicit same-mode session rebuild after firmware DISABLE without automatic restart", async () => {
@@ -252,7 +252,7 @@ it("offers explicit same-mode session rebuild after firmware DISABLE without aut
   expect(screen.getByRole("button", { name: "驱动已就绪" })).toBeDisabled();
   rerender(<StatusPage controlView {...props} trajectoryDrive={{...drive,ready:false,active:false}} hardwareStatus={{ mode: 3, mode_name: "DISABLE", fault_code: 0, last_command_sequence: 0 }} />);
   expect(screen.getByTestId("current-control-mode")).toHaveTextContent("Trajectory（输出已关闭）");
-  expect(screen.getByText("旧控制会话需要重建")).toBeVisible();
+  expect(screen.queryByText("旧控制会话需要重建")).not.toBeInTheDocument();
   expect(action).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "启动 Trajectory…" }));
   expect(action).not.toHaveBeenCalled();
@@ -278,14 +278,14 @@ it("shows RETURN as an unfinished stop and blocks starting either selected mode"
 
 it("moves workflow output to Terminal and shows only current progress at the top", async () => {
  const {rerender}=render(<StatusPage controlView {...baseProps} workflow={{mode:"trajectory",stage:"startup",message:"remote process details",failed:false,running:true}}/>);
- expect(screen.getByRole("status",{name:"控制提示"})).toHaveTextContent("正在执行");
+ expect(screen.queryByRole("status",{name:"控制提示"})).not.toBeInTheDocument();
  expect(screen.queryByText("remote process details")).not.toBeInTheDocument();
  expect(screen.queryByLabelText("控制器启动流程")).not.toBeInTheDocument();
  expect(screen.queryByRole("button",{name:"查看日志"})).not.toBeInTheDocument();
  const {readTerminal}=await import("./terminalLogLogic");
  expect((await readTerminal(0)).entries.some(row=>row.message==="remote process details")).toBe(true);
  rerender(<StatusPage controlView {...baseProps} workflow={{mode:"trajectory",stage:"startup",message:"remote failure details",failed:true,running:false}}/>);
- expect(screen.getByRole("status",{name:"控制提示"})).toHaveTextContent("控制操作失败");
+ expect(screen.queryByRole("status",{name:"控制提示"})).not.toBeInTheDocument();
  expect(screen.queryByText("remote failure details")).not.toBeInTheDocument();
  expect((await readTerminal(0)).entries.some(row=>row.message==="remote failure details")).toBe(true);
 });
@@ -300,7 +300,7 @@ it("keeps the last target/log after verified stop and treats manager shutdown as
   expect(screen.getByRole("button", {name: "Trajectory"})).toHaveAttribute("aria-pressed", "true");
   const {readTerminal}=await import("./terminalLogLogic");
   expect((await readTerminal(0)).entries.some(row=>row.message==="stopped")).toBe(true);
-  expect(screen.getByText("控制环境已退出（预期）")).toBeVisible();
+  expect(screen.queryByText("控制环境已退出（预期）")).not.toBeInTheDocument();
 });
 
 it("renders clock diagnostics as a standard health card and updates the hidden tab summary", async () => {
@@ -375,12 +375,12 @@ it("keeps POS_VEL identity and interrupted-session notices stable across freshne
     hardwareStatus: { mode: 3, fault_code: 0 },
     rosControl: { ...baseProps.rosControl, controllers: [{ name: "arm_trajectory_controller", typeName: "t", state: "active" }] } };
   const { rerender } = render(<StatusPage {...props} trajectoryDrive={actual} />);
-  const notice = screen.getByRole("status", { name: "控制提示" });
-  const original = notice.textContent;
+  const controls = screen.getByLabelText("控制模式启停");
+  const originalHeight = controls.childElementCount;
   for (let i = 0; i < 20; i++) {
     rerender(<StatusPage {...props} trajectoryDrive={{ ...actual, fresh: i % 2 === 0 }} />);
-    expect(notice.textContent).toBe(original);
-    expect(within(screen.getByLabelText("Trajectory / MoveIt")).getByText("JTC + POS_VEL + MoveIt")).toBeVisible();
+    expect(controls.childElementCount).toBe(originalHeight);
+    expect(screen.queryByLabelText("Trajectory / MoveIt")).not.toBeInTheDocument();
     expect(screen.queryByText("JTC + MIT + gravity + MoveIt")).not.toBeInTheDocument();
   }
 });
@@ -393,14 +393,29 @@ it("keeps a feedback warning through repeated short recoveries without moving it
       rosControl: { ...baseProps.rosControl, controllers: [{ name: "arm_trajectory_controller", typeName: "t", state: "active" }] } };
     const actual = { ...drive, drive_mode: "POS_VEL" as const, fresh: false, ready: false };
     const { rerender, unmount } = render(<StatusPage {...props} trajectoryDrive={actual} />);
-    const notice = screen.getByRole("status", { name: "控制提示" });
-    const warning = within(notice).getByText("驱动反馈待核验");
+    expect(screen.queryByRole("status", { name: "控制提示" })).not.toBeInTheDocument();
     for (let i = 0; i < 10; i++) {
       rerender(<StatusPage {...props} trajectoryDrive={{ ...actual, fresh: true, ready: true }} />);
       act(() => vi.advanceTimersByTime(300));
-      expect(within(notice).getByText("驱动反馈待核验")).toBe(warning);
+      expect(screen.queryByText("驱动反馈待核验")).not.toBeInTheDocument();
       rerender(<StatusPage {...props} trajectoryDrive={actual} />);
     }
     unmount();
   } finally { vi.useRealTimers(); }
+});
+
+it("manual check is single-flight and reports process observations only in Terminal", async()=>{
+ const user=userEvent.setup(); let done!:(value:typeof baseProps.armMode)=>void;
+ const check=vi.fn(()=>new Promise<typeof baseProps.armMode>(resolve=>done=resolve));
+ render(<StatusPage controlView {...baseProps} onCheckProcesses={check}/>);
+ expect(check).not.toHaveBeenCalled();
+ expect(screen.queryByLabelText("ros2_control")).not.toBeInTheDocument();
+ await user.click(screen.getByRole("button",{name:"手动检查状态"}));
+ await user.click(screen.getByRole("button",{name:"检查中…"}));
+ expect(check).toHaveBeenCalledOnce();
+ await act(async()=>done(baseProps.armMode));
+ const {readTerminal}=await import("./terminalLogLogic");
+ expect((await readTerminal(0)).entries.some(e=>e.message.includes("手动进程检查")&&e.message.includes("Trajectory=false"))).toBe(true);
+ expect(screen.getByRole("button",{name:"手动检查状态"})).toBeEnabled();
+ expect(openTerminal).toHaveBeenCalledWith("Controller");
 });

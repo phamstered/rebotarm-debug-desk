@@ -12,7 +12,7 @@ describe("Trajectory drive control", () => {
     expect(screen.getByRole("button", {name:"驱动已就绪"})).toBeDisabled();
     await user.selectOptions(screen.getByLabelText("Trajectory 驱动模式"), "POS_VEL");
     expect(apply).not.toHaveBeenCalled();
-    expect(screen.getByText(/最近读回：MIT/)).toBeVisible();
+    expect(screen.queryByText(/最近读回：MIT/)).not.toBeInTheDocument();
     const speed = screen.getByLabelText("Trajectory 电机速度上限");
     await user.clear(speed); await user.type(speed, "0.3");
     await user.click(screen.getByRole("button", {name:"应用驱动并重建会话…"}));
@@ -43,6 +43,6 @@ describe("Trajectory drive control", () => {
     await user.selectOptions(screen.getByLabelText("Trajectory 驱动模式"), "MIT");
     view.rerender(<TrajectoryDriveControl actual={{...actual, ready:false,motion_inhibited:true}} onApply={vi.fn()}/>);
     expect(screen.getByRole("button", {name:"应用驱动并重建会话…"})).toBeDisabled();
-    expect(screen.getByText(/控制已中断，需恢复会话/)).toBeVisible();
+    expect(screen.getByRole("button", {name:"应用驱动并重建会话…"})).toHaveAttribute("title", "控制已中断，请先核验保持并完成恢复");
   });
 });

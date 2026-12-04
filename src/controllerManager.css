@@ -29,3 +29,6 @@
  .manager-counts{margin-left:0}
  .manager-actions{width:100%}
 }
+.controller-manager-page .manager-summary[hidden]{display:none}
+
+.control-manual-check{align-self:flex-start;margin-bottom:10px}

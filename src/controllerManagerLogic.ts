@@ -21,7 +21,7 @@ export function activationPlan(snapshot:ManagerSnapshot, names:string[]): {activ
   }
   return {activate:names.filter(n=>snapshot.controllers.find(c=>c.name===n)?.state!=="active"),deactivate:snapshot.controllers.filter(c=>c.state==="active"&&!selected.has(c.name)&&c.claimedInterfaces.some(i=>claims.has(i))).map(c=>c.name),error:""};
 }
-export function useControllerManager(profile:ConnectionProfile, connected:boolean, active:boolean) {
+export function useControllerManager(profile:ConnectionProfile, connected:boolean, active:boolean, automatic = true) {
   const context=JSON.stringify([profile,connected]);
   const latest=useRef(context);latest.current=context;
   const generation=useRef(0), pending=useRef<Promise<ManagerSnapshot|undefined>|null>(null);
@@ -50,7 +50,11 @@ export function useControllerManager(profile:ConnectionProfile, connected:boolea
       pending.current=query;
       void query.finally(()=>{if(pending.current===query)pending.current=null;});
     }
-    try {return await pending.current;} finally {if(current()&&source==="manual")setRefreshing(false);}
+    try {
+      const value = await pending.current;
+      if (current() && source === "manual" && value) append(`手动检查 · ${value.manager} · ${value.available ? "在线" : "未启动"}\n${value.controllers.map(c => `${c.name} · ${c.state}${c.loadError ? ` · ${c.loadError}` : ""}`).join("\n")}`);
+      return value;
+    } finally {if(current()&&source==="manual")setRefreshing(false);}
   }
   useEffect(()=>{
     generation.current++;setSnapshot(null);setAt(0);setBusy(false);busyRef.current=false;
@@ -58,7 +62,7 @@ export function useControllerManager(profile:ConnectionProfile, connected:boolea
     return()=>{generation.current++;};
   },[context]);
   useEffect(()=>{
-    if(!active||!connected)return;
+    if(!automatic||!active||!connected)return;
     let stopped=false;let timer:number|undefined;
     const tick=async()=>{
       const remaining=lastRead.current?5000-(Date.now()-lastRead.current):0;
@@ -66,7 +70,7 @@ export function useControllerManager(profile:ConnectionProfile, connected:boolea
       if(!stopped)timer=window.setTimeout(()=>void tick(),Math.max(5000-(Date.now()-lastRead.current),1000));
     };
     void tick();return()=>{stopped=true;window.clearTimeout(timer);};
-  },[context,active]);
+  },[context,active,automatic]);
   useEffect(()=>{const timer=window.setInterval(()=>setNow(Date.now()),1000);return()=>window.clearInterval(timer);},[]);
   async function execute(request:ManagerRequest) {
     if(busyRef.current || !connected)return;
