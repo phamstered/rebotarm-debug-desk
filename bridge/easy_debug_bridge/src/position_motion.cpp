@@ -1375,7 +1375,9 @@ struct PositionMotion::Impl {
     if (!m || m->terminal) return;
     if ((m->cancel_requested || m->failed_result) && m->drive_managed && m->execution_sent && !m->explicit_disable)
       drive_registry->request_hold(m->drive_identity);
-    if (!m->cancel_requested) {
+    // A failed action is already stopping. Its requested frozen hold correctly
+    // rejects motion admission; do not relabel that failure as a cancellation.
+    if (!m->cancel_requested && !m->failed_result) {
       auto reason = readiness(false);
       if (reason.empty() && drive_registry->snapshot().identity() != m->drive_identity) reason = "运动期间轨迹驱动会话已改变";
       if (reason.empty() && clock_snapshot().generation != m->clock_generation) reason = "运动期间时钟基准改变";
@@ -1388,9 +1390,10 @@ struct PositionMotion::Impl {
       }
       if (!fresh(m->lease_at, 5)) cancel(m, "会话心跳超过 5 秒，已请求取消");
     }
-    if (m->cancel_requested && !fresh(m->cancel_at, 5) && m->phase != "stop_failed")
+    if (((m->cancel_requested && !fresh(m->cancel_at, 5)) ||
+         (m->failed_result && !fresh(m->result_at, 5))) && m->phase != "stop_failed")
       update(m, "stop_failed", "停止未确认；保留控制进程，请检查现场并使用既有安全停机入口");
-    if (at_group_boundary(m) && !m->cancel_requested) {
+    if (at_group_boundary(m) && !m->cancel_requested && !m->failed_result) {
       try { group_wait(m); } catch (const std::exception &e) { m->group->failed = true; cancel(m, e.what()); }
       return;
     }
@@ -1431,7 +1434,7 @@ struct PositionMotion::Impl {
         }
       } else {
         m->settled_at = {};
-        if (!m->cancel_requested && !fresh(m->result_at, 3)) {
+        if (!m->cancel_requested && !m->failed_result && !fresh(m->result_at, 3)) {
           m->failed_result = true;
           if (stopped) update(m, "stopping", "执行已结束但目标误差超限，正在确认停稳");
           else cancel(m, "Action 已结束但仍未停稳，请检查现场停止状态");
