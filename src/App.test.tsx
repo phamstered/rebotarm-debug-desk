@@ -877,7 +877,10 @@ describe("App workflow", () => {
   });
 
   it("refreshes Controllers from the Bridge every second independently of the Topics interval", async () => {
-    const intervalSpy = vi.spyOn(window, "setInterval");
+    // This test drives the captured interval callbacks explicitly. Scheduling
+    // them in real time as well adds extra requests on a slow CI runner.
+    let intervalId = 0;
+    const intervalSpy = vi.spyOn(window, "setInterval").mockImplementation(() => --intervalId);
     try {
       const user = userEvent.setup();
       render(<App />);

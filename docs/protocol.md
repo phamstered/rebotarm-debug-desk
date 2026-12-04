@@ -871,7 +871,11 @@ POS_VEL 同时要求新鲜 Controller 列表且无 active effort 接口占用。
 
 受管直接轨迹取消、心跳失效或健康检查失败会请求 plugin 的终态 `hold`，不自动发送 DISABLE。
 `trajectory_task_state` 可返回 `task_phase=canceled, terminal=true, evidence=hold_observed`：
-必须是原驱动会话锁存禁止运动、固件独立读回仍使能且处于 HOLD，并连续 200 ms 有新鲜停稳反馈。
+必须是原驱动会话锁存禁止续跑、固件独立读回仍使能，并连续 200 ms 有新鲜停稳反馈。
+健康 plugin 的 `hold_for_switch=true` 会冻结目标并持续发帧：MIT 读回 HOLD，POS_VEL 读回 TRACK 且原租约有效；Bridge 仍核验 boot/epoch、掩码、实际模式、来源/租约、速度能力及无故障状态。单独 TRACK 或保持标记不能证明停止。
+plugin 状态查询和独立 MCU 回读都必须晚于该会话首次保持请求；保持前仍未过期的 TRACK 缓存不能完成停止确认。重发保持请求不重置首次请求边界。
+异常锁存路径继续要求 plugin inhibited、固件 HOLD、租约已释放及允许的故障状态。MoveIt 执行失败/取消使用同样的独立保持与停稳证据结束任务。
+执行 Action 已返回失败时，保持造成的运动准入拒绝不会把该失败改记为取消；仍保留原 error_code，保持未确认超过 5 秒会显示 stop_failed 并保留任务。
 单独的服务 ACK、状态文字或输出关闭不构成此证据。无法核验时保留任务占用；该会话不能自动恢复旧轨迹。
 旧非受管直接轨迹的 `output_disabled` 终态保持兼容。显式用户 DISABLE 可将受管任务转为输出关闭核验，独立读回与旧轨迹消费/停稳检查通过后返回 `output_disabled`；取消与租约过期不能触发此转换。
 

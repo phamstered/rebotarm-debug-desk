@@ -41,7 +41,7 @@ class TrajectoryTaskCore {
     Time status_received{};
     uint8_t mode{};
     uint32_t sequence{};
-    bool hold_confirmed{}; // Adapter-bound plugin inhibit + energized firmware HOLD.
+    bool hold_confirmed{}; // Adapter-bound frozen/inhibited plugin + independently verified energized hold.
   };
   struct Result {
     std::string id, phase, evidence;
@@ -181,10 +181,10 @@ class TrajectoryTaskCore {
     bool settled=after_end && consumed_end && reference_stopped && values_match(f.reference,task,goal,true) &&
       values_match(f.actual,task,goal,!task.stopping) && values_match(f.joint,task,goal,!task.stopping,false);
     if (task.stopping && task.hold_on_stop) {
-      // The inhibited plugin rejects every later reference, including a delayed
+      // The frozen/inhibited plugin rejects every later reference, including a delayed
       // old trajectory. The measured axes must settle even while JTC's unused
       // desired reference still advances. HOLD never counts as output-off.
-      settled=f.hold_confirmed && f.mode==0 && values_match(f.actual,task,goal,false) &&
+      settled=f.hold_confirmed && (f.mode==0 || f.mode==1) && values_match(f.actual,task,goal,false) &&
         values_match(f.joint,task,goal,false,false);
     } else if (task.stopping) settled=settled && task.disable_sequence && f.mode==3 &&
       f.sequence>=*task.disable_sequence && f.status_received>=task.disable_at &&

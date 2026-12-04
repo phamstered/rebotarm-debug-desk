@@ -12,7 +12,8 @@ class TrajectoryDriveRegistry {
     TrajectoryDriveCore drive;
     motor_v2::Cache firmware;
     bool controllers_fresh{}, effort_active{};
-    motor_v2::Time at;
+    motor_v2::Time at, hold_started{};
+    bool holding() const { return hold_started != motor_v2::Time{} && drive.holding(firmware, at, hold_started); }
     std::string error(uint32_t mask) const { return drive.error(firmware, at, mask, controllers_fresh, effort_active); }
     std::string json() const;
     std::string identity() const;
