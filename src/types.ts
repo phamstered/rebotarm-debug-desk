@@ -2,7 +2,7 @@ export type MotorDriveMode = "UNKNOWN" | "MIT" | "POS_VEL";
 /** Runtime firmware evidence, never inferred from a requested drive mode. */
 export type MotorControlCapabilities = {
   supported: boolean; fresh: boolean; reason: string; age_ms: number;
-  protocol_version: number; /* 3 adds verified drive fault recovery, with the same ROS layout. */ boot_id: string; control_epoch: number;
+  protocol_version: number; /* 3 adds drive fault recovery; 4 adds masked MIT, with the same status layout. */ boot_id: string; control_epoch: number;
   source_id: string; owner_source_id: string; lease_id: number;
   selected_joint_mask: number; enabled_joint_mask: number; verified_joint_mask: number;
   pos_vel_supported_mask: number; control_modes: MotorDriveMode[];
@@ -256,7 +256,7 @@ export type BridgeEnvelope = {
   query_pending?: boolean;
   retry_after_ms?: number;
   request_wait_ms?: number;
-  controllers?: Array<{name:string; type_name:string; state:string}>;
+  controllers?: Array<{name:string; type_name:string; state:string; claimed_interfaces?:string[]}>;
   subscription_id?: string;
   frame_age_ms?: number;
   rgbd_subscription_id_supported?: boolean;
@@ -324,6 +324,7 @@ export type BridgeEnvelope = {
   home?: boolean;
   positions?: number[];
   home_positions?: number[];
+  trajectory_drive?: TrajectoryDriveStatus;
   gripper_supported?: boolean;
   gripper_available?: boolean;
   gripper_message?: string;
@@ -544,3 +545,23 @@ export type NativeCollectionOperation = {
   host: string; message: string; busy: boolean;
   recovery_error?: boolean;
 };
+
+/** Independently observed plugin session, cross-checked against firmware. */
+export interface TrajectoryDriveStatus {
+  discovered: boolean;
+  fresh: boolean;
+  managed: boolean;
+  ready: boolean;
+  message: string;
+  drive_mode: "MIT" | "POS_VEL" | "unknown";
+  active: boolean;
+  motion_inhibited: boolean;
+  hold_for_switch: boolean;
+  joint_mask?: number;
+  motor_speed_limit?: number;
+  boot_id?: string;
+  control_epoch?: number;
+  source_id?: string;
+  lease_id?: number;
+  age_ms?: number;
+}

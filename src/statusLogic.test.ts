@@ -534,3 +534,13 @@ describe("clock synchronization health card", () => {
   });
 
 });
+
+
+it("never infers MIT from absent or expired managed POS_VEL feedback", () => {
+  const actual = { discovered: true, managed: true, ready: false, active: true, fresh: false,
+    drive_mode: "POS_VEL" as const, motion_inhibited: false, hold_for_switch: false, message: "" };
+  const card = (trajectoryDrive: typeof actual | undefined) => buildStatusCards({ ...baseCardInput, trajectoryDrive }).find(c => c.id === "trajectory")!;
+  expect(card(actual).rows.find(r => r.label === "启动")?.value).toBe("JTC + POS_VEL + MoveIt");
+  expect(card(actual).warning).toBe("驱动反馈待核验");
+  expect(card(undefined).rows.find(r => r.label === "启动")?.value).toBe("JTC + MoveIt（驱动模式待核验）");
+});

@@ -89,7 +89,7 @@ struct MotorControl::Impl {
   uint32_t operation_counter{};
   uint64_t generation{}, stream_owner{};
   Time last_command{}, last_broadcast{};
-  bool stop_barrier{}, stopping{}, waiting_first_frame{};
+  bool stop_barrier{}, stopping{}, waiting_first_frame{}, lease_hold{};
   uint64_t stop_boot{}, stop_stamp{};
   std::optional<uint32_t> stop_sequence;
   motor_delivery::Queue replies;
@@ -195,6 +195,7 @@ struct MotorControl::Impl {
     stop_stamp = cache.status.stamp_ns; stop_sequence.reset();
   }
   void stop(const std::string &reason) {
+    if (lease_hold) return; // Only an explicit stopping() may supersede local HOLD.
     revoke(reason);
     try { stop_sequence = disable_output(); } catch (...) { /* Keep the barrier until an explicit retry is proven. */ }
   }
@@ -236,7 +237,14 @@ struct MotorControl::Impl {
     const auto received = motor_delivery::received_at(s.stamp_ns, node.now().nanoseconds(), Clock::now());
     if (!received) { cache.discovered(); cache.have = false; return; }
     const bool boot_changed = cache.status.boot_id && cache.status.boot_id != s.boot_id;
-    if (cache.observe(s, *received)) sync_sequence(s.last_command_sequence, boot_changed);
+    if (cache.observe(s, *received)) {
+      sync_sequence(s.last_command_sequence, boot_changed);
+      if (!stop_barrier && stream_owner && !pending && stream.command &&
+          lease_expiry_hold(cache, *stream.command, Clock::now())) {
+        lease_hold = true;
+        revoke("控制租约已失效；固件已进入本地 HOLD，保留输出及占用；禁止恢复旧目标");
+      }
+    }
   }
   void send_service() {
     auto &p = *pending; auto &t = p.transaction;
@@ -278,12 +286,17 @@ struct MotorControl::Impl {
       if (now >= t.deadline || !cache.fresh(now) || cache.status.boot_id != t.boot) stop("V2 操作超时或固件身份失效，已请求 DISABLE；需核验输出关闭");
       else try {
         if (t.stage == Stage::Stop && t.stopped(cache, now)) send_service();
+        else if (t.stop_retry_due(cache, now)) {
+          t.disable_sequence = disable_output();
+          t.stop_sent_at = now;
+        }
         else if (t.stage == Stage::Readback && t.confirmed(cache, now)) {
           if (t.action == 1 && t.requested_mode == mit) {
             if (!cache.status.actual(all_joints, mit)) throw std::runtime_error("仍有其他关节未恢复 MIT，保持 V2 占用");
             t.configure_then_release = true; t.action = 3; t.epoch = cache.status.control_epoch;
             t.operation = operation(); t.initial_stamp = cache.status.stamp_ns; t.stage = Stage::Stop;
             t.disable_sequence = disable_output();
+            t.stop_sent_at = now;
           } else {
             const auto owner = pending->owner;
             const auto op = t.action == 5 ? "motor_recover_fault_result" : t.action == 1 || t.configure_then_release ? "motor_set_control_mode_result" : "motor_control_lease_ack";
@@ -310,6 +323,13 @@ MotorControl::MotorControl(rclcpp::Node &node, const std::string &topic, Disable
     : impl_(std::make_unique<Impl>(node, topic, std::move(d), std::move(q), std::move(sync), std::move(s))) {}
 MotorControl::~MotorControl() = default;
 bool MotorControl::supported() const { return Impl::compiled(); }
+motor_v2::Cache MotorControl::snapshot() const {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  auto result = impl_->cache;
+  // A runtime observation must not bypass an in-flight Motor operation or stop.
+  if (impl_->pending || impl_->stream_owner || impl_->stop_barrier) { result.seen = true; result.have = false; }
+  return result;
+}
 bool MotorControl::busy() const {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   return impl_->pending.has_value() || impl_->stream_owner || impl_->stop_barrier || !impl_->cache.mit_allowed(Clock::now());
@@ -318,6 +338,10 @@ void MotorControl::require_mit() const {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   if (impl_->pending || impl_->stream_owner || impl_->stop_barrier || !impl_->cache.mit_allowed(Clock::now()))
     throw std::runtime_error("旧控制链路需要整组读回确认 MIT、无 V2 占用且输出停止已核验");
+}
+bool MotorControl::mit_masked_route(uint32_t mask, bool compiled) const {
+  std::lock_guard<std::mutex> lock(impl_->mutex);
+  return impl_->cache.mit_masked_route(mask, compiled, Clock::now());
 }
 void MotorControl::connected(uint64_t owner, Send send) {
   std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -335,7 +359,7 @@ void MotorControl::disconnected(uint64_t owner) {
   impl_->connections.erase(found);
   impl_->replies.erase(owner);
 }
-void MotorControl::stopping() { std::lock_guard<std::mutex> lock(impl_->mutex); impl_->revoke("已请求 DISABLE，撤销模式操作与控制许可"); }
+void MotorControl::stopping() { std::lock_guard<std::mutex> lock(impl_->mutex); impl_->lease_hold = false; impl_->revoke("已请求 DISABLE，撤销模式操作与控制许可"); }
 void MotorControl::disabled_published(uint32_t sequence) { std::lock_guard<std::mutex> lock(impl_->mutex); impl_->stop_sequence = sequence; }
 void MotorControl::request(uint64_t owner, const Tree &request, Send send, std::function<bool()> current) {
   const auto id = request.get<std::string>("request_id", "");
@@ -407,10 +431,19 @@ void MotorControl::request(uint64_t owner, const Tree &request, Send send, std::
     t.deadline = now + (t.action == 1 ? std::chrono::seconds(10) : std::chrono::seconds(4));
     ++impl_->generation;
     impl_->pending = Impl::Pending{t, owner, id, send, false};
-    try { impl_->pending->transaction.disable_sequence = impl_->disable_output(); }
+    try {
+      impl_->pending->transaction.disable_sequence = impl_->disable_output();
+      impl_->pending->transaction.stop_sent_at = now;
+    }
     catch (...) { impl_->stop("DISABLE 发布结果未确认，保留停止门禁"); throw; }
   } catch (const std::exception &e) {
-    const auto json = error(id, e.what()); lock.unlock(); send(json, now);
+    auto json = error(id, e.what());
+    // A rejected late frame can beat the periodic status push. Carry the same
+    // readback so clients preserve HOLD before handling the command failure.
+    if (impl_->lease_hold && impl_->connections.count(owner)) {
+      json.pop_back(); json += ",\"motor_control\":" + impl_->capabilities(owner, now) + "}";
+    }
+    lock.unlock(); send(json, now);
   }
 }
 } // namespace easy_debug_bridge

@@ -52,30 +52,16 @@ fn command(profile: &ConnectionProfile, request: Value) -> Result<String, String
         ))
     ))
 }
+mod observer;
 pub async fn snapshot(profile: &ConnectionProfile) -> Result<Value, String> {
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(25),
-        crate::ssh_base(profile)
-            .kill_on_drop(true)
-            .arg("-o")
-            .arg("BatchMode=yes")
-            .arg(crate::ssh_target(profile))
-            .arg(command(profile, json!({"action":"snapshot"}))?)
-            .output(),
-    )
-    .await
-    .map_err(|_| "Manager 只读查询超时")?
-    .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(crate::stderr_tail(
-            &String::from_utf8_lossy(&output.stderr),
-            &String::from_utf8_lossy(&output.stdout),
-        ));
-    }
-    if output.stdout.len() > 1048576 {
-        return Err("Manager 快照过大".into());
-    }
-    serde_json::from_slice(&output.stdout).map_err(|e| format!("Manager 快照无效：{e}"))
+    let key = serde_json::to_string(profile).map_err(|e| e.to_string())?;
+    let mut command = crate::ssh_base(profile);
+    command.arg("-o").arg("BatchMode=yes").arg(crate::ssh_target(profile))
+        .arg(command_for_observer(profile)?);
+    observer::snapshot(key, command).await
+}
+fn command_for_observer(profile: &ConnectionProfile) -> Result<String, String> {
+    command(profile, json!({"action":"observe"}))
 }
 pub fn verified(
     before: &Value,
@@ -136,6 +122,7 @@ pub async fn controller_manager_manage(
         profile,
         mode.into(),
         remote,
+        None,
         on_progress,
     )
     .await

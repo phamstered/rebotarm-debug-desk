@@ -24,6 +24,20 @@ def job(command="true"):
 
 
 class JournalTests(unittest.TestCase):
+    def test_planner_failure_preserves_recovery_receipt_without_claiming_success(self):
+        command = '''printf 'ROBOT_CONSOLE_ARM_RECOVERY={"kind":"planner_failed","schema_version":1}\\n'; exit 1'''
+        request = job(command)
+        request['id'] = request['id'].replace('controller-', 'arm-mode-')
+        remote.worker(self.root, self.reserve(request), command)
+        record = self.read(request)
+        self.assertEqual(record['phase'], 'uncertain')
+        self.assertEqual(record['exit_code'], 1)
+        self.assertFalse(record['timed_out'])
+        self.assertEqual(record['recovery'], dict(kind='planner_failed', schema_version=1))
+        request = job(command)
+        remote.worker(self.root, self.reserve(request), command)
+        self.assertNotIn('recovery', self.read(request))
+
     def test_failed_arm_audit_requires_a_known_exit_and_never_writes_the_journal(self):
         request = job("exit 1")
         request["id"] = request["id"].replace("controller-", "arm-mode-")
@@ -76,6 +90,16 @@ class JournalTests(unittest.TestCase):
             receipt.write_text("unknown")
             self.assertFalse(remote.arm_processes_quiescent(198, proc, self.home))
             self.assertFalse(remote.arm_processes_quiescent(None, proc, self.home))
+
+    def test_trajectory_receipt_is_preserved_without_reexecuting_switch(self):
+        receipt = dict(kind="trajectory_drive", schema_version=1, drive_mode="POS_VEL", boot_id="99", control_epoch=7, source_id="42", lease_id=8, joint_mask=127, motor_speed_limit=.2)
+        line = "ROBOT_CONSOLE_TRAJECTORY_RECEIPT=" + json.dumps(receipt)
+        request = job("printf '%s\\n' " + shlex.quote(line))
+        request["id"] = request["id"].replace("controller-", "arm-mode-")
+        self.cli(request, discard_reply=True)
+        result = self.wait(request)
+        self.assertEqual(result["phase"], "succeeded")
+        self.assertEqual(result["receipt"], receipt)
 
     def test_manager_receipt_is_bound_to_one_submission_and_survives_lost_reply(self):
         marker = self.home / "manager-once"

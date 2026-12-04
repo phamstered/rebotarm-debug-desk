@@ -94,7 +94,57 @@ static void check_fault_recovery() {
     assert(!t.confirmed(bad,now));
   }
 }
+static void check_expired_lease_hold() {
+  const auto now = Clock::now(); Cache cache; auto s = fixture();
+  s.control_modes[0]=pos_vel;s.owner_source_id=55;s.selected_joint_mask=1;
+  s.enabled_joint_mask=1;s.mode=0;s.disabled_verified=false;cache.observe(s,now);
+  Command command;command.boot=s.boot_id;command.epoch=s.control_epoch;command.source=55;
+  command.lease=9;command.mask=1;command.mode=1;
+  assert(lease_expiry_hold(cache,command,now));
+  cache.status.fault_code=11;assert(lease_expiry_hold(cache,command,now));cache.status.fault_code=0;
+  assert(rejects([&]{validate_command(cache,command,now);})); // HOLD never renews a lease.
+  for(int i=0;i<12;++i) {
+    auto bad=cache;
+    if(i==0)bad.have=false;if(i==1)bad.status.mode=1;if(i==2)bad.status.lease_id=9;
+    if(i==3)bad.status.owner_source_id=56;if(i==4)bad.status.boot_id++;
+    if(i==5)bad.status.control_epoch++;if(i==6)bad.status.enabled_joint_mask=0;
+    if(i==7)bad.status.selected_joint_mask=2;if(i==8)bad.status.fault_code=7;
+    if(i==9)bad.status.switching=true;if(i==10)bad.status.disabled_verified=true;
+    if(i==11)bad.status.control_modes[0]=mit;
+    assert(!lease_expiry_hold(bad,command,now));
+  }
+  assert(!lease_expiry_hold(cache,command,now+std::chrono::seconds(2)));
+}
 int main() {
+  {
+    const auto now = Clock::now();
+    Cache c;
+    assert(!c.mit_masked_route(127, false, now));
+    assert(rejects([&]{ c.mit_masked_route(1, true, now); }));
+    for (uint8_t version : {2, 3, 4}) {
+      auto s = fixture(); s.protocol_version = version; s.stamp_ns = version;
+      assert(c.observe(s, now));
+      if (version < 4) assert(rejects([&]{ c.mit_masked_route(1, true, now); }));
+      else {
+        for (uint32_t mask = 1; mask <= 127; ++mask) assert(c.mit_masked_route(mask, true, now));
+        assert(rejects([&]{ c.mit_masked_route(1, false, now); }));
+        assert(rejects([&]{ c.mit_masked_route(1, true, now + std::chrono::seconds(1)); }));
+      }
+    }
+    auto running = c.status; running.mode = 1; running.disabled_verified = false;
+    running.selected_joint_mask = running.enabled_joint_mask = 1; ++running.stamp_ns;
+    assert(c.observe(running, now));
+    assert(c.mit_masked_route(1, true, now));
+    assert(rejects([&]{ c.mit_masked_route(3, true, now); }));
+    running.mode = 3; running.enabled_joint_mask = 0; ++running.stamp_ns;
+    assert(c.observe(running, now)); // STOP requested, no fresh proof yet.
+    assert(rejects([&]{ c.mit_masked_route(3, true, now); }));
+    running.disabled_verified = true; ++running.stamp_ns; assert(c.observe(running, now));
+    assert(c.mit_masked_route(3, true, now));
+    for (uint32_t mask : {0u, 128u, 255u}) assert(rejects([&]{ c.mit_masked_route(mask, true, now); }));
+  }
+
+  check_expired_lease_hold();
   check_fault_recovery();
   check_motor_delivery();
   check_command_stream();
@@ -106,6 +156,21 @@ int main() {
   s.stamp_ns++; s.control_modes[0]=pos_vel; s.owner_source_id=55; assert(c.observe(s,now));
   assert(!c.mit_allowed(now));
   Transaction t; t.action=1;t.requested_mode=pos_vel;t.boot=123;t.epoch=7;t.source=55;t.mask=1;t.operation=1;
+  t.stop_sent_at=now;t.deadline=now+std::chrono::seconds(10);
+  assert(!t.stop_retry_due(c,now+std::chrono::milliseconds(499)));
+  assert(t.stop_retry_due(c,now+std::chrono::milliseconds(500)));
+  for (const auto stage : {Stage::Service, Stage::Readback, Stage::Finished, Stage::Uncertain}) {
+    auto copy=t;copy.stage=stage;assert(!copy.stop_retry_due(c,now+std::chrono::milliseconds(500)));
+  }
+  for (const auto action : {0,5}) { auto copy=t;copy.action=action;assert(!copy.stop_retry_due(c,now+std::chrono::milliseconds(500))); }
+  for (int bad=0;bad<4;++bad) {
+    auto copy=t;
+    if(bad==0)copy.boot++;if(bad==1)copy.epoch++;
+    if(bad==2)copy.deadline=now+std::chrono::seconds(1);
+    if(bad==3)copy.stop_sent_at=now+std::chrono::milliseconds(1);
+    assert(!copy.stop_retry_due(c,now+std::chrono::milliseconds(500)));
+  }
+  assert(!t.stop_retry_due(c,now+std::chrono::seconds(2))); // stale feedback
   t.initial_stamp=s.stamp_ns;t.disable_sequence=12;t.validate_start(c,now);
   assert(!t.stopped(c,now)); s.stamp_ns++;s.last_command_sequence=12;c.observe(s,now);assert(t.stopped(c,now));
   s.disabled_verified=false;s.stamp_ns++;c.observe(s,now);assert(!t.stopped(c,now));s.disabled_verified=true;

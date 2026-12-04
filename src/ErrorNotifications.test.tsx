@@ -29,7 +29,7 @@ it('routes log navigation with exact record and session, and does not append a d
  const start=(await readTerminal(Number.MAX_SAFE_INTEGER)).latest;render(<ErrorNotifications target="motor"/>);fail('navigation');fireEvent.click(screen.getByRole('button',{name:'查看日志 →'}));
  expect(handler.mock.calls[0][0].detail).toMatchObject({target:'motor',entry:{id:start+1,source:'Motor',session:'local'}});expect((await readTerminal(start)).entries).toHaveLength(1);expect(screen.queryByRole('alert')).toBeNull();window.removeEventListener('terminal-open',handler);
 });
-function Status({message}:{message:string}){useTerminalMessage('Controller',message,'error');return null;}
+function Status({message}:{message:string}){useTerminalMessage('Motor',message,'error');return null;}
 it('logs initial state silently, only notifies explicit new error transitions and tolerates repeated polling',()=>{
  const v=render(<><Status message="existing failure"/><ErrorNotifications/></>);expect(screen.queryByRole('alert')).toBeNull();
  v.rerender(<><Status message=""/><ErrorNotifications/></>);v.rerender(<><Status message="new failure"/><ErrorNotifications/></>);expect(screen.getAllByRole('alert')).toHaveLength(1);

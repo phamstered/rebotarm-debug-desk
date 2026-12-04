@@ -9,6 +9,20 @@ HELPER = Path(__file__).resolve().parents[1] / "src/arm_mode_lifecycle.sh"
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_planner_failure_receipt_only_for_normal_failure_and_no_followup(self):
+        for code in (0, 1, 124, 137, 143):
+            body = '''
+                moveit_manage() { echo "planner:$1" >> "$EVENTS"; return CODE; }
+                arm_start_planner || exit $?
+                echo ready >> "$EVENTS"
+            '''.replace("CODE", str(code))
+            result, events, _ = self.run_shell(body)
+            self.assertEqual(result.returncode, code)
+            self.assertEqual('ROBOT_CONSOLE_ARM_RECOVERY=' in result.stdout, code == 1)
+            self.assertEqual('ready' in events, code == 0)
+            self.assertNotIn('service:', events)
+            self.assertNotIn('signal:', events)
+
     def run_shell(self, body, *, mode=3, fault=0, controller=0, reject=0, mask="63"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

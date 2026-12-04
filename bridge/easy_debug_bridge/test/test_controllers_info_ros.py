@@ -105,7 +105,8 @@ def main(binary, mode=''):
                     time.sleep(delay)
                     if not empty:
                         response.controller.append(ControllerState(name='arm_trajectory_controller',
-                            type='joint_trajectory_controller/JointTrajectoryController', state='active' if active else 'inactive'))
+                            type='joint_trajectory_controller/JointTrajectoryController', state='active' if active else 'inactive',
+                            claimed_interfaces=['joint1/position', 'joint1/velocity'] if active else []))
                     return response
                 finally:
                     with self.lock:
@@ -166,6 +167,7 @@ def main(binary, mode=''):
             assert results[0]['snapshot_sequence'] == results[1]['snapshot_sequence'] == 2, results
             for result in results:
                 assert result['fresh'] and result['available'] and result['controllers'][0]['state'] == 'inactive', result
+                assert result['controllers'][0]['claimed_interfaces'] == [], result
                 assert result['request_wait_ms'] > 500 and result['snapshot_age_ms'] < 300, result
             assert len(robot.calls) == count + 1, robot.calls
             robot.delay = 0.; robot.empty = True
@@ -191,6 +193,7 @@ def main(binary, mode=''):
             wait_for(lambda: (lambda s: s if s['fresh'] and s['controllers'][0]['state'] == 'active' else False)(ws.request()))
             time.sleep(.7)
             assert ws.request()['controllers'][0]['state'] == 'active', 'Late inactive response polluted cache'
+            assert ws.request()['controllers'][0]['claimed_interfaces'] == ['joint1/position', 'joint1/velocity']
 
             # Bound one owner's waiter flood; disconnect releases its interests.
             robot.delay = .5

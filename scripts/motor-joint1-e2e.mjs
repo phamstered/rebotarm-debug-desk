@@ -2,6 +2,7 @@
  * No desktop UI automation and no automatic hardware execution in npm test.
  */
 import assert from 'node:assert/strict';
+import { writeMotorReport, htmlPathFor } from './motor-test-report.mjs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -10,8 +11,8 @@ import { JSDOM } from 'jsdom';
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const now = () => performance.now();
 const fail = (condition, message) => assert.ok(condition, message);
-const fields = ['/stm32/joint_states', '/stm32/status', '/stm32/joint_commands', '/stm32/joint_commands_v2'];
-const types = ['sensor_msgs/msg/JointState', 'microros_stm32h723_bridge/msg/HardwareStatus', 'microros_stm32h723_bridge/msg/JointCommand', 'microros_stm32h723_bridge/msg/JointCommandV2'];
+const fields = ['/stm32/joint_states', '/stm32/status', '/stm32/joint_commands', '/stm32/joint_commands_v2', '/stm32/joint_commands_masked'];
+const types = ['sensor_msgs/msg/JointState', 'microros_stm32h723_bridge/msg/HardwareStatus', 'microros_stm32h723_bridge/msg/JointCommand', 'microros_stm32h723_bridge/msg/JointCommandV2', 'microros_stm32h723_bridge/msg/JointCommandMasked'];
 export function arrivalSatisfied(position, target, velocity) {
   return [position, target, velocity].every(Number.isFinite) && Math.abs(position - target) <= 0.01 + 1e-12 && Math.abs(velocity) <= 0.01;
 }
@@ -69,11 +70,14 @@ export function command(drive, position, range, c) {
   fail(['MIT', 'POS_VEL'].includes(drive), 'Unknown drive');
   fail(Number.isFinite(position) && position >= range.min && position <= range.max, 'Target outside effective range');
   const base = { mode: 1, active_joint_mask: 1, position: [position, 0, 0, 0, 0, 0, 0], confirmation: 'ARMED' };
+  if (drive === 'MIT') fail(c?.protocol_version === 4, 'joint1 MIT requires masked MIT protocol v4');
   if (drive === 'MIT') return { ...base, op: 'joint_command', velocity: 0, kp: 8, kd: 2, effort: 0 };
   fail(c?.lease_id > 0 && c.source_id === c.owner_source_id && c.selected_joint_mask === 1, 'Missing exclusive joint1 lease');
   return { ...base, op: 'motor_command_v2', boot_id: c.boot_id, control_epoch: c.control_epoch, lease_id: c.lease_id, control_mode: drive, pos_vel: { velocity_limit: [range.velocity, 0, 0, 0, 0, 0, 0] } };
 }
 export function checkWire(topic, data) {
+  if (topic.endsWith('/joint_commands')) fail(data.mode === 3, 'Legacy full-arm MIT command detected');
+  if (topic.endsWith('_masked') && data.mode !== 3) fail(data.active_joint_mask === 1, 'Unexpected MIT mask');
   const keys = topic.endsWith('_v2') ? ['position', 'velocity_limit'] : ['position', 'velocity', 'kp', 'kd', 'effort'];
   if (topic.endsWith('_v2')) fail(data.active_joint_mask === 1 && data.control_mode === 2, 'Unexpected V2 mask/mode');
   for (const key of keys) fail(Array.isArray(data[key]) && data[key].length === 7 && data[key].every(Number.isFinite) && data[key].slice(data.mode === 3 ? 0 : 1).every(v => v === 0), `Non-joint1/nonzero DISABLE channel: ${key}`);
@@ -130,12 +134,27 @@ async function topology(link) {
   const info = await link.request({ op: 'controllers_info' });
   fail(!info.controllers?.some(c => c.state === 'active' && !c.name.includes('broadcaster')), 'Active competing controller');
 }
-async function stop(link, boot, record) {
-  const old = link.samples.get('caps')?.data;
-  const ack = await link.request({ op: 'joint_command', mode: 3, active_joint_mask: 0, position: Array(7).fill(0), velocity: 0, kp: 0, kd: 0, effort: 0 });
-  await link.wait(() => { const c = link.sample('caps'); return c.boot_id === boot && c.stamp_ns !== old?.stamp_ns && stopped(c) && ((c.last_command_sequence - ack.sequence) >>> 0) < 0x80000000; }, 12000, true);
-  record('stopped', { sequence: ack.sequence, ...link.sample('caps') });
-  fail(link.sample('caps').fault_code === 0, 'Output disabled but hardware fault remains');
+export async function stop(link, boot, record, clock = { now, sleep }) {
+  const old = { ...link.sample('caps') };
+  fail(old?.boot_id === boot && old.fresh, 'STOP requires fresh matching identity');
+  const until = clock.now() + 12000;
+  let ack, sentAt = -Infinity, attempts = 0;
+  while (clock.now() < until) {
+    const c = link.sample('caps');
+    fail(c.boot_id === boot && c.control_epoch === old.control_epoch, 'STOP identity changed');
+    if (ack && c.stamp_ns !== old.stamp_ns && stopped(c) && ((c.last_command_sequence - ack.sequence) >>> 0) < 0x80000000) {
+      record('stopped', { sequence: ack.sequence, attempts, ...c });
+      fail(c.fault_code === 0, 'Output disabled but hardware fault remains');
+      return;
+    }
+    if (clock.now() - sentAt >= 500 && until - clock.now() >= 500) {
+      ack = await link.request({ op: 'joint_command', mode: 3, active_joint_mask: 0, position: Array(7).fill(0), velocity: 0, kp: 0, kd: 0, effort: 0 });
+      sentAt = clock.now(); attempts++;
+      record('stop_requested', { sequence: ack.sequence, attempt: attempts });
+    }
+    await clock.sleep(20);
+  }
+  throw new Error(`STOP feedback deadline exceeded after ${attempts} attempts; expected sequence ${ack?.sequence}`);
 }
 async function switchMode(link, drive, boot, record) {
   await topology(link);
@@ -209,7 +228,7 @@ export async function exercise(link, drive, plan, range, boot, record, rate = 50
       record('target', { drive, target, actual: link.health(boot).position, position_tolerance_rad: 0.01, velocity_tolerance_rad_s: 0.01, hold_ms: now() - settledAt, max_hold_error: maxHoldError, elapsed_ms: now() - started });
     }
     if (streamError) throw streamError;
-    const observed = link.wire.slice(before).filter(x => x.topic === fields[drive === 'MIT' ? 2 : 3]);
+    const observed = link.wire.slice(before).filter(x => x.topic === fields[drive === 'MIT' ? 4 : 3]);
     fail(observed.length > 30 && observed.every(x => x.mode === 1), 'Missing ROS frames or unexpected DISABLE');
     for (let i = 1; i < observed.length; i++) fail(((observed[i].sequence - observed[i - 1].sequence) >>> 0) > 0 && ((observed[i].sequence - observed[i - 1].sequence) >>> 0) < 0x80000000, 'Sequence did not advance');
     record('stream', { drive, frames, observed_frames: observed.length, requested_hz: rate, measured_hz: (frames - 1) * 1000 / (last - first), duration_ms: last - first, max_send_gap_ms: maxGap, max_ack_ms: maxAckMs });
@@ -266,6 +285,8 @@ export async function run(options, createLink = url => new Link(url)) {
     if (touched) { try { await stop(link, boot, record); report.final_disabled_verified = true; } catch (e) { report.success = false; report.stop_error = String(e); } }
     process.off('SIGINT', interrupt); process.off('SIGTERM', interrupt);
     link.close(); report.finished_at = new Date().toISOString(); await writeFile(options.report, JSON.stringify(report, null, 2) + '\n');
+    const readable = await writeMotorReport(htmlPathFor(options.report), report);
+    console.log(`可读测试报告：${readable}`);
   }
   fail(report.success, `${report.error ?? 'E2E failed'}${report.stop_error ? `; STOP: ${report.stop_error}` : ''}`);
   return report;

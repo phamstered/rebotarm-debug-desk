@@ -185,7 +185,7 @@ Robot View 左臂腕部点云默认使用 `/cameras/left_arm/wrist/` 下的彩�
 - “停止并 DISABLE”常驻，不需要安全勾选。停止、离开页面、能力失效、首帧或许可结果未知时停止续发并请求关闭输出；重新显示页面不恢复发送。DISABLE 清零控制字段，发送三帧且每帧分配新 sequence。
 - 停止反馈区区分“已请求 DISABLE”与“已确认输出关闭”。V2 完成还要求 `disabled_verified`：全部七轴的新鲜关闭反馈均来自本次真正 CAN 停止之后。真实停稳和负载支撑仍需核对现场，不能把输出关闭当作保持姿态。
 - Bridge 保留订阅者、新鲜 status / JointState（<1 s）、固件 active 轴及确认门禁；V2 另校验 boot、配置代次、连接来源、租约与范围。切换、租约、持续流纳入原生任务锁及重启恢复，未知结果不释放占用；原生仅在当前页面持续确认、原任务与反馈有效时续发当前目标，页面超过 250 ms 未确认即停止；不会在停止、故障、重连或重启后补发旧目标。迟到的同启动/配置代次能力查询不会覆盖较新的推送反馈，也不延长其有效期。
-- V1 `/stm32/joint_commands` 永远只表示 MIT。新 V2 默认使用 `/stm32/joint_commands_v2`；停止仍走 V1 mode=3。恢复旧 Controller / Teleop / JTC 前必须整组读回 MIT 且释放 V2 来源与租约；本次不增加这些模块的 POS_VEL 路径。
+- V1 `/stm32/joint_commands` 永远只表示 MIT。新 V2 默认使用 `/stm32/joint_commands_v2`；停止仍走 V1 mode=3。恢复旧 Controller / Teleop / 非受管 JTC 前必须整组读回 MIT 且释放 V2 来源与租约。受管 JTC 的独立模式门禁见下文。
 
 当前验证使用隔离 ROS 模拟器与固件主机测试；这不等于电机的速度单位、方向、零速、载荷、在线切换及停止行为已通过台架验收。旧固件断流 500 ms 可锁存 fault 11 并保持 HOLD，不能笼统承诺“500 ms 后自动 DISABLE”；新固件允许 fault 11 下幂等 DISABLE，但不清故障锁。
 
@@ -643,6 +643,7 @@ Status / Motion 的整栈启动、模式切换、相机重启、MoveIt 启动及
 - 模式启动失败摘要保留首条 ERROR 及有界末尾日志，避免后续 shutdown 错误掩盖硬件激活失败；远端执行结果未确认时仍保留任务，不自动重试。
 - 管理按钮同步原生共享任务占用；任务未结束或状态查询失败时禁止管理变更，保留只读刷新。阻塞原因在 Manager 下方集中显示，控制模式不重复展开同一原因；原生任务详情可在 Terminal 标题栏查看。
 
+- Manager 只读快照复用应用内同一条 SSH 查询通道及远端 ROS 节点/客户端，每次仍查询实际服务，不缓存旧快照冒充新鲜。相同配置的并发读取串行执行；切换连接配置、请求取消、通道失败或空闲后重新建通道。远端 EOF 或空闲 30 秒自动退出，不改动 Controller Manager 进程。只对 ListControllers、ListHardwareComponents、ListParameters、GetParameters 的固定只读服务允许在原有 5 秒总期限内最多重试一次；修改服务超时仍不自动重发。读取失败明确提示“状态待核验”，不能据此认定控制器停机或修改操作已执行。
 - Manager 后台同步在上一查询完成后至少等待 5 秒，和手动“刷新”分开显示；手动刷新可等待正在进行的同一查询，不重复发起。新鲜快照仍可用于打开确认框，超过既有 10 秒有效期则继续禁用变更。按钮分别解释任务占用、Manager 未启动、非本应用进程及仍有 active Controller 等原因。
 - 对固定模式启动留下的失败事务，恢复查询要求原编号/摘要一致、明确的非零正常退出（不是超时或未知记录），并核验原启动 PID 文件及同 ROS 域的 Manager、启动器、spawner、控制服务客户端等均不在运行。进程或环境不可读时保留占用。核验通过仅允许进入关闭输出确认阶段，不把失败改成成功，不重发启动；仍需在“模式预设 → 直接关闭输出”确认现场支撑，取得这次请求之后的新鲜 DISABLE 回执与固件反馈，才清理原生恢复记录。
 
@@ -738,7 +739,7 @@ Motor 状态栏在 `DRIVE`（故障码 7）时提供“清除驱动故障…”�
 
 初始化等待（共享查询、未连接）记录为 INFO；Controller 服务或 RGBD 未就绪记录为 WARN，实际操作失败仍保留 ERROR。Motor“使用当前位置”在有页面目标范围时，仅将不超过 0.1 rad 的实测越界调整为内缩后的边界草稿并提示；更大越界清空该轴草稿，重新确认后才允许下发。目标下发限位不放宽。原生任务变更通知由独立、有界合并的工作任务发送，慢 WebView 通知不阻塞 20 ms 续发循环；250 ms 页面失联及指令停止门槛不变。
 
-- joint1 真机端到端回归入口为 `npm run e2e:motor:joint1`，默认只读预检，显式现场确认后才运行 MIT/POS_VEL 切换、限位内小幅往返、连续更新和到位保持；实际命令只允许 joint1，收尾核验 DISABLE。范围、报告和未覆盖的桌面 GUI 边界见 [电机端到端测试](motor-e2e.md)。模拟编排与拒绝路径纳入 `npm test`，CI 不驱动电机。
+- joint1 真机端到端回归入口为 `npm run e2e:motor:joint1`，默认只读预检，显式现场确认后才运行 MIT/POS_VEL 切换、限位内小幅往返、连续更新和到位保持；实际命令只允许 joint1，收尾核验 DISABLE。范围、报告和未覆盖的桌面 GUI 边界见 [电机端到端测试](motor-e2e.md)。MIT 收帧统计取自 `/stm32/joint_commands_masked`，旧全臂 Topic 上的非 DISABLE 帧仍视为测试失败。模拟编排与拒绝路径纳入 `npm test`，CI 不驱动电机。
 
 - Motor V2 已进入停止/待核验状态后，迟到的发布 ACK 不再覆盖原始超时或取消原因；任务继续保留占用并等待新鲜停止证明。
 
@@ -748,3 +749,84 @@ Motor 状态栏在 `DRIVE`（故障码 7）时提供“清除驱动故障…”�
 Manager 自建的 TF 链路独立于 Controller 激活状态：启动/补加载时复用或启动 `robot_feedback_republisher`，从实际 Manager URDF 读取原始反馈 Topic 与夹爪标定；只读转发经过源时间校验的反馈至 `/robot_feedback/tf_joint_states`。自建 `robot_state_publisher` 订阅此 Topic，启用 `ignore_timestamp` 仅绕过旧时间基准节流，源时间准入仍由反馈转发节点负责。所有 Controller 保持原状态，不为显示相机而激活硬件。
 
 旧版应用拥有的 RSP 在无活动命令 Controller 时可迁移；外部 RSP 不改写、不停止。已有反馈发布者必须通过 Topic、参数与标定一致性检查，重复/不完整发布者或未就绪的既有进程会明确拒绝，不重复启动。Manager 停止时只清理本应用按 PID/启动身份记录的 RSP 与反馈转发；时钟异常或源反馈缺失不会伪造 TF。独立 ROS 回归入口：`ROS_DOMAIN_ID=199 python3 src-tauri/tests/test_manager_feedback_ros.py src-tauri/src/manager_remote.py`，仅发布隔离域的合成反馈，不启动控制器或发布电机指令。
+
+### Motor 目标草稿越界提示
+
+TRACK 目标文本在编辑时即校验有限数值及当前页面有效范围。选中轴存在无效目标时，顶部提示具体关节与原因，执行/更新按钮禁用，输入框标记无效；越界滑块变淡并锁定，避免将非法草稿显示成已接受的边界目标。用户可手动修改，或点击该行“使用上限/下限”显式修正至边界；修正只改变草稿并撤销安全确认，不自动发送。未选轴和 HOLD 的未使用位置草稿不触发该范围门禁。持续控制期间无效草稿不改变原目标、不申请新租约、不触发 DISABLE。URDF 与固件范围及两端内缩 0.01 rad 保持不变。
+
+### POS_VEL 租约失效后的本地保持
+
+已经执行的 POS_VEL 会话收到新鲜固件回读，确认相同 boot、配置代次、所有者和关节集合，且 `lease_id=0`、`mode=HOLD`、所选轴仍全部使能、没有模式切换、`fault_code` 为 0 或通信丢失锁存 11 时，上位机和 Bridge 保留固件本地 HOLD，不补发 DISABLE。Bridge 清除旧目标快照，原生停止续发并保留共享任务占用；页面显示“租约失效 · 本地保持”，禁止迟到指令或旧许可自动恢复运动。已确认保持之后，页面离开、连接关闭及迟到发送错误均不会自动卸力。
+
+保持由固件执行，使用进入 HOLD 时锁存的实测位置，不是继续追踪断流前尚未到达的目标。100 ms 断流保护和 500 ms 通信故障锁存不变。用户仍可明确点击“停止并 DISABLE”；只有新鲜输出关闭证明才能完成任务。恢复运动不能复用失效许可；通信故障锁存按固件既有恢复流程处理。
+
+此处理限于当前会话中已确认的固件 HOLD。尚未完成使能、仅看到零租约、无新鲜回读或身份不匹配不能证明保持；这些路径、应用重启后的恢复路径以及显式停止仍沿用原保护流程。驱动故障、CAN/编码器反馈失效等固件硬件保护不被屏蔽。需要同时更新桌面端和 Bridge；仅更新界面无法阻止旧 Bridge 关闭输出。
+
+### MIT 关节掩码（协议 v4）
+
+桌面 `joint_command` 请求沿用 `active_joint_mask`。配套 Bridge 将 MIT 非 DISABLE 指令发布为 `JointCommandMasked` 到配置的 command_topic 加 `_masked` 后缀；bit 0–6 对应 joint1–joint7。未选中通道的 position/velocity/kp/kd/effort 必须为零，选中轴允许目标位置为零。
+
+固件版本通过原有 `MotorControlStatus.protocol_version=4` 宣告；状态消息布局保持不变。固件只对掩码内的轴发送使能和控制帧，TRACK 超时进入 HOLD 后保留掩码，MIT 运行及 HOLD 的 selected_joint_mask 返回该选择。改变掩码或由旧 Topic 接管须先完成显式 DISABLE 与新鲜读回确认。故障保护和全局 DISABLE 不受掩码限制。
+
+旧 JointCommand 消息及 Topic 仍为整组控制，不能靠清零未选中通道模拟选择。旧固件或未编译新消息的 Bridge 对部分轴 MIT 明确拒绝；不静默回退整组使能。消息包、Bridge 与 MCU 固件必须配套升级。现有整组 ros2_control 发布者保持兼容。
+
+模式切换与租约事务在调用固件服务前，需要核验本次 DISABLE 序列。若停机帧未读回，Bridge 在原事务期限内每 500 ms 重发一组 DISABLE（每帧新序列）；仍须收到同一 boot/epoch 的新鲜、匹配序列的输出关闭证明。进入服务或读回阶段后不再重发，租约过期后的本地 HOLD 不受此重试影响。
+
+### 真机测试的显式停止确认
+
+Motor E2E 在用户授权的模式切换或收尾阶段请求全零 DISABLE 后，每 500 ms 最多重发一次，整体确认窗口为 12 s。每次使用新 sequence，并等待同一 boot/epoch、更新的反馈时间、已关闭输出和对应序列号证明；缺少证明仍判定失败。测试脚本记录每次请求及最终确认次数。该机制只用于显式停止，不改变控制租约过期后的本地 HOLD。
+
+### 可读测试报告
+
+Motor E2E 在成功、失败或已处理的中断结束后自动生成同名 HTML 报告，JSON 只作为底层证据。报告包含覆盖矩阵、时序 / 到位误差图、完整目标与事件附录，并区分预检、未完成、失败和本次范围内通过。独立观测缺失不默认通过，硬件终态明确为测试时刻记录。`npm run report:motor` 可离线渲染已有结果；可选 Chrome/Chromium 输出分析正文 PDF。正常 HTML 生成不依赖浏览器，也不触碰电机。详见[电机端到端测试](motor-e2e.md)。
+
+### 受管 JTC 的 MIT / POS_VEL 轨迹门禁
+
+配套新 ROS plugin 的受管轨迹会话支持 MIT 和 POS_VEL；Bridge 以 plugin 会话与固件实际读回共同授权，
+不把选择框、启动参数或旧日志当作模式确认。POS_VEL 不允许重力补偿等 effort Controller 同时占用，
+规划速度还受固件电机速度上限约束，夹爪按当前标定比例换算。切换或重建会话后不会续跑之前的规划结果。
+
+受管直接轨迹中断会请求保持，只有确认原会话已禁止续跑、固件仍使能并保持、关节连续停稳后才释放任务。
+健康 POS_VEL 保持仍显示 TRACK 并保留原租约；Bridge 会核验冻结目标标记和独立固件身份，再连续观察停稳 200 ms，避免将此保持误判为停止失败。MIT 保持与异常锁存后的固件 HOLD 同样需要独立证明；MoveIt 执行失败/取消也遵循此规则。
+反馈缺失时继续显示停止待确认，不以自动 DISABLE 代替保持，也不自动恢复运动。
+此行为依赖受管 plugin；旧栈仍按旧 MIT 轨迹协议运行。驱动就绪不代表 MoveIt、JTC 或现场执行条件均已满足。
+
+
+### Trajectory 驱动切换入口
+
+控制模式页选择 Trajectory 后，可选择 MIT / POS_VEL。选择只改变候选；点击应用后须确认机械臂与夹爪已支撑，允许切换期间短暂关闭输出。MIT 启动独立重力补偿；POS_VEL 停用 gravity 与 joint4 calibration，电机速度上限为有限正数并再次按固件能力核验，默认 0.2 rad/s。MIT 轨迹速度仍由规划和关节约束控制，该 POS_VEL 参数不是 MIT 速度限幅。
+
+原生会话先做只读预检：需要新鲜协议 v4、无故障、无进行中的模式事务。运行中的受管 plugin 先锁存当前位置并持续续帧，独立核验静止后才执行已确认的 DISABLE；拿到全局输出关闭证明后清理旧控制环境。新 plugin 配置模式并读回，启动 JTC / MoveIt 后返回绑定 boot、epoch、source、lease、掩码和速度上限的回执；桌面再与当前 Bridge 读回及 Controller 状态匹配，才报告完成。不会重发远端切换或续跑旧轨迹。
+
+旧 plugin、锁存异常、过期或不一致的读回不会自动进入输出关闭流程；需要先核验并恢复现场状态。任务异常不通过自动 DISABLE 代替 HOLD。显式用户关闭输出仍可用。此入口目前使用默认 `/stm32` Topic 和全臂 JTC（按硬件能力含可选夹爪），部分关节真机测试通过独立的受控测试配置执行。
+
+原生切换脚本的 ROS 集成验证：在已安装受管 plugin 的隔离 Humble 环境中运行 `ROS_DOMAIN_ID=213 ROS_LOCALHOST_ONLY=1 python3 src-tauri/tests/smoke_trajectory_drive_ros.py`。它使用真实 ROS 服务、消息和已安装的只读 guard，配合模拟驱动/固件，覆盖双向切换、回执身份、重复已关闭路径、运动反馈拒绝、故障锁存与迟到查询；不连接串口/CAN，不属于真机验证。一般单元测试仍通过 `npm test` 全量执行。
+
+### Trajectory 启动状态与姿态库准入
+
+- POS_VEL 启动完成核验使用 Bridge 返回的实际 `claimed_interfaces`；缺少接口列表仍拒绝确认，不把未知接口当作空列表。
+- 原生会话每 100 ms 读取 Bridge 的缓存运动状态，各窗口共享结果；浏览器预览采用同周期且只保留一个在途请求。驱动读回仍按来源龄与传输龄累计执行 500 ms 过期判定，不延长安全有效期。
+- 控制环境或 Controller 切换占用期间，其他窗口的姿态库在提交前阻止新运动并说明原因。远端步骤完成后显示反馈核验进度，不继续停留在“启动 MoveIt”。实际反馈过期、故障锁存或 MCU 重启仍禁止运动，不自动恢复旧轨迹。
+
+控制模式页的启动组合按最近读回的驱动模式展示，反馈过期不会把 POS_VEL 推断成 MIT；无模式读回时显示待核验。展示层立即进入反馈待核验，连续 1 秒新鲜后才清除该提示，避免短暂刷新反复插入提示行；控制已中断时优先保持会话恢复提示。此稳定机制只作用于文案，运动准入仍直接使用原始反馈及 500 ms 新鲜度门槛。
+
+Manager 只读工作进程首次建链时，若首份快照发生只读查询失败，可沿用已建立的 DDS 端点额外复核一次；后续请求不执行该冷启动复核。原生 25 秒总期限始终有效，未成功取得完整快照前不标记新鲜。修改服务不进入此路径。
+
+
+### 控制模式：手动诊断与 Terminal
+
+Controller 已启动而 MoveIt 规划器正常失败退出时，启动脚本会留下专用失败回执。恢复流程据此确认启动操作已结束，保留运行中的 Controller，不再要求先停止 Controller 才能确认原操作结束。此回执不代表启动成功，也不会触发自动 DISABLE 或重启；用户确认支撑并点击「直接关闭输出」后，仍须取得操作结束之后的新 DISABLE 回执和硬件关闭反馈，才能释放任务。随后再次退出可完成旧环境清理。超时、被信号终止、未知结果及缺少专用回执的旧记录仍保持原有保守恢复规则；不能删除恢复文件强行解锁。
+
+控制模式页默认打开模式预设，移除 ros2_control、ROS 就绪和各模式诊断卡片及顶部提示条。点击「手动检查状态」才查询模式进程和 Manager；进程检查、Controller 列表及带检查时间的最近共享观测写入底部 Terminal。Manager 管理页的「刷新」同样手动执行，页面不再每 5 秒查询 Manager；模式进程的后台观测仅继续服务示教互斥等运行保护。列表是上次检查结果，超过准入新鲜度后须重新检查才能手动修改 Controller。
+
+Teleop、Trajectory、拖动示教及 VLA 沿用机器人工作区的模式启动入口，底层由 `ros2 launch` 加载对应控制栈；Trajectory 继续支持 MIT / POS_VEL。启动事务仍执行所需的限位、输出与真实驱动准入校验，运行中的反馈新鲜度、Controller 接口、故障与 HOLD 保护继续自动执行。手动诊断不替代这些保护。Controller 操作的进度与错误仅记入 Terminal，不再弹出重复的错误浮层。
+
+MoveIt 启动前的夹爪 Controller 查询复用同一 ROS 客户端，在 10 秒总预算内最多尝试两次只读查询；超时清理待处理请求，不猜测夹爪配置，不自动重发启动或控制指令。
+
+### Runtime diagnostics and model query recovery
+
+Terminal preserves explicit ROS `[DEBUG/INFO/WARN/ERROR/FATAL]` severity before applying keyword inference to unstructured lines. A scheduler warning containing “error number” remains WARN; actual ERROR/FATAL records remain errors. History is retained.
+
+MoveIt model polling keeps a single `/move_group/get_parameters` client. Requests still expire after three seconds; expired pending requests are removed, late replies cannot restore the model, and malformed or missing parameters continue to block motion. Recovery requires a new valid response.
+
+RGBD subscriptions retain the publisher-compatible reliability policy with a three-frame queue and volatile durability. Reliable camera publishers can repair lost image fragments; best-effort publishers remain supported. Pairing, capture-time TF and the 500 ms age/expiry checks remain mandatory. A real camera interruption is still reported rather than displaying an old cloud as current.

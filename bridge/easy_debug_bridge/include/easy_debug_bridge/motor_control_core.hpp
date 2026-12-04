@@ -29,7 +29,7 @@ struct Status {
   uint8_t operation_state{}, mode{};
   uint16_t fault_code{}, error_code{}, reject_code{};
   bool valid() const {
-    if ((protocol_version != 2 && protocol_version != 3) || !boot_id || !stamp_ns || mode > 3 || operation_state > 4 ||
+    if ((protocol_version != 2 && protocol_version != 3 && protocol_version != 4) || !boot_id || !stamp_ns || mode > 3 || operation_state > 4 ||
         ((selected_joint_mask | enabled_joint_mask | verified_joint_mask | pos_vel_supported_mask) & ~all_joints)) return false;
     for (size_t i = 0; i < 7; ++i) {
       if (control_modes[i] > pos_vel || !std::isfinite(velocity_limit_max[i]) ||
@@ -40,7 +40,7 @@ struct Status {
   }
   bool disabled() const { return disabled_verified && mode == disable && !enabled_joint_mask && !lease_id && !switching; }
   bool recovery_ready() const {
-    return protocol_version == 3 && mode == disable && !enabled_joint_mask && !lease_id && !switching && fault_code == 7;
+    return (protocol_version == 3 || protocol_version == 4) && mode == disable && !enabled_joint_mask && !lease_id && !switching && fault_code == 7;
   }
   bool actual(uint32_t mask, uint8_t requested_mode) const {
     if (!mask_valid(mask) || (mask & verified_joint_mask) != mask) return false;
@@ -78,6 +78,18 @@ struct Cache {
     if (!boot || status.boot_id != boot || status.control_epoch != epoch)
       throw std::runtime_error("固件 boot_id 或 control_epoch 已变化，请重新确认");
   }
+  bool mit_masked_supported(Time now) const {
+    return fresh(now) && status.protocol_version == 4;
+  }
+  bool mit_masked_route(uint32_t mask, bool compiled, Time now) const {
+    if (!mask_valid(mask)) throw std::runtime_error("MIT 关节掩码无效");
+    const bool masked = compiled && mit_masked_supported(now);
+    if (!masked && mask != all_joints)
+      throw std::runtime_error("单轴/部分轴 MIT 需要支持 JointCommandMasked 的 Bridge 与协议 v4 固件，请升级");
+    if (masked && !status.disabled() && status.selected_joint_mask != mask)
+      throw std::runtime_error("MIT 更改所选轴需先停止并核验输出关闭");
+    return masked;
+  }
   bool mit_allowed(Time now) const {
     return !seen || (fresh(now) && !status.switching && !status.fault_code && !status.error_code && status.operation_state != 1 &&
         !status.lease_id && !status.owner_source_id && status.actual(all_joints, mit));
@@ -89,6 +101,17 @@ struct Command {
   uint8_t mode{};
   std::array<float, 7> position{}, velocity_limit{};
 };
+// A revoked lease grants no new movement. Preserve only an already-enabled,
+// identity-matched local firmware watchdog HOLD, never a pending enable.
+inline bool lease_expiry_hold(const Cache &cache, const Command &command, Time now) {
+  const auto &s = cache.status;
+  return cache.fresh(now) && command.lease && command.source && mask_valid(command.mask) &&
+      s.boot_id == command.boot && s.control_epoch == command.epoch &&
+      s.owner_source_id == command.source && s.lease_id == 0 && s.mode == 0 &&
+      !s.switching && !s.disabled_verified && (s.fault_code == 0 || s.fault_code == 11) &&
+      s.selected_joint_mask == command.mask && s.enabled_joint_mask == command.mask &&
+      s.actual(command.mask, pos_vel);
+}
 inline void validate_command(const Cache &cache, const Command &command, Time now) {
   cache.require_identity(command.boot, command.epoch, now);
   const auto &s = cache.status;
@@ -139,7 +162,15 @@ struct Transaction {
   uint32_t epoch{}, mask{}, operation{}, disable_sequence{}, admitted_lease{};
   bool configure_then_release{};
   Stage stage{Stage::Stop};
-  Time deadline{}, service_retry_at{};
+  Time deadline{}, service_retry_at{}, stop_sent_at{};
+  bool stop_retry_due(const Cache &cache, Time now) const {
+    // Only re-send the pre-service STOP of an explicit mode/lease operation.
+    // Recovery admission retries retain their original STOP identity.
+    return stage == Stage::Stop && action >= 1 && action <= 3 &&
+        cache.fresh(now) && cache.status.boot_id == boot && cache.status.control_epoch == epoch &&
+        now - stop_sent_at >= std::chrono::milliseconds(500) &&
+        now + std::chrono::milliseconds(500) < deadline;
+  }
   void validate_start(const Cache &cache, Time now) const {
     cache.require_identity(boot, epoch, now);
     const auto &s = cache.status;

@@ -1,0 +1,48 @@
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { TrajectoryDriveControl } from "./TrajectoryDriveControl";
+import type { TrajectoryDriveStatus } from "./types";
+const actual: TrajectoryDriveStatus = { discovered:true, fresh:true, managed:true, active:true, ready:true,
+  drive_mode:"MIT", motor_speed_limit:.2, motion_inhibited:false, hold_for_switch:false, message:"" };
+describe("Trajectory drive control", () => {
+  it("selects a candidate without a command and switches only after support confirmation", async () => {
+    const user = userEvent.setup(), apply = vi.fn();
+    render(<TrajectoryDriveControl actual={actual} onApply={apply}/>);
+    expect(screen.getByRole("button", {name:"驱动已就绪"})).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText("Trajectory 驱动模式"), "POS_VEL");
+    expect(apply).not.toHaveBeenCalled();
+    expect(screen.queryByText(/最近读回：MIT/)).not.toBeInTheDocument();
+    const speed = screen.getByLabelText("Trajectory 电机速度上限");
+    await user.clear(speed); await user.type(speed, "0.3");
+    await user.click(screen.getByRole("button", {name:"应用驱动并重建会话…"}));
+    expect(screen.getByRole("button", {name:"确认切换驱动"})).toBeDisabled();
+    await user.click(screen.getByRole("checkbox", {name:/已支撑机械臂和夹爪/}));
+    await user.click(screen.getByRole("button", {name:"确认切换驱动"}));
+    expect(apply).toHaveBeenCalledExactlyOnceWith({mode:"POS_VEL",speedLimit:.3});
+  });
+  it("invalid speed and task changes cannot reuse a confirmed dialog", async () => {
+    const user = userEvent.setup(), apply = vi.fn();
+    const view = render(<TrajectoryDriveControl onApply={apply}/>);
+    await user.selectOptions(screen.getByLabelText("Trajectory 驱动模式"), "POS_VEL");
+    await user.clear(screen.getByLabelText("Trajectory 电机速度上限"));
+    expect(screen.getByRole("button", {name:"启动 Trajectory…"})).toBeDisabled();
+    await user.type(screen.getByLabelText("Trajectory 电机速度上限"), "0.2");
+    await user.click(screen.getByRole("button", {name:"启动 Trajectory…"}));
+    await user.click(screen.getByRole("checkbox", {name:/已支撑机械臂和夹爪/}));
+    view.rerender(<TrajectoryDriveControl onApply={apply} disabledReason="共享任务执行中"/>);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(apply).not.toHaveBeenCalled();
+  });
+  it("fresh actual readback cannot overwrite an edited candidate and inhibited sessions require recovery", async () => {
+    const user = userEvent.setup();
+    const view = render(<TrajectoryDriveControl actual={actual} onApply={vi.fn()}/>);
+    await user.selectOptions(screen.getByLabelText("Trajectory 驱动模式"), "POS_VEL");
+    view.rerender(<TrajectoryDriveControl actual={{...actual, control_epoch:9}} onApply={vi.fn()}/>);
+    expect(screen.getByLabelText("Trajectory 驱动模式")).toHaveValue("POS_VEL");
+    await user.selectOptions(screen.getByLabelText("Trajectory 驱动模式"), "MIT");
+    view.rerender(<TrajectoryDriveControl actual={{...actual, ready:false,motion_inhibited:true}} onApply={vi.fn()}/>);
+    expect(screen.getByRole("button", {name:"应用驱动并重建会话…"})).toBeDisabled();
+    expect(screen.getByRole("button", {name:"应用驱动并重建会话…"})).toHaveAttribute("title", "控制已中断，请先核验保持并完成恢复");
+  });
+});

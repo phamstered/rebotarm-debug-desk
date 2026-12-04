@@ -9,6 +9,14 @@ const mock = vi.hoisted(() => ({ invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mock.invoke, Channel: class { onmessage = (_event: ArmProgress) => {}; } }));
 
 describe("arm mode workflow", () => {
+  it("passes explicit supported drive options to the native transaction", async () => {
+    mock.invoke.mockResolvedValue({ok:true,message:"verified",detail:"",exitCode:0});
+    const hook = renderHook(() => useArmModeWorkflow(defaultProfile, true));
+    await act(async () => { await hook.result.current.run("trajectory", true, {mode:"POS_VEL",speedLimit:.2}); });
+    expect(mock.invoke).toHaveBeenLastCalledWith("start_arm_mode", expect.objectContaining({
+      mode:"trajectory",supportConfirmed:true,trajectoryDrive:{mode:"POS_VEL",speedLimit:.2},
+    }));
+  });
   it("shows planner startup only for Trajectory and independent MoveIt calls", () => {
     expect(workflowSteps("trajectory").map((s) => s.id)).toContain("planner");
     expect(workflowSteps("moveit").map((s) => s.id)).toEqual(["prepare", "planner", "ready"]);

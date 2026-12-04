@@ -29,6 +29,31 @@ template<class F> void rejects(F operation) {
   try {operation();assert(false);} catch(const std::runtime_error &) {}
 }
 int main() {
+  for (const auto hold_mode : {0, 1}) {
+    Core held;
+    held.reserve(1,"held",command(),{{.01,.02},{.001,.002}},7,origin,true);
+    held.sending("held",source,origin);held.cancel("held");
+    assert(!held.disable_due(origin+10s));
+    auto f=feedback(100ms);f.hold_confirmed=false;f.mode=hold_mode;
+    assert(!held.observe(f,origin+100ms));
+    f=feedback(150ms);f.hold_confirmed=true;f.mode=3;
+    assert(!held.observe(f,origin+150ms)); // DISABLE is never HOLD proof.
+    f=feedback(200ms);f.hold_confirmed=true;f.mode=hold_mode;
+    f.reference.velocities={.1,.1}; // JTC may still advance; plugin is inhibited.
+    assert(!held.observe(f,origin+200ms));
+    f=feedback(450ms);f.hold_confirmed=true;f.mode=hold_mode;f.reference.velocities={.1,.1};
+    auto done=held.observe(f,origin+450ms);
+    assert(done && done->phase=="canceled" && done->evidence=="hold_observed");
+    Core off;
+    off.reserve(1,"off",command(),{{.01,.02},{.001,.002}},7,origin,true);
+    off.sending("off",source,origin);off.cancel("off");
+    assert(!off.disable_due(origin+100ms));
+    off.explicit_disable();assert(off.disable_due(origin+100ms));
+    off.disabled_sent("off",12,origin+100ms,source,source,source);
+    f=feedback(400ms);f.mode=3;assert(!off.observe(f,origin+400ms));
+    f=feedback(650ms);f.mode=3;done=off.observe(f,origin+650ms);
+    assert(done && done->evidence=="output_disabled");
+  }
   {
     Core rejected;start(rejected);
     assert(!rejected.reject_unpublished("first")); // Published task cannot become unsent.

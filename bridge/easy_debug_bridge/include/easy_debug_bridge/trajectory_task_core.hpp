@@ -41,6 +41,7 @@ class TrajectoryTaskCore {
     Time status_received{};
     uint8_t mode{};
     uint32_t sequence{};
+    bool hold_confirmed{}; // Adapter-bound frozen/inhibited plugin + independently verified energized hold.
   };
   struct Result {
     std::string id, phase, evidence;
@@ -54,13 +55,13 @@ class TrajectoryTaskCore {
     std::optional<Time> settled_at;
     std::optional<uint32_t> disable_sequence;
     int64_t sent_stamp{}, end_stamp{}, status_baseline{}, joint_baseline{}, controller_baseline{};
-    bool sent{}, stopping{}, clock_changed{};
+    bool sent{}, stopping{}, clock_changed{}, hold_on_stop{};
   };
   const std::optional<Task> &active() const { return active_; }
   bool busy() const { return active_.has_value(); }
   bool matches(const std::string &id) const { return active_ && active_->id==id; }
   void reserve(uint64_t owner, const std::string &id, const TrajectoryCommand &command,
-               const std::vector<Limits> &limits, uint64_t epoch, Time now) {
+               const std::vector<Limits> &limits, uint64_t epoch, Time now, bool hold_on_stop = false) {
     if (!owner || !valid_motion_command_id(id)) throw std::runtime_error("轨迹任务身份无效");
     if (busy()) throw std::runtime_error("已有直接轨迹任务，等待终态确认");
     if (result(id)) throw std::runtime_error("轨迹任务编号已使用");
@@ -78,6 +79,7 @@ class TrajectoryTaskCore {
     if (command.points.back().time_from_start>=static_cast<double>(std::numeric_limits<int32_t>::max()))
       throw std::runtime_error("直接轨迹时长无法表示为 ROS Duration");
     Task task;task.owner=owner;task.id=id;task.command=command;task.limits=limits;task.epoch=epoch;task.lease=now;
+    task.hold_on_stop=hold_on_stop;
     active_=std::move(task);
   }
   // Called before publish, under the same adapter lock. Once marked sent,
@@ -100,6 +102,12 @@ class TrajectoryTaskCore {
     active_->stopping=true;active_->phase="stopping";active_->settled_at.reset();return true;
   }
   void lost(uint64_t owner) { if (active_ && (owner==0 || owner==active_->owner)) cancel(active_->id); }
+  // Only the adapter's explicit user DISABLE path may change a managed HOLD
+  // stop into output-off verification/reassertion. Lease loss never calls this.
+  void explicit_disable() {
+    if (!active_) return;
+    active_->hold_on_stop=false; cancel(active_->id);
+  }
   bool reject(const std::string &id) {
     if (!matches(id) || active_->sent) return false;
     finish("failed","not_published");return true;
@@ -122,7 +130,7 @@ class TrajectoryTaskCore {
     }
   }
   bool disable_due(Time now) const {
-    return active_ && active_->sent && active_->stopping &&
+    return active_ && !active_->hold_on_stop && active_->sent && active_->stopping &&
       (!active_->disable_sequence || now-active_->disable_at>=std::chrono::seconds(1));
   }
   void disabled_sent(const std::string &id, uint32_t sequence, Time now,
@@ -172,14 +180,20 @@ class TrajectoryTaskCore {
       f.reference.stamp-elapsed_ns>=task.sent_stamp;
     bool settled=after_end && consumed_end && reference_stopped && values_match(f.reference,task,goal,true) &&
       values_match(f.actual,task,goal,!task.stopping) && values_match(f.joint,task,goal,!task.stopping,false);
-    if (task.stopping) settled=settled && task.disable_sequence && f.mode==3 &&
+    if (task.stopping && task.hold_on_stop) {
+      // The frozen/inhibited plugin rejects every later reference, including a delayed
+      // old trajectory. The measured axes must settle even while JTC's unused
+      // desired reference still advances. HOLD never counts as output-off.
+      settled=f.hold_confirmed && (f.mode==0 || f.mode==1) && values_match(f.actual,task,goal,false) &&
+        values_match(f.joint,task,goal,false,false);
+    } else if (task.stopping) settled=settled && task.disable_sequence && f.mode==3 &&
       f.sequence>=*task.disable_sequence && f.status_received>=task.disable_at &&
       f.joint.received>=task.disable_at && f.reference.received>=task.disable_at;
     else settled=settled && (f.mode==0 || f.mode==1);
     if (!settled) {task.settled_at.reset();return std::nullopt;}
     if (!task.settled_at) task.settled_at=now;
     if (now-*task.settled_at<std::chrono::milliseconds(200)) return std::nullopt;
-    return finish(task.stopping?"canceled":"succeeded",task.stopping?"output_disabled":"target_observed");
+    return finish(task.stopping?"canceled":"succeeded",task.stopping?(task.hold_on_stop?"hold_observed":"output_disabled"):"target_observed");
   }
   std::optional<Result> result(const std::string &id) const {
     for (const auto &entry: history_) if (entry.id==id) return entry;

@@ -1,6 +1,7 @@
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <boost/asio.hpp>
 #include "easy_debug_bridge/controller_registry.hpp"
+#include "easy_debug_bridge/trajectory_drive_registry.hpp"
 #include "easy_debug_bridge/motor_control.hpp"
 #include "easy_debug_bridge/motor_control_core.hpp"
 #include <boost/beast/core.hpp>
@@ -9,6 +10,10 @@
 #include <boost/property_tree/ptree.hpp>
 #include <microros_stm32h723_bridge/msg/hardware_status.hpp>
 #include <microros_stm32h723_bridge/msg/joint_command.hpp>
+#if __has_include(<microros_stm32h723_bridge/msg/joint_command_masked.hpp>)
+#define EASY_DEBUG_HAS_MASKED_MIT 1
+#include <microros_stm32h723_bridge/msg/joint_command_masked.hpp>
+#endif
 #if __has_include(<microros_stm32h723_bridge/action/gravity_identification.hpp>)
 #define EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID 1
 #include <rclcpp_action/rclcpp_action.hpp>
@@ -419,6 +424,10 @@ class BridgeNode : public rclcpp::Node {
     auto qos = rclcpp::QoS(10).best_effort().durability_volatile();
     command_publisher_ = create_publisher<microros_stm32h723_bridge::msg::JointCommand>(
         command_topic_, qos);
+#ifdef EASY_DEBUG_HAS_MASKED_MIT
+    masked_command_publisher_ = create_publisher<microros_stm32h723_bridge::msg::JointCommandMasked>(
+        command_topic_ + "_masked", rclcpp::QoS(10).best_effort());
+#endif
     safety_status_subscription_ = create_subscription<microros_stm32h723_bridge::msg::HardwareStatus>(
         status_topic_, qos,
         [this](const microros_stm32h723_bridge::msg::HardwareStatus::SharedPtr message) {
@@ -467,7 +476,8 @@ class BridgeNode : public rclcpp::Node {
         return easy_debug_bridge::motor_v2::mask_valid(mask) && have_status_ && have_joint_state_ && (recovery ? latest_status_.fault_code == 7 && latest_status_.mode == 3 : latest_status_.fault_code == 0) &&
           (latest_status_.active_joint_mask & mask) == mask && at-status_received_at_<std::chrono::seconds(1) && at-joint_received_at_<std::chrono::seconds(1); });
     controller_registry_ = std::make_shared<easy_debug_bridge::ControllerRegistry>(*this);
-    position_motion_ = std::make_unique<easy_debug_bridge::PositionMotion>(*this, joint_state_topic_, status_topic_, controller_registry_, [this] { return publish_task_disable(); });
+    trajectory_drive_ = std::make_shared<easy_debug_bridge::TrajectoryDriveRegistry>(*this, controller_registry_, *motor_control_);
+    position_motion_ = std::make_unique<easy_debug_bridge::PositionMotion>(*this, joint_state_topic_, status_topic_, controller_registry_, trajectory_drive_, [this] { return publish_task_disable(); });
     joint4_calibration_ = std::make_unique<easy_debug_bridge::Joint4Calibration>(*this, controller_registry_,
       [this] { return joint4_safety(); }, [this] { return publish_task_disable(); },
       [this](const std::string &event) { broadcast(event); });
@@ -609,7 +619,11 @@ class BridgeNode : public rclcpp::Node {
       std::unique_lock<std::mutex> ingress(actuation_ingress_mutex_,std::defer_lock);
       if (starts) ingress.lock();
       std::string admission_error;
-      if (starts && !motor_v2) motor_control_->require_mit();
+      const bool trajectory_start = op=="position_move" || op=="position_group_start" || op=="position_group_resume" ||
+          op=="visual_pick_start" || op=="trajectory_command";
+      // Trajectory admission runs on the motion executor with the actual joint
+      // set. Motor/identification remain MIT-only and retain their ownership gate.
+      if (starts && !motor_v2 && !trajectory_start) motor_control_->require_mit();
       if (motor_v2 && (position_motion_->busy() || visual_pick_->busy() || gravity_id_busy()))
         admission_error="已有运动任务，需等待停止确认后操作 Motor";
       if (joint4_calibration_->busy() && starts && op!="joint4_start" && op!="joint4_capture")
@@ -996,6 +1010,23 @@ class BridgeNode : public rclcpp::Node {
                  ",\"kd\":" + number_array(m.kd) +
                  ",\"effort\":" + number_array(m.effort) + "}";
         });
+
+#ifdef EASY_DEBUG_HAS_MASKED_MIT
+      } else if (type == "microros_stm32h723_bridge/msg/JointCommandMasked") {
+        create_typed_subscription<microros_stm32h723_bridge::msg::JointCommandMasked>(topic, [](const auto &m) {
+          return "{\"header\":" + header_json(m.header) +
+                 ",\"sequence\":" + std::to_string(m.sequence) +
+                 ",\"active_joint_mask\":" + std::to_string(m.active_joint_mask) +
+                 ",\"mode\":" + std::to_string(m.mode) +
+                 ",\"mode_name\":" + json_quote(mode_name(m.mode)) +
+                 ",\"position\":" + number_array(m.position) +
+                 ",\"velocity\":" + number_array(m.velocity) +
+                 ",\"kp\":" + number_array(m.kp) +
+                 ",\"kd\":" + number_array(m.kd) +
+                 ",\"effort\":" + number_array(m.effort) + "}";
+        });
+
+#endif
       } else if (type == "microros_stm32h723_bridge/msg/HardwareStatus") {
         create_typed_subscription<microros_stm32h723_bridge::msg::HardwareStatus>(topic, [](const auto &m) {
           return "{\"header\":" + header_json(m.header) +
@@ -1162,7 +1193,19 @@ class BridgeNode : public rclcpp::Node {
       case easy_debug_bridge::CommandValidation::Ok:
         break;
     }
-    if (command_publisher_->get_subscription_count() == 0) {
+    const bool masked_route = !disable && motor_control_->mit_masked_route(
+        easy_debug_bridge::requested_command_mask(fields),
+#ifdef EASY_DEBUG_HAS_MASKED_MIT
+        true
+#else
+        false
+#endif
+    );
+    size_t subscribers = command_publisher_->get_subscription_count();
+#ifdef EASY_DEBUG_HAS_MASKED_MIT
+    if (masked_route) subscribers = masked_command_publisher_->get_subscription_count();
+#endif
+    if (subscribers == 0) {
       session->send(error_message(request_id, "STM32 command subscriber 不可用"));
       return;
     }
@@ -1224,6 +1267,16 @@ class BridgeNode : public rclcpp::Node {
       for (const uint32_t sequence : sequences) {
         command.sequence = sequence;
         command.header.stamp = now();
+#ifdef EASY_DEBUG_HAS_MASKED_MIT
+        if (masked_route) {
+          microros_stm32h723_bridge::msg::JointCommandMasked masked;
+          masked.header = command.header; masked.sequence = command.sequence; masked.mode = command.mode;
+          masked.active_joint_mask = effective_mask;
+          masked.position = command.position; masked.velocity = command.velocity;
+          masked.kp = command.kp; masked.kd = command.kd; masked.effort = command.effort;
+          masked_command_publisher_->publish(masked);
+        } else
+#endif
         command_publisher_->publish(command);
       }
     } // Allocation and publication share the short DISABLE critical section.
@@ -2336,6 +2389,7 @@ class BridgeNode : public rclcpp::Node {
 
   std::unique_ptr<easy_debug_bridge::MotorControl> motor_control_;
   std::shared_ptr<easy_debug_bridge::ControllerRegistry> controller_registry_;
+  std::shared_ptr<easy_debug_bridge::TrajectoryDriveRegistry> trajectory_drive_;
   std::unique_ptr<easy_debug_bridge::PositionMotion> position_motion_;
   std::unique_ptr<easy_debug_bridge::Joint4Calibration> joint4_calibration_;
   std::unique_ptr<easy_debug_bridge::VisualPick> visual_pick_;
@@ -2371,6 +2425,9 @@ class BridgeNode : public rclcpp::Node {
   easy_debug_bridge::FirmwareClockMonitor firmware_clock_;
   rclcpp::Subscription<std_msgs::msg::UInt32MultiArray>::SharedPtr clock_diagnostics_subscription_;
   rclcpp::Publisher<microros_stm32h723_bridge::msg::JointCommand>::SharedPtr command_publisher_;
+#ifdef EASY_DEBUG_HAS_MASKED_MIT
+  rclcpp::Publisher<microros_stm32h723_bridge::msg::JointCommandMasked>::SharedPtr masked_command_publisher_;
+#endif
   std::mutex actuation_ingress_mutex_;
   rclcpp::Subscription<microros_stm32h723_bridge::msg::HardwareStatus>::SharedPtr
       safety_status_subscription_;

@@ -2,6 +2,18 @@
 # firmware requires an uninterrupted stream until DISABLE is acknowledged.
 arm_progress() { printf 'ARM_STAGE|%s|%s\n' "$1" "$2"; }
 
+# A normal planner failure occurs after controller startup has finished. Keep
+# its live command owner, but prove that this script will not configure or
+# enable controllers later. Timeouts/signals remain unknown, never settled.
+arm_start_planner() {
+    local result=0
+    moveit_manage start || result=$?
+    if [[ "$result" == 1 ]]; then
+        printf 'ROBOT_CONSOLE_ARM_RECOVERY={"kind":"planner_failed","schema_version":1}\n'
+    fi
+    return "$result"
+}
+
 arm_rotate_log() {
     local file="$1" directory archive
     [[ -e "$file" || -L "$file" ]] || return 0

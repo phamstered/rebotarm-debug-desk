@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: phamstered/rebotarm-ros2-stack
-          ref: 89be8249fa7a9ce87a90068c09269c29a6924ad6
+          ref: cd9600ba369cdd3128b6705cdd335108a60caa09
           path: stack-runtime
       - name: Build paired stack runtime
         run: stack-runtime/scripts/docker-runtime.sh build

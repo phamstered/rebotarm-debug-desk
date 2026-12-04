@@ -291,7 +291,7 @@ pub(super) async fn recover(app: AppHandle, id: u64, record: Record) {
             && same_profile(&record.profile, &context["profile"])
         {
             let message = match job.query(&profile).await {
-                Ok(Proof::Succeeded | Proof::ManagerSucceeded(_) | Proof::Rejected(_)) => {
+                Ok(Proof::Succeeded | Proof::ManagerSucceeded(_) | Proof::TrajectorySucceeded(_) | Proof::Rejected(_)) => {
                     completed = true;
                     hub.tasks.controller_remote_completed(id);
                     "远端控制操作已结束；桌面重启不恢复授权。请现场确认支撑后显式 DISABLE，等待新的硬件关闭反馈".into()
@@ -300,6 +300,11 @@ pub(super) async fn recover(app: AppHandle, id: u64, record: Record) {
                     completed = true;
                     hub.tasks.controller_remote_completed(id);
                     "原启动已失败退出，未发现仍运行的控制进程；请在模式预设中确认现场支撑并直接关闭输出，新的 DISABLE 反馈核验后才释放占用".into()
+                }
+                Ok(Proof::ArmPlannerFailed(_)) => {
+                    completed = true;
+                    hub.tasks.controller_remote_completed(id);
+                    "规划器启动失败，原启动操作已结束；控制器进程仍保留。请确认现场支撑后直接关闭输出，收到新的关闭反馈后可重试退出并清理环境".into()
                 }
                 Ok(Proof::Uncertain(detail)) => {
                     format!("远端控制执行结果不确定，保留占用，不重发：{detail}")

@@ -1,8 +1,8 @@
 """Fixed, journalled Controller Manager operations. No arbitrary executable input.
 
 Snapshots enumerate the running manager's declared types, not installed plugins.
-A new managed process starts its hardware inactive. Services are never replayed
-on timeout; caller must reconcile the durable outer operation journal.
+A new managed process starts its hardware inactive. Mutations are never replayed
+on timeout; only explicitly allowlisted read-only services may retry within their deadline.
 """
 import hashlib
 import json
@@ -11,12 +11,20 @@ import os
 from pathlib import Path
 import re
 import signal
+import select
 import subprocess
 import sys
 import time
 
 MANAGER = '/controller_manager'
 NAME = re.compile(r'^[A-Za-z0-9_/]+$')
+READ_ONLY_SERVICES = {MANAGER + '/' + name: kind for name, kind in (
+    ('list_controllers', 'ListControllers'), ('list_hardware_components', 'ListHardwareComponents'),
+    ('list_parameters', 'ListParameters'), ('get_parameters', 'GetParameters'))}
+
+
+class ReadOnlyQueryError(Exception):
+    """No fresh observation; not evidence that a mutation ran or Manager stopped."""
 
 
 def fingerprint(snapshot):
@@ -57,8 +65,47 @@ class Ros:
         self.rclpy = rclpy
         rclpy.init()
         self.node = Node('robot_console_manager_' + str(os.getpid()))
+        self.read_clients = {}
+
+    def close(self):
+        self.node.destroy_node()
+        self.read_clients.clear()
+        self.rclpy.shutdown()
+
+    def read(self, service, kind, request, timeout):
+        # Reuse the same DDS request/reply endpoints on a lost first reply.
+        # Never reuse an incomplete future or count a late reply as a newer read.
+        client = self.read_clients.get(service)
+        if client is None:
+            client = self.node.create_client(kind, service)
+            self.read_clients[service] = client
+        deadline = time.monotonic() + timeout
+        if not client.wait_for_service(timeout_sec=min(timeout, 2)):
+            raise RuntimeError(service + ' unavailable')
+        for attempt in range(2):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            future = client.call_async(request or kind.Request())
+            try:
+                self.rclpy.spin_until_future_complete(self.node, future, timeout_sec=remaining / (2 - attempt))
+                if future.done():
+                    try:
+                        result = future.result()
+                    except Exception as error:
+                        raise ReadOnlyQueryError(service + '：只读响应失败：' + str(error)) from error
+                    if result is None:
+                        raise ReadOnlyQueryError(service + '：只读查询未返回有效响应')
+                    return result
+            finally:
+                if not future.done():
+                    client.remove_pending_request(future)
+                    future.cancel()
+        raise ReadOnlyQueryError(service + '：只读状态查询超时（已进行有界重试）；当前状态待核验，未执行控制操作')
 
     def call(self, service, kind, request=None, timeout=5):
+        if READ_ONLY_SERVICES.get(service) == kind.__name__:
+            return self.read(service, kind, request, timeout)
         client = self.node.create_client(kind, service)
         try:
             if not client.wait_for_service(timeout_sec=min(timeout, 2)):
@@ -130,6 +177,8 @@ class Ros:
         try:
             actual = self.call(MANAGER + '/list_controllers', ListControllers).controller
         except RuntimeError:
+            if manager_processes():
+                raise ReadOnlyQueryError('Controller Manager 进程仍在，但状态服务不可达；当前状态待核验')
             from ament_index_python.packages import get_package_share_directory
             import yaml
             config = Path(get_package_share_directory('microros_stm32h723_bridge')) / 'config/arm_controllers.yaml'
@@ -221,7 +270,7 @@ class Ros:
         from rclpy.qos import qos_profile_sensor_data
         valid = []
         def received(msg):
-            if (msg.protocol_version in (2, 3) and msg.boot_id and not msg.switching
+            if (msg.protocol_version in (2, 3, 4) and msg.boot_id and not msg.switching
                     and (disabled or (msg.verified_joint_mask == 127 and list(msg.control_modes) == [1] * 7))
                     and msg.owner_source_id == 0 and msg.lease_id == 0 and msg.fault_code == 0
                     and (not disabled or (msg.disabled_verified and msg.mode == 3 and msg.enabled_joint_mask == 0))):
@@ -548,12 +597,10 @@ def operation_receipt(action, errors, after):
     return receipt
 
 
-def main():
-    request = json.loads(sys.argv[1])
+def execute_request(ros, request):
     action = request['action']
     if action not in ('snapshot', 'start', 'load', 'switch', 'stop'):
         raise ValueError('Unsupported manager operation')
-    ros = Ros()
     if action == 'snapshot':
         print(json.dumps(ros.snapshot())); return
     import fcntl
@@ -577,5 +624,48 @@ def main():
         print('ROBOT_CONSOLE_MANAGER_RECEIPT=' + json.dumps(receipt), flush=True)
 
 
+def main():
+    ros = Ros()
+    try:
+        request = json.loads(sys.argv[1])
+        if request == {'action': 'observe'}:
+            observe(ros)
+        else:
+            execute_request(ros, request)
+    finally:
+        ros.close()
+
+
+def observe(ros):
+    """Read-only SSH worker. EOF/idle ends it; no mutation dispatch is reachable."""
+    cold = True
+    while select.select([sys.stdin], [], [], 30)[0]:
+        line = sys.stdin.readline(256)
+        if not line:
+            return
+        request = json.loads(line)
+        if (not line.endswith('\n') or set(request) != {'id'}
+                or type(request['id']) is not int or not 0 <= request['id'] < 2**53):
+            raise ValueError('Invalid read-only observation request')
+        for attempt in range(2 if cold else 1):
+            try:
+                response = dict(id=request['id'], snapshot=ros.snapshot())
+                break
+            except ReadOnlyQueryError as error:
+                response = dict(id=request['id'], error=str(error))
+                if cold and attempt == 0:
+                    continue  # Recheck once while initial DDS reply endpoints converge.
+                break
+            except Exception as error:
+                response = dict(id=request['id'], error=str(error))
+                break
+        cold = False
+        print(json.dumps(response), flush=True)
+
+
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except ReadOnlyQueryError as error:
+        print(str(error), file=sys.stderr)
+        sys.exit(1)

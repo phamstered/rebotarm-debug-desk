@@ -33,11 +33,13 @@ pub enum Proof {
     Unknown,
     Succeeded,
     ManagerSucceeded(Value),
+    TrajectorySucceeded(Value),
     CollectionSucceeded(Value),
     BagSucceeded(Value),
     Rejected(String),
     Uncertain(String),
     ArmFailedQuiescent(String),
+    ArmPlannerFailed(String),
 }
 pub struct Job {
     id: String,
@@ -131,12 +133,16 @@ impl Job {
                 } else if self.id.starts_with("arm-mode-") && value["receipt"].is_object() {
                     let receipt = &value["receipt"];
                     if receipt.to_string().len() > 1024 { return Err("Manager 回执过大".into()); }
-                    Ok(Proof::ManagerSucceeded(receipt.clone()))
+                    Ok(if receipt["kind"] == "trajectory_drive" { Proof::TrajectorySucceeded(receipt.clone()) } else { Proof::ManagerSucceeded(receipt.clone()) })
                 } else { Ok(Proof::Succeeded) }
             }
             Some("rejected") if value["started"] == false => Ok(Proof::Rejected(detail)),
             Some("uncertain") if value["started"] == true => {
-                if self.id.starts_with("arm-mode-") && value["arm_quiescent"] == true
+                if self.id.starts_with("arm-mode-") && value["timed_out"] == false
+                    && value["exit_code"] == 1
+                    && value["recovery"] == json!({"kind":"planner_failed","schema_version":1}) {
+                    Ok(Proof::ArmPlannerFailed(detail))
+                } else if self.id.starts_with("arm-mode-") && value["arm_quiescent"] == true
                     && value["timed_out"] == false
                     && value["exit_code"].as_u64().is_some_and(|code| (1..=255).contains(&code)) {
                     Ok(Proof::ArmFailedQuiescent(detail))
@@ -191,6 +197,23 @@ fn remote_command() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_explicit_normal_planner_failure_is_settled_with_live_controllers() {
+        let job = Job::new(new_arm_id().unwrap(), "exit 1".into()).unwrap();
+        let value = json!({"version":1,"id":job.id,"command_hash":job.hash,"phase":"uncertain",
+            "started":true,"exit_code":1,"timed_out":false,"arm_quiescent":false,
+            "recovery":{"kind":"planner_failed","schema_version":1},"message":"planner failed"});
+        assert!(matches!(job.proof(&value).unwrap(), Proof::ArmPlannerFailed(_)));
+        for (key, invalid) in [("timed_out",json!(true)),("exit_code",json!(124)),("exit_code",json!(-9)),
+            ("recovery",json!(null)),("recovery",json!({"kind":"planner_failed","schema_version":2})),
+            ("recovery",json!({"kind":"controller_failed","schema_version":1}))] {
+            let mut changed = value.clone(); changed[key] = invalid;
+            assert!(matches!(job.proof(&changed).unwrap(), Proof::Uncertain(_)));
+        }
+        let other = Job::new(new_id().unwrap(), "exit 1".into()).unwrap();
+        let mut changed = value; changed["id"] = json!(other.id); changed["command_hash"] = json!(other.hash);
+        assert!(matches!(other.proof(&changed).unwrap(), Proof::Uncertain(_)));
+    }
     #[test]
     fn only_known_failed_quiescent_arm_jobs_allow_post_failure_disable_recovery() {
         for arm in [true, false] {

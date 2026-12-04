@@ -2,8 +2,10 @@ import { terminalPublish } from "./terminalLogLogic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bridgeReceivedAt } from "./nativeBridgeLogic";
 import { nativeDesktop } from "./nativeWorkspaceLogic";
+import { useNativeTaskSnapshot } from "./nativeTaskSnapshotLogic";
+import { controlTaskReason } from "./controlStateLogic";
 import type { BridgeClient } from "./bridge";
-import type { BridgeEnvelope, MotionArrivalError, MotionHoldFailure, MotionLogEntry, TcpPose } from "./types";
+import type { BridgeEnvelope, TrajectoryDriveStatus, MotionArrivalError, MotionHoldFailure, MotionLogEntry, TcpPose } from "./types";
 import { parseMotionArrivalErrors, parseMotionHoldFailure } from "./motionFeedbackLogic";
 import type { CustomPosition } from "./positionLogic";
 import { ARM_JOINT_NAMES, GRIPPER_JOINT_NAME } from "./positionLogic";
@@ -16,6 +18,7 @@ export type MotionCaptureResult = { id: string; name: string; path: string; imag
 export type PositionMotionState = { commandId: string; label: string; phase: PositionMotionPhase; message: string; code?: number; recommendedDuration?: number; group?: MotionGroupProgress; capture?: MotionCaptureResult; arrivalErrors?: MotionArrivalError[]; holdFailure?: MotionHoldFailure; positionErrorCheckEnforced?: boolean };
 export const positionMotionBusy = (phase: PositionMotionPhase) => !["idle", "succeeded", "failed", "canceled"].includes(phase);
 export type PositionMotionControls = {
+  trajectoryDrive?: TrajectoryDriveStatus;
   logs: MotionLogEntry[];
   recordLog(phase: string, message: string, level?: MotionLogEntry["level"], commandId?: string): void;
   state: PositionMotionState;
@@ -44,6 +47,11 @@ const idle: PositionMotionState = { commandId: "", label: "", phase: "idle", mes
 const phases: PositionMotionPhase[] = ["validating", "planning", "executing", "verifying", "waiting", "paused", "canceling", "stopping", "stop_failed", "succeeded", "failed", "canceled"];
 
 export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMessage">, connected: boolean, profileKey: string, localBlock: string): PositionMotionControls {
+  const shared = useNativeTaskSnapshot(nativeDesktop() && connected);
+  // A different window's environment transition is not a submitted pose goal.
+  // Block before creating a local command id or entering uncertain ACK recovery.
+  localBlock = shared.error || (!shared.loaded ? "正在核验共享任务状态" :
+    shared.task && ["arm_mode", "controller"].includes(shared.task.kind) ? controlTaskReason(shared.task) : "") || localBlock;
   const [logs, setLogs] = useState<MotionLogEntry[]>([]);
   const localSequence = useRef(0);
   const logContext = useMemo(() => ({ valid: connected }), [bridge, connected, profileKey]);
@@ -58,7 +66,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
     setLogs((value) => [...value, entry].slice(-5000));
   }, [logContext]);
   const [state, setState] = useState<PositionMotionState>(idle);
-  const initialInfo = { available: false, message: "等待 MoveIt 状态", home: [] as number[], busy: false, tcpPose: false, jointRotation: false, jointTargets: false, duration: false, group: false, capture: false, durationMessage: "", gripper: { supported: false, available: false, message: "当前 Bridge 不支持夹爪，请更新 Bridge", lower: 0, upper: 0, position: undefined as number | undefined, fresh: false } };
+  const initialInfo = { trajectoryDrive: undefined as TrajectoryDriveStatus | undefined, available: false, message: "等待 MoveIt 状态", home: [] as number[], busy: false, tcpPose: false, jointRotation: false, jointTargets: false, duration: false, group: false, capture: false, durationMessage: "", gripper: { supported: false, available: false, message: "当前 Bridge 不支持夹爪，请更新 Bridge", lower: 0, upper: 0, position: undefined as number | undefined, fresh: false } };
   const [info, setInfo] = useState(initialInfo);
   const [armed, setArmed] = useState(false);
   const generation = useRef(0);
@@ -79,7 +87,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
     if (!connected) return;
     const abort = new AbortController();
     let polling = false, pollError = "";
-    let gripperExpiry: number | undefined, liveExpiry: number | undefined;
+    let driveExpiry: number | undefined, gripperExpiry: number | undefined, liveExpiry: number | undefined;
     let livePosition: number | undefined, liveAt = -Infinity;
     let snapshotPosition: number | undefined, snapshotUntil = -Infinity;
     let subscribedGripper = false;
@@ -120,6 +128,15 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
         const age = reply.gripper_feedback_age_ms === undefined ? 0 : typeof reply.gripper_feedback_age_ms === "number" && Number.isFinite(reply.gripper_feedback_age_ms) && reply.gripper_feedback_age_ms >= 0 ? reply.gripper_feedback_age_ms : 1000;
         // Include request transit time conservatively; a slow info request cannot renew old feedback.
         const transitAge = Number.isFinite(reply.desktop_received_at_ms) ? performance.now() - bridgeReceivedAt(reply) : performance.now() - requestedAt;
+        if (driveExpiry !== undefined) window.clearTimeout(driveExpiry);
+        const drive = reply.trajectory_drive;
+        const driveAge = typeof drive?.age_ms === "number" && Number.isFinite(drive.age_ms) && drive.age_ms >= 0 ? drive.age_ms : 500;
+        const driveRemaining = Math.max(0, 500 - driveAge - transitAge);
+        const trajectoryDrive = drive ? { ...drive, fresh: drive.fresh === true && driveRemaining > 0, ready: drive.ready === true && drive.fresh === true && driveRemaining > 0 } : undefined;
+        if (trajectoryDrive?.fresh) driveExpiry = window.setTimeout(() => {
+          if (generation.current === current && !abort.signal.aborted) setInfo(value => ({ ...value,
+            trajectoryDrive: value.trajectoryDrive ? { ...value.trajectoryDrive, fresh: false, ready: false } : undefined }));
+        }, driveRemaining);
         const remaining = Math.max(0, 1000 - age - transitAge);
         const gripperFresh = remaining > 0 && reply.gripper_supported === true && reply.gripper_joint_name === GRIPPER_JOINT_NAME && reply.gripper_feedback_fresh === true;
         if (reply.gripper_supported !== true || reply.gripper_joint_name !== GRIPPER_JOINT_NAME ||
@@ -141,7 +158,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
           setInfo((value) => ({ ...value, gripper: { ...value.gripper, available: liveFresh() && value.gripper.available, fresh: liveFresh(), position: liveFresh() ? livePosition : undefined, message: liveFresh() ? value.gripper.message : "夹爪反馈已过期" } }));
         }, remaining);
         const home = Array.isArray(reply.home_positions) && reply.home_positions.length === 6 && reply.home_positions.every(Number.isFinite) ? reply.home_positions : [];
-        setInfo({ available: reply.available === true, message: reply.message || "", home, busy: reply.busy === true,
+        setInfo({ trajectoryDrive, available: reply.available === true, message: reply.message || "", home, busy: reply.busy === true,
           tcpPose: reply.tcp_pose_supported === true, jointRotation: reply.joint_rotation_supported === true, jointTargets: reply.joint_targets_supported === true, duration: reply.motion_duration_supported === true, group: reply.motion_group_supported === true, capture: reply.motion_capture_supported === true, durationMessage: reply.motion_duration_message || "",
           gripper: { supported: reply.gripper_supported === true && reply.gripper_joint_name === GRIPPER_JOINT_NAME,
             available: reply.gripper_supported === true && reply.gripper_joint_name === GRIPPER_JOINT_NAME && reply.gripper_available === true && gripperFresh &&
@@ -162,7 +179,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
           const message = String(e instanceof Error ? e.message : e);
           if (message !== pollError) recordLog("connection", `规划状态查询失败：${message}`, "error");
           pollError = message;
-          setInfo((value) => ({ ...value, available: false, message, gripper: { ...value.gripper, available: false, fresh: false, position: undefined } }));
+          setInfo((value) => ({ ...value, trajectoryDrive: value.trajectoryDrive ? { ...value.trajectoryDrive, fresh: false, ready: false } : undefined, available: false, message, gripper: { ...value.gripper, available: false, fresh: false, position: undefined } }));
         }
       } finally { polling = false; }
     };
@@ -208,8 +225,8 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
       if (!locked.current) void poll();
     });
     void poll();
-    const timer = nativeDesktop() ? undefined : window.setInterval(() => void poll(), 1000);
-    return () => { generation.current++; abort.abort(); window.clearInterval(timer); if (gripperExpiry !== undefined) window.clearTimeout(gripperExpiry); if (liveExpiry !== undefined) window.clearTimeout(liveExpiry); off(); };
+    const timer = nativeDesktop() ? undefined : window.setInterval(() => void poll(), 100);
+    return () => { generation.current++; abort.abort(); window.clearInterval(timer); if (driveExpiry !== undefined) window.clearTimeout(driveExpiry); if (gripperExpiry !== undefined) window.clearTimeout(gripperExpiry); if (liveExpiry !== undefined) window.clearTimeout(liveExpiry); off(); };
   }, [bridge, connected, profileKey]);
 
   async function execute(position: CustomPosition | "home" | { kind: "joint"; jointName: string; position: number } | { kind: "joints"; targets: Record<string, number>; duration: number } | { kind: "tcp"; pose: TcpPose; duration?: number; gripperPosition?: number } | { kind: "group"; group: MotionGroup }) {
@@ -345,7 +362,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
     }
   }
   return {
-    logs, recordLog, state, homePositions: info.home, gripper: info.gripper, armed, setArmed,
+    trajectoryDrive: info.trajectoryDrive, logs, recordLog, state, homePositions: info.home, gripper: info.gripper, armed, setArmed,
     busy: positionMotionBusy(state.phase) || info.busy,
     reason: !connected ? "请先连接 Jetson" : localBlock || (!info.available ? info.message : ""),
     jointRotationReason: !connected ? "请先连接 Jetson" : localBlock || (!info.available ? info.message : "") ||

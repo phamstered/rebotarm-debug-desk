@@ -107,7 +107,7 @@ V1 `JointCommand` 类型/Topic/布局冻结为 MIT。非 DISABLE 的 `joint_comm
 
 V2 仅 mode=0 HOLD / mode=1 TRACK，两个数组恰好七个有限 float32；未选轴字段必须为零，选中轴速度上限为正且不超过已验证值，TRACK 目标在固件报告范围内。HOLD 由固件锁存当前位置。Bridge 分配统一序列并返回 `motor_command_v2_ack`（sequence/mode/boot_id/control_epoch/lease_id）；该 ACK 只说明发布，不能证明执行或到位。
 
-首帧验证并发布成功后，Bridge 保存同一来源、boot/epoch/lease/mask 的有效参数快照，并在本机 ROS 定时器中每 20 ms 续发；每帧重新分配 sequence 并复核固件身份、许可、硬件反馈和订阅者。页面仍每 50 ms 提交已确认的快照；本机续帧不刷新客户端存活时间。250 ms 未收到有效客户端指令、连接断开、显式 DISABLE 或上述校验失效会清除快照并请求关闭输出；等待首帧窗口仍为 500 ms。超时后的迟到请求不能恢复流或重新获取许可。到位本身不结束 TRACK，保持最后目标；HOLD 仍由固件锁存位置。固件 100 ms 续帧看门狗保持不变。
+首帧验证并发布成功后，Bridge 保存同一来源、boot/epoch/lease/mask 的有效参数快照，并在本机 ROS 定时器中每 20 ms 续发；每帧重新分配 sequence 并复核固件身份、许可、硬件反馈和订阅者。页面仍每 50 ms 提交已确认的快照；本机续帧不刷新客户端存活时间。250 ms 未收到有效客户端指令、连接断开、显式 DISABLE 或上述校验失效会清除快照并请求关闭输出；等待首帧窗口仍为 500 ms。超时后的迟到请求不能恢复流或重新获取许可。到位本身不结束 TRACK，保持最后目标；HOLD 仍由固件锁存位置。固件 100 ms 续帧看门狗保持不变。 例外：已发布的流获得相同 boot/epoch/source/mask 的新鲜 `mode=0`、`lease_id=0`、`enabled_joint_mask=selected_joint_mask`、已验证 POS_VEL 模式、非 switching/disabled 且 fault 为 0 或 11 的回读时，清除流并保留本地 HOLD，不请求 DISABLE。迟到请求的 `error` 同时携带 `motor_control` 回读，接收端先识别 HOLD 再处理失败，避免错误回复早于定时推送时请求卸力。该状态不授予新许可，不构成输出关闭或任务完成；随后连接关闭也不覆盖已确认保持。显式 `joint_command mode=3` 仍生效。
 
 
 ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespace 下的 `motor_control_status` 与 `motor_control` 分别用于状态及服务。旧 ROS overlay 不含 V2 头文件时 Bridge 仍可编译，能力明确不支持。所有模式配置、lease 与 V2 帧都参与原生全局任务锁，仍只允许 `page-motor` 发起；DISABLE 优先旁路。V2 停止完成需 HardwareStatus 加相同 boot 的新 MotorControlStatus 证明，包括本次序列、`disabled_verified`、lease=0、mode=3、无使能且无切换。恢复文件只保存原连接、任务编号和操作类别，不保存目标、lease 或恢复发送权限。
@@ -633,7 +633,7 @@ Motor 的 DISABLE ACK 仅证明已发布。释放任务还需同一连接身份�
 
 能力满足时，Rust 将直接轨迹纳入共享运动和迁移锁。原生层消费的 `trajectory_command_ack` 必须匹配 `command_id` 和 `accepted:true`，仅表示受理；明确 `accepted:false,evidence:"not_published"` 可以释放尚未受理的任务，普通 error、旧式发布 ACK 和超时继续保留任务并请求取消。所属窗口的存活驱动每 500 ms 至多一次 `trajectory_heartbeat`，页面不能直接调用续租；超过 5 秒失联或页面退出请求编号匹配的 `trajectory_cancel`。取消具有保留发送容量，撤销之前排队的直接轨迹，ACK 不解除占用。
 
-原生终态消费格式为 `op:"trajectory_task_state"`、匹配 `command_id`、`terminal:true`，并严格匹配 `task_phase/evidence`：`succeeded/target_observed`、`canceled/output_disabled` 或 `failed/not_published`。缺失证据、其他编号、旧连接事件及 `uncertain` 保留占用。重连原机器人配置后只发 `trajectory_task_status`，要求 `known:true,terminal:true,busy:false` 和嵌套 `result` 中完整一致的上述终态；不重发轨迹或向替换连接发送取消。身份包括 SSH/远端 Bridge、ROS domain/setup 和反馈 Topic，不包含本地隧道端口。
+原生终态消费格式为 `op:"trajectory_task_state"`、匹配 `command_id`、`terminal:true`，并严格匹配 `task_phase/evidence`：`succeeded/target_observed`、`canceled/output_disabled`、受管驱动的 `canceled/hold_observed` 或 `failed/not_published`。缺失证据、其他编号、旧连接事件及 `uncertain` 保留占用。重连原机器人配置后只发 `trajectory_task_status`，要求 `known:true,terminal:true,busy:false` 和嵌套 `result` 中完整一致的上述终态；不重发轨迹或向替换连接发送取消。身份包括 SSH/远端 Bridge、ROS domain/setup 和反馈 Topic，不包含本地隧道端口。
 
 各页面读取 `native_task_snapshot` 可显示 `kind:"trajectory"`；`native_trajectory_cancel` 只登记本机取消意图，参数 `id` 与 `commandId` 必须同时匹配当前任务。网络发送由原生看门狗执行，IPC 返回成功不代表机械臂已停止。
 
@@ -841,3 +841,56 @@ Bridge 保留互斥，先发布 DISABLE 并等待源时间、序列号推进，�
 原生任务将其记为 `fault_recovery`，与其他控制任务互斥；同页面持有的已停止 Motor 任务可以转入恢复，保留原占用直到证明完成。重连或重启桌面后，必须连接身份与原记录一致并重新明确提交恢复，才将该停止任务绑定到新连接；重连本身不发清错。恢复不能接管其他页面或其他机器人任务。持久化仅保存恢复核验元数据，重启不重发 FB/目标。成功后 UI 撤销安全确认、清空旧目标，重新运动必须显式配置并确认。
 
 清故障的 STOP 序列确认可能先于 CAN 停止及新反馈完成。仅当固件明确返回未受理的 `NOT_DISABLED`（3），且 operation、epoch 和零租约匹配时，Bridge 在原有 4 秒期限内每隔至少 100 ms 重试同一恢复请求，不重发 STOP、不更新操作编号。已受理、结果不明、其他错误或身份变化均不自动重试；实际清故障仍需固件完整安全核验。
+
+### MIT 关节掩码（协议 v4）
+
+桌面 `joint_command` 请求沿用 `active_joint_mask`。配套 Bridge 将 MIT 非 DISABLE 指令发布为 `JointCommandMasked` 到配置的 command_topic 加 `_masked` 后缀；bit 0–6 对应 joint1–joint7。未选中通道的 position/velocity/kp/kd/effort 必须为零，选中轴允许目标位置为零。
+
+固件版本通过原有 `MotorControlStatus.protocol_version=4` 宣告；状态消息布局保持不变。固件只对掩码内的轴发送使能和控制帧，TRACK 超时进入 HOLD 后保留掩码，MIT 运行及 HOLD 的 selected_joint_mask 返回该选择。改变掩码或由旧 Topic 接管须先完成显式 DISABLE 与新鲜读回确认。故障保护和全局 DISABLE 不受掩码限制。
+
+旧 JointCommand 消息及 Topic 仍为整组控制，不能靠清零未选中通道模拟选择。旧固件或未编译新消息的 Bridge 对部分轴 MIT 明确拒绝；不静默回退整组使能。消息包、Bridge 与 MCU 固件必须配套升级。现有整组 ros2_control 发布者保持兼容。
+
+显式 Motor 模式/租约事务的停机确认阶段使用 500 ms 有界 DISABLE 突发重发（每组 3 帧），每帧新 sequence，期限不延长。服务受理后不重发 STOP 或含糊结果的服务；故障恢复的 admission 重试继续沿用原 STOP 身份。此规则不自动关闭租约过期后的本地 HOLD。
+
+### JTC 驱动会话读回
+
+`position_motion_info`（含只读 `position_motion_observe`）增加 `trajectory_drive`：
+`discovered/fresh/managed/ready/active/motion_inhibited/hold_for_switch` 布尔值、
+`drive_mode`（`MIT` / `POS_VEL` / `unknown`）、`message`；有效快照还包含
+`joint_mask`、`motor_speed_limit`（电机 rad/s）、`boot_id/source_id`（十进制字符串）、
+`control_epoch/lease_id` 和 `age_ms`。`ready` 只是驱动准入，不能代替整条运动链的 `available`。
+
+Bridge 每 200 ms 查询 `/microros_stm32h723_hardware/trajectory_drive_status`，
+最多一个在途查询，500 ms 超时/新鲜度以请求起始时刻计。识别新接口后不会因服务消失退回旧栈。
+受管模式核验 plugin 与 MotorControlStatus 的 boot、epoch、模式、掩码及 POS_VEL 来源/租约；
+POS_VEL 同时要求新鲜 Controller 列表且无 active effort 接口占用。旧接口未被发现时仍执行旧 MIT 门禁。
+
+受管轨迹绑定驱动身份；规划期间身份变化不会执行旧轨迹。POS_VEL 路径按电机速度上限约束，
+夹爪使用标定比例转换到 m/s；自动时长规划先 plan-only，再按已有连续样条校验/重定时流程执行。
+直接轨迹不自动改时长，超速即拒绝。原有关节/路径/反馈/时钟/任务门禁继续有效。
+
+受管直接轨迹取消、心跳失效或健康检查失败会请求 plugin 的终态 `hold`，不自动发送 DISABLE。
+`trajectory_task_state` 可返回 `task_phase=canceled, terminal=true, evidence=hold_observed`：
+必须是原驱动会话锁存禁止续跑、固件独立读回仍使能，并连续 200 ms 有新鲜停稳反馈。
+健康 plugin 的 `hold_for_switch=true` 会冻结目标并持续发帧：MIT 读回 HOLD，POS_VEL 读回 TRACK 且原租约有效；Bridge 仍核验 boot/epoch、掩码、实际模式、来源/租约、速度能力及无故障状态。单独 TRACK 或保持标记不能证明停止。
+plugin 状态查询和独立 MCU 回读都必须晚于该会话首次保持请求；保持前仍未过期的 TRACK 缓存不能完成停止确认。重发保持请求不重置首次请求边界。
+异常锁存路径继续要求 plugin inhibited、固件 HOLD、租约已释放及允许的故障状态。MoveIt 执行失败/取消使用同样的独立保持与停稳证据结束任务。
+执行 Action 已返回失败时，保持造成的运动准入拒绝不会把该失败改记为取消；仍保留原 error_code，保持未确认超过 5 秒会显示 stop_failed 并保留任务。
+单独的服务 ACK、状态文字或输出关闭不构成此证据。无法核验时保留任务占用；该会话不能自动恢复旧轨迹。
+旧非受管直接轨迹的 `output_disabled` 终态保持兼容。显式用户 DISABLE 可将受管任务转为输出关闭核验，独立读回与旧轨迹消费/停稳检查通过后返回 `output_disabled`；取消与租约过期不能触发此转换。
+
+
+桌面原生 `start_arm_mode` 在 `mode="trajectory"` 时接受可选
+`trajectoryDrive:{mode:"MIT"|"POS_VEL",speedLimit:number}`，并要求 `supportConfirmed=true`。
+未知字段、非有限/非正速度、其他模式携带此选项会被拒绝。省略选项保持旧调用兼容；页面新入口发送显式选项。
+远端单次任务日志以 `ROBOT_CONSOLE_TRAJECTORY_RECEIPT=` 保存 `kind="trajectory_drive",schema_version=1`
+及上述模式身份字段；回执只表示远端步骤完成，原生还要核对同一连接中新鲜驱动读回和 active Controller 集合。
+该回执纳入原有任务编号与命令摘要绑定，重连/恢复仅查询，不重新执行切换。
+
+### Controller 接口读回与桌面刷新
+
+`controllers_info.controllers[]` 包含 `claimed_interfaces: string[]`，直接来自同一份 ListControllers 快照；空数组表示该 Controller 当前未占用命令接口，字段缺失表示旧版本未知。POS_VEL 桌面核验不将缺失字段视为空数组，任何 active effort 接口仍拒绝就绪。
+
+原生共享 Motion 观察读取 Bridge 缓存的周期为 100 ms（单个在途查询），不会触发额外 ROS Controller 查询或控制指令。驱动来源龄加原生缓存与 IPC 龄必须小于 500 ms；断线和缓存过期不续期。
+
+Model queries retain their existing three-second deadline. A timed-out or malformed `GetParameters` response leaves `position_motion_info` unavailable until a subsequent valid model response; no command is retried or resumed by this recovery. RGBD transport reliability follows the discovered publisher, but RCD1 capture age and 500 ms expiry semantics are unchanged.

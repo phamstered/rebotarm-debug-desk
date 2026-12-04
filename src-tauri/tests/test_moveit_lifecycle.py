@@ -188,5 +188,52 @@ class MoveitTests(unittest.TestCase):
         self.assertTrue(self.manager.file.exists())
 
 
+class ReadinessQueryTests(unittest.TestCase):
+    def probe(self):
+        probe = module.RosProbe.__new__(module.RosProbe)
+        probe.controllers = Mock()
+        probe.rclpy = Mock()
+        probe.node = Mock()
+        probe.controller_request = Mock()
+        return probe
+
+    def test_late_discovery_uses_same_client_and_never_guesses(self):
+        probe = self.probe()
+        probe.controllers.wait_for_service.side_effect = [False, True]
+        future = Mock()
+        future.done.return_value = True
+        future.exception.return_value = None
+        future.result.return_value.controller = []
+        probe.controllers.call_async.return_value = future
+        self.assertFalse(probe.gripper_enabled())
+        self.assertEqual(probe.controllers.call_async.call_count, 1)
+        self.assertEqual(probe.controllers.wait_for_service.call_count, 2)
+
+    def test_lost_reply_is_removed_before_bounded_retry(self):
+        probe = self.probe()
+        first, second = Mock(), Mock()
+        first.done.return_value = False
+        second.done.return_value = True
+        second.exception.return_value = None
+        second.result.return_value.controller = []
+        probe.controllers.call_async.side_effect = [first, second]
+        self.assertFalse(probe.gripper_enabled())
+        probe.controllers.remove_pending_request.assert_called_once_with(first)
+        first.cancel.assert_called_once()
+        self.assertEqual(probe.controllers.call_async.call_count, 2)
+
+    def test_missing_service_or_invalid_response_never_starts_planner(self):
+        probe = self.probe()
+        probe.controllers.wait_for_service.return_value = False
+        with self.assertRaisesRegex(ValueError, '不猜测'):
+            probe.gripper_enabled()
+        probe.controllers.call_async.assert_not_called()
+        probe.controllers.wait_for_service.return_value = True
+        probe.controllers.call_async.return_value.done.return_value = False
+        with self.assertRaisesRegex(ValueError, '10 秒预算'):
+            probe.gripper_enabled()
+        self.assertEqual(probe.controllers.call_async.call_count, 2)
+
+
 if __name__ == '__main__':
     unittest.main()

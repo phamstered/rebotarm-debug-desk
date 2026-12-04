@@ -72,7 +72,8 @@ describe("MotorControl legacy MIT", () => {
     fireEvent.change(screen.getByLabelText("Effort · Nm"), { target: { value: "1" } }); fireEvent.change(screen.getByLabelText("joint1 Position · rad"), { target: { value: "12" } });
     fireEvent.change(screen.getByLabelText("Velocity · rad/s"), { target: { value: "30" } }); fireEvent.change(screen.getByLabelText("Kp"), { target: { value: "80" } }); fireEvent.change(screen.getByLabelText("Kd"), { target: { value: "12" } }); arm(); start(); await flush();
     expect(bridge.command).not.toHaveBeenCalled();
-    expect(await terminalOutput("Motor")).toMatch(/超过页面目标范围/);
+    expect(screen.getByRole("alert")).toHaveTextContent("超过页面目标范围");
+    expect(screen.getByRole("button", {name: "开始控制"})).toBeDisabled();
     fireEvent.change(screen.getByLabelText("joint1 Position · rad"), { target: { value: "0.29" } }); arm(); start(); await flush();
     expect(bridge.command).toHaveBeenCalledWith(expect.objectContaining({ position: [0.29, 0, 0, 0, 0, 0, 0], velocity: 30, kp: 80, kd: 12, effort: 1 }));
   });
@@ -159,7 +160,9 @@ describe("MotorControl live model ranges", () => {
     fireEvent.change(screen.getByLabelText("joint1 Position · rad"), { target: { value: "0.6" } });
     expect(screen.getByLabelText("joint1 Position 滑块")).toBeDisabled();
     rerender(<MotorControl {...props} urdfXml={motorUrdf(urdfJoint("joint1", -0.1, 0.2))} />); await flush();
-    expect(screen.getByLabelText("joint1 Position 滑块")).toBeEnabled();
+    expect(screen.getByLabelText("joint1 Position 滑块")).toBeDisabled();
+    expect(screen.getByLabelText("joint1 Position · rad")).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("button", {name: "joint1 使用上限 0.19 rad"})).toBeEnabled();
     expect(screen.getByLabelText("joint1 行程 min")).toHaveValue("-0.09");
     expect(screen.getByLabelText("joint1 Position · rad")).toHaveValue("0.6");
     expect(screen.getByLabelText("joint1 选择控制")).toBeChecked();
@@ -253,7 +256,8 @@ describe("MotorControl live model ranges", () => {
     expect(screen.getByLabelText("joint1 行程 max")).toHaveValue("0.99");
     fireEvent.change(screen.getByLabelText("joint1 Position · rad"), { target: { value: "2" } });
     fireEvent.change(screen.getByLabelText("joint1 速度上限 · rad/s"), { target: { value: "0.2" } }); arm(); start("执行目标并保持"); await flush();
-    expect(await terminalOutput("Motor")).toMatch(/joint1 Position 超过页面目标范围/);
+    expect(screen.getByRole("alert")).toHaveTextContent("joint1 Position 超过页面目标范围");
+    expect(screen.getByRole("button", {name: "执行目标并保持"})).toBeDisabled();
     expect(bridge.command).not.toHaveBeenCalled(); expect(bridge.send).not.toHaveBeenCalled();
   });
 });
@@ -582,6 +586,21 @@ describe("Motor continuous retargeting", () => {
     expect(bridge.send).toHaveBeenLastCalledWith(expect.objectContaining({ position: [0.3, 0, 0, 0, 0, 0, 0], pos_vel: { velocity_limit: [0.4, 0, 0, 0, 0, 0, 0] } }));
   });
 
+  it("repairs a streaming draft without replacing the applied target until explicitly confirmed", async () => {
+    vi.useFakeTimers(); const { bridge } = await runningPos();
+    target("4"); arm();
+    expect(screen.getByRole("button", {name: "更新目标并保持"})).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", {name: "joint1 使用上限 2.99 rad"}));
+    expect(screen.getByLabelText("安全确认")).not.toBeChecked();
+    expect(screen.getByRole("button", {name: "更新目标并保持"})).toBeDisabled();
+    await act(async () => vi.advanceTimersByTimeAsync(100));
+    expect(bridge.send).toHaveBeenLastCalledWith(expect.objectContaining({position: [0.3, 0, 0, 0, 0, 0, 0]}));
+    arm(); update(); await flush();
+    expect(bridge.command).toHaveBeenLastCalledWith(expect.objectContaining({position: [2.99, 0, 0, 0, 0, 0, 0], lease_id: 9}));
+    expect(bridge.command.mock.calls.some(([p]) => p.mode === 3)).toBe(false);
+    expect(bridge.command.mock.calls.filter(([p]) => p.op === "motor_control_lease")).toHaveLength(1);
+  });
+
   it("selects a second axis with a different mode without changing or stopping the applied stream", async () => {
     vi.useFakeTimers(); const { bridge, running } = await runningPos();
     await act(async () => bridge.emit({ op: "motor_control_status", motor_control: { ...running, stamp_ns: "1300000000", control_modes: ["POS_VEL", ...Array(6).fill("MIT")] } }));
@@ -804,4 +823,78 @@ it('copies slight joint3 feedback overshoot into a bounded unarmed draft without
  expect(screen.getByLabelText('安全确认')).not.toBeChecked();
  expect(bridge.command).not.toHaveBeenCalled();
  expect(await terminalOutput('Motor')).toContain('目标草稿已调整至边界');
+});
+
+
+describe("Motor target draft admission", () => {
+  it.each(["MIT", "POS_VEL"] as const)("flags both zero-upper-bound targets and explicitly repairs %s drafts without publishing", async drive => {
+    const { bridge } = mount(bridgeDouble(capabilities({ control_modes: Array(7).fill(drive), position_min: Array(7).fill(-3.14), position_max: [2.8, 0, 0, 1.57, 1.57, 3.14, 0.5] })));
+    await flush();
+    if (drive === "POS_VEL") fireEvent.click(screen.getByRole("button", {name: drive}));
+    for (const axis of [2, 3]) {
+      select(axis);
+      fireEvent.change(screen.getByLabelText(`joint${axis} Position · rad`), {target: {value: "0.03"}});
+      if (drive === "POS_VEL") fireEvent.change(screen.getByLabelText(`joint${axis} 速度上限 · rad/s`), {target: {value: "0.2"}});
+      expect(screen.getByLabelText(`joint${axis} Position · rad`)).toHaveAttribute("aria-invalid", "true");
+      expect(screen.getByLabelText(`joint${axis} Position 滑块`)).toBeDisabled();
+    }
+    const button = screen.getByRole("button", {name: drive === "MIT" ? "开始控制" : "执行目标并保持"});
+    arm(); expect(button).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent("joint2 Position 超过页面目标范围");
+    fireEvent.click(screen.getByRole("button", {name: "joint2 使用上限 -0.01 rad"}));
+    expect(screen.getByLabelText("安全确认")).not.toBeChecked();
+    expect(screen.getByRole("alert")).toHaveTextContent("joint3 Position 超过页面目标范围");
+    fireEvent.click(screen.getByRole("button", {name: "joint3 使用上限 -0.01 rad"}));
+    for (const axis of [2, 3]) {
+      expect(screen.getByLabelText(`joint${axis} Position · rad`)).toHaveValue("-0.01");
+      expect(screen.getByLabelText(`joint${axis} Position · rad`)).toHaveAttribute("aria-invalid", "false");
+      expect(screen.getByLabelText(`joint${axis} Position 滑块`)).toBeEnabled();
+    }
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(button).toBeDisabled(); arm(); expect(button).toBeEnabled();
+    expect(bridge.command).not.toHaveBeenCalled(); expect(bridge.send).not.toHaveBeenCalled();
+  });
+
+  it("only gates selected TRACK targets and preserves drafts across HOLD", async () => {
+    mount(bridgeDouble(capabilities())); await flush(); select();
+    fireEvent.change(screen.getByLabelText("joint1 Position · rad"), {target: {value: "-4"}});
+    expect(screen.getByRole("button", {name: "joint1 使用下限 -2.99 rad"})).toBeVisible();
+    select(); select(2); arm();
+    expect(screen.getByRole("button", {name: "开始控制"})).toBeEnabled();
+    select(2); select();
+    fireEvent.change(screen.getByLabelText("执行状态"), {target: {value: "0"}});
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByLabelText("joint1 Position · rad")).toHaveValue("-4");
+    arm(); expect(screen.getByRole("button", {name: "保持当前位置"})).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("执行状态"), {target: {value: "1"}});
+    expect(screen.getByRole("alert")).toHaveTextContent("超过页面目标范围");
+  });
+});
+
+it("preserves firmware HOLD after lease expiry, fences targets and keeps explicit DISABLE", async () => {
+  vi.useFakeTimers();
+  const current = capabilities({ control_modes: Array(7).fill("POS_VEL") });
+  const { bridge, props, rerender } = mount(bridgeDouble(current)); await flush(); select();
+  fireEvent.click(screen.getByRole("button", { name: "POS_VEL" }));
+  fireEvent.change(screen.getByLabelText("joint1 Position · rad"), { target: { value: "0.3" } });
+  fireEvent.change(screen.getByLabelText("joint1 速度上限 · rad/s"), { target: { value: "0.2" } });
+  const leased = { ...current, owner_source_id: "5", lease_id: 9, selected_joint_mask: 1, stamp_ns: "1100000000" };
+  bridge.command.mockResolvedValueOnce({ op: "motor_control_lease_ack", motor_control: leased })
+    .mockResolvedValueOnce({ op: "motor_command_v2_ack", sequence: 42 });
+  arm(); start("执行目标并保持"); await flush();
+  await act(async () => vi.advanceTimersByTimeAsync(50));
+  const sent = bridge.send.mock.calls.length;
+  const held = { ...leased, stamp_ns: "1200000000", lease_id: 0, enabled_joint_mask: 1, disabled_verified: false, mode: 0 };
+  bridge.setCapabilities(held);
+  await act(async () => bridge.emit({ op: "error", message: "lease revoked", motor_control: held }));
+  expect(screen.getByText("租约失效 · 本地保持")).toBeVisible();
+  await act(async () => bridge.emit({ op: "error", message: "late command rejected" }));
+  await act(async () => vi.advanceTimersByTimeAsync(2100));
+  expect(bridge.send).toHaveBeenCalledTimes(sent);
+  expect(bridge.command).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("button", { name: "执行目标并保持" })).toBeDisabled();
+  rerender(<MotorControl {...props} active={false} />); await flush();
+  expect(bridge.command).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: "停止并 DISABLE" })); await flush();
+  expect(bridge.command).toHaveBeenLastCalledWith(expect.objectContaining({ op: "joint_command", mode: 3 }));
 });

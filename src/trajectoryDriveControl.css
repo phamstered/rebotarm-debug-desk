@@ -1,0 +1,11 @@
+.trajectory-drive-control { display: grid; gap: 8px; margin-top: 8px; }
+.trajectory-drive-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.trajectory-drive-toolbar label { display: flex; align-items: center; gap: 8px; }
+.trajectory-drive-toolbar select { min-width: 110px; height: 32px; padding: 4px 8px; color: #dcebf7; background: #0b1a24; border: 1px solid #294552; border-radius: 6px; font: inherit; }
+.trajectory-drive-toolbar input { width: 90px; height: 32px; }
+.trajectory-drive-control p { margin: 0; font-size: 12px; color: var(--muted, #90aab8); }
+.trajectory-drive-readback { font-variant-numeric: tabular-nums; }
+@media (max-width: 600px) {
+  .trajectory-drive-toolbar { align-items: flex-start; flex-direction: column; }
+  .trajectory-drive-control .toolbar-modal { max-width: calc(100vw - 24px); }
+}

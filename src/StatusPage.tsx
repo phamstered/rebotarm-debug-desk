@@ -1,6 +1,7 @@
-import { ControlNoticeBar } from "./ControlNoticeBar";
+import { useControlDiagnostics } from "./controlDiagnosticsLogic";
+import { useStableTrajectoryFeedback } from "./trajectoryDriveDisplayLogic";
+import { TrajectoryDriveControl, type TrajectoryDriveRequest } from "./TrajectoryDriveControl";
 import { useTerminalMessage } from "./terminalLogLogic";
-import { workflowSteps } from "./armModeWorkflowLogic";
 import { useControllerManager } from "./controllerManagerLogic";
 import { reconcileControlState, controlTaskReason } from "./controlStateLogic";
 import { useNativeTaskSnapshot } from "./nativeTaskSnapshotLogic";
@@ -15,6 +16,7 @@ import type {
   ArmModeStatus,
   ConnectionProfile,
   HardwareStatus,
+  TrajectoryDriveStatus,
   RosControlStatus,
   UsbProbeStatus,
 } from "./types";
@@ -153,6 +155,8 @@ export function StatusPage({
   vlaChunkSample,
   actionBusy = null,
   workflow = null,
+  trajectoryDrive,
+  onCheckProcesses,
   onCardAction,
   onQuickAction,
   onSaveTeachingPose,
@@ -160,7 +164,7 @@ export function StatusPage({
 }: {
   controlView?: boolean;
   controlActive?: boolean;
-  renderControl?: (presets: import("react").ReactNode, manager: ReturnType<typeof useControllerManager>, stateReason: string, notices: string[]) => import("react").ReactNode;
+  renderControl?: (presets: import("react").ReactNode, manager: ReturnType<typeof useControllerManager>, stateReason: string) => import("react").ReactNode;
   onManageControllers?: () => void;
   clockSync?: ClockStatus;
   stage: string;
@@ -186,21 +190,19 @@ export function StatusPage({
   actionBusy?: string | null;
   actionNotice?: string;
   workflow?: ArmWorkflow | null;
+  trajectoryDrive?: TrajectoryDriveStatus;
+  onCheckProcesses?: () => Promise<ArmModeStatus>;
   onClearHighlight?: () => void;
   onCardAction?: (action: StatusCardAction, card: StatusCardModel) => void;
   onSaveTeachingPose?: () => void;
-  onQuickAction?: (id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop") => void;
+  onQuickAction?: (id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop", drive?: TrajectoryDriveRequest) => void;
 }) {
   const managedView = controlView && Boolean(renderControl);
-  const manager = useControllerManager(profile, stage === "connected" && managedView, managedView && controlActive);
-  useEffect(() => {
-    if (managedView && controlActive && !actionBusy) void manager.refresh("background");
-  }, [managedView, controlActive, actionBusy, workflow?.stage]);
+  const manager = useControllerManager(profile, stage === "connected" && managedView, managedView && controlActive, false);
   const sharedTask = useNativeTaskSnapshot(controlView && nativeDesktop());
   const reconciled = reconcileControlState(manager.snapshot, manager.fresh, rosControl);
-  const observationReason = managedView ? reconciled.reason : "";
   const taskReason = sharedTask.error || (!sharedTask.loaded ? "正在核验共享任务状态" : controlTaskReason(sharedTask.task));
-  const modeBlock = taskReason || observationReason;
+  const modeBlock = taskReason || (rosControl?.supported === false ? "当前 Bridge 不支持 Controller 查询" : ""); // Native launch performs its own fresh command admission.
   const [selectedTab, setSelectedTab] = useState<StatusZoneId>(() => controlView ? "control" : statusZoneForCard(highlightCardId) ?? "connection");
   useEffect(() => {
     const zone = statusZoneForCard(highlightCardId);
@@ -212,8 +214,10 @@ export function StatusPage({
   const [supported, setSupported] = useState(false);
   useEffect(() => { setConfirmTeaching(false); setConfirmDisable(false); setSupported(false); }, [stage, profile.host, profile.rosDomainId, profile.rosSetupScript]);
   const controlStopped = Boolean(workflow && ["stop", "disable-stop"].includes(workflow.mode) && workflow.stage === "ready" && !workflow.failed && hardwareStatus?.mode === 3 && hardwareStatus?.fault_code === 0);
+  const displayFresh = useStableTrajectoryFeedback(trajectoryDrive, `${stage}:${profile.host}:${profile.rosDomainId}:${profile.rosSetupScript}`);
   const cards = buildStatusCards({
     clockSync,
+    trajectoryDrive: trajectoryDrive ? { ...trajectoryDrive, fresh: displayFresh } : undefined,
     controlStopped,
     stage,
     sshOk,
@@ -248,7 +252,7 @@ export function StatusPage({
   const presetEnvironment = activeMode === "teaching" ? Boolean(armMode?.teachingRunning) :
     activeMode === "teleop" ? Boolean(armMode?.teleopRunning && armMode.teleopOwnsRos2Control) :
     activeMode === "trajectory" || activeMode === "vla" ? Boolean(armMode?.trajectoryRunning && armMode.trajectoryOwnsRos2Control) : false;
-  const presetConfirmed = presetEnvironment && Boolean(rosControl?.controllers.some(c=>c.name === "gravity_compensation_controller" && c.state === "active"));
+  const presetConfirmed = presetEnvironment && (activeMode === "trajectory" && trajectoryDrive?.fresh && trajectoryDrive.managed && trajectoryDrive.ready || Boolean(rosControl?.controllers.some(c=>c.name === "gravity_compensation_controller" && c.state === "active")));
   const customCombination = (!managedView || reconciled.state === "ready") && controllerStatusFresh(rosControl) && !presetConfirmed && rosControl!.controllers.some(c=>c.state === "active") && !controlStopped;
   useEffect(() => { }, [activeMode, hardwareStatus?.mode, hardwareStatus?.fault_code]);
   const modeConfirmed = managedView ? reconciled.modeKnown : controllerStatusFresh(rosControl) || controlStopped;
@@ -267,16 +271,11 @@ export function StatusPage({
   });
 
   const targetAction = quickActions.find((action) => action.id === targetMode)!;
-  const controlNotices = controlView ? [...new Set([
-    stickyAlert && `${stickyAlert.title}：${stickyAlert.message}`,
-    modeBlock, targetAction.disabledReason,
-    workflow?.failed ? "控制操作失败，详细原因见底部 Terminal" : workflow?.running ? `正在执行：${workflowSteps(workflow.mode).find(step=>step.id===workflow.stage)?.label ?? "控制操作"}` : "",
-    returningSession ? "等待回零及 DISABLE 确认" : disabledSession ? "旧控制会话需要重建" : "",
-    ...cards.filter(card=>[activeMode,"ros2-control","ros-ready"].includes(card.id)).flatMap(card=>[card.failureReason ? `${card.title} 异常，详细原因见底部 Terminal` : "",card.warning]),
-  ].filter((value):value is string=>Boolean(value)))] : [];
+  const diagnostics = useControlDiagnostics(profile, stage === "connected", cards, onCheckProcesses,
+    managedView ? () => manager.refresh() : undefined);
   const content = (
     <main className="status-page">
-      {controlView && !managedView && <ControlNoticeBar messages={controlNotices}/> }
+
       {!controlView && <header className="status-page-header native-window-header">
         <div>
           <h1>Status</h1>
@@ -323,6 +322,7 @@ export function StatusPage({
         })}
       </div>}
       {controlView && !managedView && <ControlPageGuidance />}
+      {controlView && <ActionButton className="control-manual-check" disabled={stage !== "connected" || diagnostics.checking} onClick={()=>void diagnostics.check()}>{diagnostics.checking ? "检查中…" : "手动检查状态"}</ActionButton>}
       <div className="status-zones">
         {zones.map((zone) => {
           const isControl = zone.id === "control";
@@ -348,8 +348,10 @@ export function StatusPage({
                           onClick={() => setTargetMode(action.id as typeof targetMode)}>{action.label}{controlView && <small aria-hidden="true">{{teleop:"主臂跟随与重力补偿",trajectory:"轨迹执行与 MoveIt 规划",teaching:"手动拖动、阻尼与重力补偿",vla:"策略推理驱动的关节目标"}[action.id as "teleop"|"trajectory"|"teaching"|"vla"]}</small>}</button>
                       ))}
                     </div>
-                    <ActionButton type="button" className="status-quick-action primary" title={modeBlock || undefined} disabled={Boolean(modeBlock) || targetAction.disabled || activeMode === "teaching" || returningSession || (modeConfirmed && !modeConflict && !disabledSession && presetConfirmed && activeMode === targetMode)}
-                      onClick={() => { if (targetMode === "teaching") { setSupported(false); setConfirmTeaching(true); } else onQuickAction?.(targetMode); }}>{modeBlock ? "等待状态核验" : actionBusy ? "切换中…" : activeMode === "teaching" ? "请先支撑并退出示教" : returningSession ? "等待回零完成" : disabledSession ? "重建控制会话" : presetConfirmed && activeMode === targetMode && modeConfirmed && !modeConflict ? "当前模式已启用" : activeMode ? "切换模式（先回零）" : "启动所选模式"}</ActionButton>
+                    {targetMode === "trajectory" ? <TrajectoryDriveControl key={`${stage}:${profile.host}:${profile.rosDomainId}:${profile.rosSetupScript}`} actual={trajectoryDrive}
+                      disabledReason={modeBlock || targetAction.disabledReason || (actionBusy ? "切换中" : activeMode === "teaching" ? "请先支撑并退出示教" : returningSession ? "等待回零完成" : "")}
+                      onApply={request => onQuickAction?.("trajectory", request)} /> : <ActionButton type="button" className="status-quick-action primary" title={modeBlock || undefined} disabled={Boolean(modeBlock) || targetAction.disabled || activeMode === "teaching" || returningSession || (modeConfirmed && !modeConflict && !disabledSession && presetConfirmed && activeMode === targetMode)}
+                      onClick={() => { if (targetMode === "teaching") { setSupported(false); setConfirmTeaching(true); } else onQuickAction?.(targetMode); }}>{modeBlock ? "等待状态核验" : actionBusy ? "切换中…" : activeMode === "teaching" ? "请先支撑并退出示教" : returningSession ? "等待回零完成" : disabledSession ? "重建控制会话" : presetConfirmed && activeMode === targetMode && modeConfirmed && !modeConflict ? "当前模式已启用" : activeMode ? "切换模式（先回零）" : "启动所选模式"}</ActionButton>}
 
                   </div>
                   <div className="status-mode-stops">
@@ -373,7 +375,7 @@ export function StatusPage({
                   <ArmModeWorkflow workflow={workflow} logOnly />
                 </section>
               )}
-              <div
+              {!controlView && <div
                 className={`status-card-grid zone-${zone.id}${zone.primary ? " primary" : ""}`}
                 aria-label={`${zone.title} 卡片`}
               >
@@ -387,7 +389,7 @@ export function StatusPage({
                     compact={zone.id === "connection"}
                  />
                 ))}
-              </div>
+              </div>}
             </>
           );
 
@@ -399,10 +401,10 @@ export function StatusPage({
               hidden={!controlView && selectedTab !== zone.id}
               data-primary={zone.primary ? "true" : undefined}
             >
-              <header className="status-zone-title">
+              {!controlView && <header className="status-zone-title">
                 <h2>{zone.title}</h2>
                 {zone.primary && <span className="status-zone-badge">主区</span>}
-              </header>
+              </header>}
               {body}
             </section>
           );
@@ -429,5 +431,5 @@ export function StatusPage({
       </div>}
     </main>
   );
-  return controlView && renderControl ? renderControl(content, manager, observationReason, controlNotices) : content;
+  return controlView && renderControl ? renderControl(content, manager, "") : content;
 }

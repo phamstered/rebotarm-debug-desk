@@ -49,7 +49,7 @@ find_package(Threads REQUIRED)
 add_library(visual_pick STATIC src/visual_pick.cpp)
 target_include_directories(visual_pick PUBLIC include PRIVATE ${Boost_INCLUDE_DIRS})
 target_link_libraries(visual_pick PUBLIC Threads::Threads)
-add_executable(bridge_node src/bridge_node.cpp src/controller_registry.cpp src/joint4_calibration.cpp src/motor_control.cpp)
+add_executable(bridge_node src/bridge_node.cpp src/controller_registry.cpp src/trajectory_drive_registry.cpp src/joint4_calibration.cpp src/motor_control.cpp)
 target_link_libraries(bridge_node visual_pick rgb_target)
 target_link_libraries(bridge_node object_detection)
 target_include_directories(bridge_node PRIVATE include)
@@ -77,9 +77,22 @@ install(DIRECTORY config/ DESTINATION share/${PROJECT_NAME}/config)
 
 if(BUILD_TESTING)
   enable_testing()
+  # This test requires the additive v4 interface overlay (see docs/protocol.md).
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME motor_stop_retry_ros
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_motor_stop_retry_ros.py $<TARGET_FILE:bridge_node>)
+  set_tests_properties(motor_stop_retry_ros PROPERTIES
+    ENVIRONMENT "ROS_DOMAIN_ID=229;ROS_LOCALHOST_ONLY=1" TIMEOUT 30)
+  add_test(NAME masked_mit_ros
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_masked_mit_ros.py $<TARGET_FILE:bridge_node>)
+  set_tests_properties(masked_mit_ros PROPERTIES
+    ENVIRONMENT "ROS_DOMAIN_ID=228;ROS_LOCALHOST_ONLY=1" TIMEOUT 45)
   add_executable(test_motor_control_core test/test_motor_control_core.cpp)
   target_include_directories(test_motor_control_core PRIVATE include)
   add_test(NAME motor_control_core COMMAND test_motor_control_core)
+  add_executable(test_trajectory_drive_core test/test_trajectory_drive_core.cpp)
+  target_include_directories(test_trajectory_drive_core PRIVATE include)
+  add_test(NAME trajectory_drive_core COMMAND test_trajectory_drive_core)
 
   add_executable(test_joint4_task_core test/test_joint4_task_core.cpp)
   target_include_directories(test_joint4_task_core PRIVATE include)
@@ -114,6 +127,10 @@ if(BUILD_TESTING)
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_motor_control_ros.py $<TARGET_FILE:bridge_node>)
   set_tests_properties(motor_control_ros PROPERTIES
     ENVIRONMENT "ROS_DOMAIN_ID=227;ROS_LOCALHOST_ONLY=1" RUN_SERIAL TRUE TIMEOUT 90)
+  add_test(NAME motor_lease_hold_ros
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_motor_lease_hold_ros.py $<TARGET_FILE:bridge_node>)
+  set_tests_properties(motor_lease_hold_ros PROPERTIES
+    ENVIRONMENT "ROS_DOMAIN_ID=227;ROS_LOCALHOST_ONLY=1" RUN_SERIAL TRUE TIMEOUT 45)
   add_test(NAME motor_recovery_ros
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_motor_recovery_ros.py $<TARGET_FILE:bridge_node>)
   set_tests_properties(motor_recovery_ros PROPERTIES
@@ -175,6 +192,10 @@ if(BUILD_TESTING)
   add_test(NAME topic_json COMMAND test_topic_json)
   if(moveit_msgs_FOUND AND control_msgs_FOUND AND controller_manager_msgs_FOUND)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME trajectory_drive_ros
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_trajectory_drive_ros.py $<TARGET_FILE:bridge_node>)
+    set_tests_properties(trajectory_drive_ros PROPERTIES
+      ENVIRONMENT "ROS_DOMAIN_ID=212;ROS_LOCALHOST_ONLY=1" RUN_SERIAL TRUE TIMEOUT 120)
     find_package(controller_manager REQUIRED)
     find_package(joint_trajectory_controller REQUIRED)
     find_package(hardware_interface REQUIRED)
@@ -216,6 +237,10 @@ if(BUILD_TESTING)
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_rgbd_stream_ros.py $<TARGET_FILE:bridge_node>)
     set_tests_properties(rgbd_stream_ros PROPERTIES
       ENVIRONMENT "ROS_DOMAIN_ID=216;ROS_LOCALHOST_ONLY=1" RUN_SERIAL TRUE TIMEOUT 120)
+    add_test(NAME model_query_ros
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_model_query_ros.py $<TARGET_FILE:bridge_node>)
+    set_tests_properties(model_query_ros PROPERTIES
+      ENVIRONMENT "ROS_DOMAIN_ID=212;ROS_LOCALHOST_ONLY=1" RUN_SERIAL TRUE TIMEOUT 90)
     add_test(NAME controller_health_ros
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_controller_health_ros.py $<TARGET_FILE:bridge_node>)
     set_tests_properties(controller_health_ros PROPERTIES

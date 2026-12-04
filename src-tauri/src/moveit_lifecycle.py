@@ -84,13 +84,24 @@ class RosProbe:
                 and self.scene.service_is_ready())
 
     def gripper_enabled(self):
-        if not self.controllers.wait_for_service(timeout_sec=2):
-            raise ValueError('ControllerManager 不可用，拒绝猜测夹爪执行配置')
-        future = self.controllers.call_async(self.controller_request())
-        self.rclpy.spin_until_future_complete(self.node, future, timeout_sec=2)
-        if not future.done() or future.exception() is not None:
-            raise ValueError('ControllerManager 查询失败或超时，拒绝猜测夹爪执行配置')
-        return gripper_controller_enabled(future.result().controller)
+        # Launch has just created the Manager: DDS discovery and a read-only
+        # service response share one bounded budget, on the same client.
+        deadline = time.monotonic() + 10
+        for _ in range(2):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            if not self.controllers.wait_for_service(timeout_sec=min(5, remaining)):
+                continue
+            future = self.controllers.call_async(self.controller_request())
+            self.rclpy.spin_until_future_complete(
+                self.node, future, timeout_sec=min(3, max(0, deadline - time.monotonic())))
+            if future.done() and future.exception() is None and future.result() is not None:
+                return gripper_controller_enabled(future.result().controller)
+            # Never leave an abandoned request eligible to complete the next read.
+            self.controllers.remove_pending_request(future)
+            future.cancel()
+        raise ValueError('ControllerManager 只读查询超时（10 秒预算）；未启动 MoveIt，不猜测夹爪配置')
 
     def close(self):
         self.node.destroy_node()

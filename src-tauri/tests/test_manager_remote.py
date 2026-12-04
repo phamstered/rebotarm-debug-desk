@@ -170,4 +170,81 @@ class FeedbackTests(unittest.TestCase):
         ros.node.get_publishers_info_by_topic.return_value=[endpoint,endpoint]
         with self.assertRaisesRegex(ValueError,'Multiple'):ros.feedback_ready(expected)
 
+class QueryTests(unittest.TestCase):
+    def make_ros(self, outcomes):
+        now = [0.0]
+        class Future:
+            def __init__(self, value): self.value=value; self.canceled=False
+            def done(self): return self.value is not None or self.canceled
+            def result(self): return self.value
+            def cancel(self): self.canceled=True
+        client=Mock()
+        client.wait_for_service.return_value=True
+        client.call_async.side_effect=lambda request: Future(outcomes.pop(0))
+        ros=m.Ros.__new__(m.Ros);ros.read_clients={};ros.node=Mock()
+        ros.node.create_client.return_value=client
+        def spin(node,future,timeout_sec): now[0] += .01 if future.done() else timeout_sec
+        ros.rclpy=Obj(spin_until_future_complete=Mock(side_effect=spin))
+        return ros,client,now
+
+    def test_lost_read_response_retries_on_same_client_within_original_deadline(self):
+        ros,client,now=self.make_ros([None,Obj(controller=[]),Obj(controller=[])])
+        kind=type('ListControllers',(),{'Request':Mock(return_value=Obj())})
+        with patch.object(m.time,'monotonic',side_effect=lambda:now[0]):
+            self.assertEqual(ros.call(m.MANAGER+'/list_controllers',kind).controller,[])
+            ros.call(m.MANAGER+'/list_controllers',kind)
+        self.assertLessEqual(now[0],5)
+        self.assertEqual(client.call_async.call_count,3)
+        ros.node.create_client.assert_called_once()
+        client.remove_pending_request.assert_called_once()
+        self.assertTrue(client.remove_pending_request.call_args.args[0].canceled)
+        ros.node.destroy_client.assert_not_called()
+
+    def test_exhausted_read_is_unknown_state_not_an_unknown_mutation(self):
+        ros,client,now=self.make_ros([None,None])
+        kind=type('ListControllers',(),{'Request':Mock(return_value=Obj())})
+        with patch.object(m.time,'monotonic',side_effect=lambda:now[0]):
+            with self.assertRaisesRegex(m.ReadOnlyQueryError,'只读状态查询超时'):
+                ros.call(m.MANAGER+'/list_controllers',kind)
+        self.assertEqual(now[0],5)
+        self.assertEqual(client.call_async.call_count,2)
+        self.assertEqual(client.remove_pending_request.call_count,2)
+
+    def test_mutations_or_mismatched_service_types_never_replay(self):
+        for service,name in [('switch_controller','SwitchController'),('load_controller','LoadController'),
+                             ('configure_controller','ConfigureController'),('list_controllers','SwitchController'),
+                             ('set_hardware_component_state','SetHardwareComponentState')]:
+            ros,client,now=self.make_ros([None])
+            kind=type(name,(),{'Request':Mock(return_value=Obj())})
+            with self.assertRaisesRegex(TimeoutError,'result unknown; do not retry'):
+                ros.call(m.MANAGER+'/'+service,kind)
+            client.call_async.assert_called_once()
+            ros.node.destroy_client.assert_called_once_with(client)
+
+    def test_cold_start_recheck_is_bounded_and_not_repeated_on_later_queries(self):
+        import io
+        ros=Obj(snapshot=Mock(side_effect=m.ReadOnlyQueryError('unavailable')))
+        stream=io.StringIO('{"id":1}\n{"id":2}\n');output=io.StringIO()
+        with patch.object(m.sys,'stdin',stream),patch.object(m.sys,'stdout',output),patch.object(m.select,'select',return_value=([stream],[],[])):
+            m.observe(ros)
+        self.assertEqual(ros.snapshot.call_count,3)
+        self.assertEqual([json.loads(s) for s in output.getvalue().splitlines()],
+                         [{'id':1,'error':'unavailable'},{'id':2,'error':'unavailable'}])
+
+    def test_read_worker_only_accepts_ids_and_keeps_read_errors_recoverable(self):
+        import io
+        ros=Obj(snapshot=Mock(side_effect=[m.ReadOnlyQueryError('cold'),{'available':True},m.ReadOnlyQueryError('timeout')]))
+        stream=io.StringIO('{"id":1}\n{"id":2}\n')
+        output=io.StringIO()
+        with patch.object(m.sys,'stdin',stream),patch.object(m.sys,'stdout',output),patch.object(m.select,'select',return_value=([stream],[],[])):
+            m.observe(ros)
+        self.assertEqual([json.loads(s) for s in output.getvalue().splitlines()],
+                         [{'id':1,'snapshot':{'available':True}},{'id':2,'error':'timeout'}])
+        self.assertEqual(ros.snapshot.call_count,3)
+        for value in [{'id':1,'action':'stop'},{'action':'load'},{'id':True},{'id':-1}]:
+            stream=io.StringIO(json.dumps(value)+'\n');ros.snapshot.reset_mock()
+            with patch.object(m.sys,'stdin',stream),patch.object(m.select,'select',return_value=([stream],[],[])):
+                with self.assertRaises(ValueError):m.observe(ros)
+            ros.snapshot.assert_not_called()
+
 if __name__=='__main__':unittest.main()

@@ -1,4 +1,5 @@
 #include "easy_debug_bridge/position_motion.hpp"
+#include "easy_debug_bridge/trajectory_drive_registry.hpp"
 #include "easy_debug_bridge/trajectory_task_protocol.hpp"
 #include "easy_debug_bridge/direct_trajectory_validation.hpp"
 #include "easy_debug_bridge/position_motion_model.hpp"
@@ -12,7 +13,7 @@
 #include "easy_debug_bridge/tcp_pose_model.hpp"
 #include <shape_msgs/msg/solid_primitive.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
-#include <rclcpp/parameter_client.hpp>
+#include <rcl_interfaces/srv/get_parameters.hpp>
 #include <moveit_msgs/action/move_group.hpp>
 #include <moveit_msgs/action/execute_trajectory.hpp>
 #include "easy_debug_bridge/controller_registry.hpp"
@@ -108,18 +109,18 @@ struct PositionMotion::Impl {
     std::string result, error;
   };
   struct Motion {
-    uint64_t owner{}; std::string id, label, phase{"validating"}, message;
+    uint64_t owner{}; std::string id, label, phase{"validating"}, message, drive_identity;
     uint64_t clock_generation{};
     std::vector<double> target; PositionMotionModel model;
     std::vector<double> velocity_limits, acceleration_limits;
-    bool gripper{false}, plan_only{false}, tcp{false}; TcpPoseModel tcp_model; TcpPose tcp_target;
+    bool gripper{false}, plan_only{false}, tcp{false}, drive_managed{false}, execution_sent{false}; TcpPoseModel tcp_model; TcpPose tcp_target;
     GripperCalibration calibration; Send send; Handle::SharedPtr handle;
     ExecuteHandle::SharedPtr execution_handle;
     std::vector<size_t> held_axes;
     double duration{0}, recommended_duration{0};
     std::string validation_stage;
     Clock::time_point started{Clock::now()}, lease_at{Clock::now()}, result_at{}, settled_at{}, cancel_at{};
-    bool cancel_requested{false}, terminal{false}, no_motion{false};
+    bool cancel_requested{false}, terminal{false}, no_motion{false}, explicit_disable{false};
     int code{0}; bool failed_result{false}, planning_finished{false};
     std::shared_ptr<GroupRun> group;
     std::vector<double> hold_reference;
@@ -143,8 +144,9 @@ struct PositionMotion::Impl {
   Send direct_send;
   PositionMotionModel direct_model;
   GripperCalibration direct_calibration;
-  std::string direct_model_signature, direct_last_phase;
+  std::string direct_model_signature, direct_last_phase, direct_drive_identity;
   bool direct_gripper{false};
+  Clock::time_point direct_hold_requested{};
   rclcpp::Publisher<trajectory_msgs::msg::JointTrajectory>::SharedPtr arm_trajectory, gripper_trajectory;
   std::atomic<int64_t> rgb_stopped_until{0};
   Clock::time_point rgb_stopped_since{}, rgb_stopped_sample{};
@@ -153,7 +155,10 @@ struct PositionMotion::Impl {
   double start_tolerance{.01};
   std::vector<double> velocity_limits, acceleration_limits;
   std::shared_ptr<ControllerRegistry> controller_registry;
-  std::shared_ptr<rclcpp::AsyncParametersClient> parameters;
+  std::shared_ptr<TrajectoryDriveRegistry> drive_registry;
+  using ModelParameters = rcl_interfaces::srv::GetParameters;
+  rclcpp::Client<ModelParameters>::SharedPtr parameters;
+  int64_t model_request_id{};
   rclcpp::Subscription<Joints>::SharedPtr joints_sub, broadcaster_sub;
   rclcpp::Subscription<State>::SharedPtr state_sub, gripper_state_sub;
   rclcpp::Subscription<Hardware>::SharedPtr hardware_sub;
@@ -183,8 +188,8 @@ struct PositionMotion::Impl {
   std::shared_ptr<Motion> current;
   std::deque<std::pair<std::string, uint64_t>> seen;
 
-  Impl(rclcpp::Node &n, const std::string &joint_topic, const std::string &status_topic, std::shared_ptr<ControllerRegistry> registry, Disable disable)
-      : node(n), disable_output(std::move(disable)), controller_registry(std::move(registry)) {
+  Impl(rclcpp::Node &n, const std::string &joint_topic, const std::string &status_topic, std::shared_ptr<ControllerRegistry> registry, std::shared_ptr<TrajectoryDriveRegistry> drive, Disable disable)
+      : node(n), disable_output(std::move(disable)), controller_registry(std::move(registry)), drive_registry(std::move(drive)) {
     callback_group = controller_registry->callback_group();
     arm_trajectory=node.create_publisher<trajectory_msgs::msg::JointTrajectory>("/"+controller+"/joint_trajectory",rclcpp::QoS(10));
     gripper_trajectory=node.create_publisher<trajectory_msgs::msg::JointTrajectory>("/"+gripper_controller+"/joint_trajectory",rclcpp::QoS(10));
@@ -192,7 +197,7 @@ struct PositionMotion::Impl {
         node.get_node_logging_interface(), node.get_node_waitables_interface(), "/move_action", callback_group);
     execute_action = rclcpp_action::create_client<Execute>(node.get_node_base_interface(), node.get_node_graph_interface(),
         node.get_node_logging_interface(), node.get_node_waitables_interface(), "/execute_trajectory", callback_group);
-    parameters = std::make_shared<rclcpp::AsyncParametersClient>(&node, "/move_group", rmw_qos_profile_parameters, callback_group);
+    parameters = node.create_client<ModelParameters>("/move_group/get_parameters", rmw_qos_profile_parameters, callback_group);
     const auto qos = rclcpp::QoS(10).best_effort();
     rclcpp::SubscriptionOptions options; options.callback_group = callback_group;
     joints_sub = node.create_subscription<Joints>(joint_topic, qos, [this](Joints::ConstSharedPtr m) {
@@ -321,17 +326,24 @@ struct PositionMotion::Impl {
   void poll_model() {
     if (model_pending) {
       if (fresh(model_request_at, 3)) return;
+      parameters->remove_pending_request(model_request_id);
+      ++model_generation;  // A queued late reply cannot make an expired model fresh.
       model_pending = false; model_error = "MoveIt 模型查询超时"; model_at = {};
-      parameters = std::make_shared<rclcpp::AsyncParametersClient>(&node, "/move_group", rmw_qos_profile_parameters, callback_group);
     }
     if (!parameters->service_is_ready()) return;
     model_pending = true; model_request_at = Clock::now();
     const auto generation = ++model_generation;
-    parameters->get_parameters(model_keys(), [this, generation](std::shared_future<std::vector<rclcpp::Parameter>> future) {
+    auto request = std::make_shared<ModelParameters::Request>();
+    request->names = model_keys();
+    const auto pending = parameters->async_send_request(request, [this, generation, names = request->names](rclcpp::Client<ModelParameters>::SharedFuture future) {
       if (generation != model_generation) return;
       model_pending = false;
       try {
-        auto p = future.get();
+        const auto response = future.get();
+        if (response->values.size() != names.size()) throw std::runtime_error("MoveIt 参数响应长度不匹配");
+        std::vector<rclcpp::Parameter> p;
+        for (size_t i = 0; i < names.size(); ++i)
+          p.emplace_back(names[i], rclcpp::ParameterValue(response->values[i]));
         if (p.size() != 44 || p[2].as_bool()) throw std::runtime_error("MoveIt 必须配置 moveit_manage_controllers=false");
         const auto configured_controllers = p[3].as_string_array();
         const bool includes_gripper = same_motion_joints(configured_controllers, {controller, gripper_controller});
@@ -373,6 +385,7 @@ struct PositionMotion::Impl {
         model = std::move(parsed); model_signature = std::move(signature); model_urdf = p[0].as_string(); model_error.clear(); model_at = Clock::now();
       } catch (const std::exception &e) { model_error = std::string("MoveIt 配置不可用：") + e.what(); model_at = {}; }
     });
+    model_request_id = pending.request_id;
   }
   std::string controller_readiness() const {
     const auto latest = controller_registry->snapshot();
@@ -398,6 +411,8 @@ struct PositionMotion::Impl {
   }
   std::string readiness(bool starting = true, bool planner = true) {
     poll_controllers();
+    const auto drive_reason = drive_registry->snapshot().error(0x3f);
+    if (!drive_reason.empty()) return drive_reason;
     if (planner && !action->action_server_is_ready()) return "MoveIt /move_action 未启动，请启动 real_move_group.launch.py";
     if (!fresh(model_at, 10) || !model_error.empty()) return model_error.empty() ? "MoveIt 模型信息已过期" : model_error;
     const auto controller_reason = controller_readiness();
@@ -425,6 +440,8 @@ struct PositionMotion::Impl {
   std::string gripper_readiness(bool starting = true, bool planner = true) {
     poll_controllers();
     const auto registry_reason = controller_readiness(); if (!registry_reason.empty()) return registry_reason;
+    const auto drive_reason = drive_registry->snapshot().error(0x40);
+    if (!drive_reason.empty()) return drive_reason;
     if (planner && !execute_action->action_server_is_ready()) return "MoveIt /execute_trajectory 未启动";
     if (!gripper_supported || !fresh(model_at, 10) || !model_error.empty()) return gripper_error.empty() ? "夹爪模型已过期" : gripper_error;
     if (!gripper_controller_active || !fresh(controller_at, ControllerHealthPoll::validity_seconds)) return "夹爪轨迹控制器未激活或未认领 position+velocity 接口";
@@ -469,6 +486,7 @@ struct PositionMotion::Impl {
   void cancel(const std::shared_ptr<Motion> &m, const std::string &message) {
     if (m->terminal || m->cancel_requested) return;
     m->cancel_requested = true; m->cancel_at = Clock::now();
+    if (m->drive_managed && m->execution_sent && !m->explicit_disable) drive_registry->request_hold(m->drive_identity);
     if (m->capture_job) m->capture_job->canceled.store(true);
     m->capture_sub.reset();
     m->settled_at = {};
@@ -552,7 +570,17 @@ struct PositionMotion::Impl {
     m->velocity_limits = has_arm ? velocity_limits : std::vector<double>{};
     m->acceleration_limits = has_arm ? acceleration_limits : std::vector<double>{};
     if (has_gripper) { m->velocity_limits.push_back(gripper_velocity_limit); m->acceleration_limits.push_back(gripper_acceleration_limit); }
-    m->send = r.send; m->duration = duration; m->plan_only = bool(group) || duration > 0 || has_gripper || bool(pose_field);
+    const auto drive = drive_registry->snapshot();
+    const auto drive_error = drive.error((has_arm ? 0x3f : 0) | (has_gripper ? 0x40 : 0));
+    if (!drive_error.empty()) throw std::runtime_error(drive_error);
+    m->drive_identity = drive.identity();
+    m->drive_managed = drive.drive.have && drive.drive.runtime.managed;
+    m->velocity_limits = drive.drive.velocity_limits(m->model.joint_names, m->velocity_limits, m->calibration.scale);
+    m->send = r.send; m->duration = duration;
+    // POS_VEL plans always pass through continuous-spline validation/retiming
+    // with the firmware motor cap converted to robot joint units.
+    m->plan_only = bool(group) || duration > 0 || has_gripper || bool(pose_field) ||
+        (drive.drive.have && drive.drive.runtime.managed);
     m->tcp = bool(pose_field); m->tcp_model = std::move(pose_model); m->tcp_target = pose_target;
     if (m->plan_only && !execute_action->action_server_is_ready()) throw std::runtime_error("MoveIt /execute_trajectory 未启动");
     if (group && current && current->group == group) m->lease_at = current->lease_at;
@@ -687,7 +715,9 @@ struct PositionMotion::Impl {
       m->result_at = Clock::now(); m->code = error_code;
       if (m->cancel_requested) { update(m, "stopping", "MoveIt 已返回，等待关节停稳"); return; }
       if (code != rclcpp_action::ResultCode::SUCCEEDED || m->code != 1) {
-        m->failed_result = true; update(m, "stopping", "MoveIt 规划/执行失败，error_code=" + std::to_string(m->code) + "；等待停稳确认"); return;
+        m->failed_result = true;
+        if (m->drive_managed && m->execution_sent) drive_registry->request_hold(m->drive_identity);
+        update(m, "stopping", "MoveIt 规划/执行失败，error_code=" + std::to_string(m->code) + "；等待停稳确认"); return;
       }
       update(m, "verifying", "执行 Action 成功，正在核对实际到位反馈");
   }
@@ -722,6 +752,8 @@ struct PositionMotion::Impl {
     }
     const auto reason = readiness();
     if (!reason.empty()) throw std::runtime_error(reason);
+    if (drive_registry->snapshot().identity() != m->drive_identity)
+      throw std::runtime_error("规划期间轨迹驱动会话已改变，未执行旧轨迹");
     if (clock_snapshot().generation != m->clock_generation)
       throw std::runtime_error("规划期间时钟基准改变，未执行旧时间基准的轨迹");
     if (!fresh(m->lease_at, 5)) throw std::runtime_error("会话心跳已过期，未执行规划轨迹");
@@ -846,6 +878,11 @@ struct PositionMotion::Impl {
     };
     log(m->owner, m->id, "dispatch", "ExecuteTrajectory points=" + std::to_string(points.size()) + " duration_s=" + std::to_string(m->duration));
     update(m, "planning", "规划完成，等待 MoveIt 执行调整后的完整轨迹");
+    const auto dispatch_drive = drive_registry->snapshot();
+    const auto dispatch_error = dispatch_drive.error(m->gripper ? (m->model.joint_names.size() > 1 ? 127 : 64) : 63);
+    if (!dispatch_error.empty() || dispatch_drive.identity() != m->drive_identity)
+      throw std::runtime_error(dispatch_error.empty() ? "执行前驱动会话已变化" : dispatch_error);
+    m->execution_sent = true; // A submission exception is uncertain publication.
     try { execute_action->async_send_goal(goal, options); }
     catch (const std::exception &e) {
       m->cancel_requested = true; m->cancel_at = Clock::now();
@@ -1080,7 +1117,11 @@ struct PositionMotion::Impl {
       if (ns<=0 || ns>ros_now || ros_now-ns>=1000000000LL)
         throw std::runtime_error("直接轨迹源时间戳缺失、超前或已过期");
     }
-    const auto vmax=gripper ? std::vector<double>{gripper_velocity_limit} : velocity_limits;
+    const auto drive = drive_registry->snapshot();
+    const auto drive_error = drive.error(gripper ? 0x40 : 0x3f);
+    if (!drive_error.empty()) throw std::runtime_error(drive_error);
+    const auto vmax=drive.drive.velocity_limits(command.joint_names,
+        gripper ? std::vector<double>{gripper_velocity_limit} : velocity_limits, gripper_calibration.scale);
     const auto amax=gripper ? std::vector<double>{gripper_acceleration_limit} : acceleration_limits;
     for (const auto *seed:{&feedback.actual,&feedback.desired}) {
       validate_direct_trajectory(command,checked_model,
@@ -1099,8 +1140,10 @@ struct PositionMotion::Impl {
       message.points.push_back(std::move(out));
     }
     std::vector<TrajectoryTaskCore::Limits> tolerances(command.joint_names.size(),{gripper ? .001 : .01,gripper ? .001 : .02});
-    direct.reserve(r.owner,id,command,tolerances,clock_snapshot().generation,Clock::now());
+    direct.reserve(r.owner,id,command,tolerances,clock_snapshot().generation,Clock::now(),drive.drive.have && drive.drive.runtime.managed);
+    direct_hold_requested={};
     direct_model=checked_model;direct_calibration=gripper_calibration;direct_model_signature=model_signature;
+    direct_drive_identity=drive.identity();
     direct_gripper=gripper;direct_send=r.send;direct_last_phase.clear();in_direct.store(true);
     try {
       // DISABLE / disconnect / cancel revokes queued starts under this same
@@ -1110,6 +1153,10 @@ struct PositionMotion::Impl {
       // A nonzero publication stamp lets transport/update latency shorten
       // the seed-to-first-point interval in JTC. Zero starts at consumption.
       // Keep a separate publication clock baseline for terminal correlation.
+      const auto final_drive = drive_registry->snapshot();
+      const auto final_reason = final_drive.error(gripper ? 0x40 : 0x3f);
+      if (!final_reason.empty() || final_drive.identity() != direct_drive_identity)
+        throw std::runtime_error(final_reason.empty() ? "发布前轨迹驱动会话改变" : final_reason);
       message.header.stamp.sec=0;message.header.stamp.nanosec=0;
       direct.sending(id,node.now().nanoseconds(),Clock::now());
       publisher->publish(message);
@@ -1148,6 +1195,7 @@ struct PositionMotion::Impl {
     if (!task.stopping) {
       auto reason=readiness(false,false);
       if (reason.empty() && direct_gripper) reason=gripper_readiness(false,false);
+      if (drive_registry->snapshot().identity()!=direct_drive_identity) reason="直接轨迹期间驱动会话发生变化";
       if (model_signature!=direct_model_signature) reason="直接轨迹期间模型发生变化";
       if (!reason.empty()) {direct.cancel(task.id);log(task.owner,task.id,"trajectory_stopping",reason,"warn");}
     }
@@ -1159,7 +1207,14 @@ struct PositionMotion::Impl {
         direct.disabled_sent(task.id,sequence,at,source_stamp(hardware.header.stamp),source_stamp(joints.header.stamp),source_stamp(feedback.header.stamp));
       } catch (const std::exception &e) {log(task.owner,task.id,"trajectory_disable",e.what(),"error");}
     }
+    const auto drive = drive_registry->snapshot();
+    if (task.stopping && task.hold_on_stop &&
+        (direct_hold_requested == Clock::time_point{} || at - direct_hold_requested >= std::chrono::seconds(1))) {
+      drive_registry->request_hold(direct_drive_identity); direct_hold_requested = at;
+      log(task.owner,task.id,"trajectory_hold","请求 plugin 中断轨迹并保持；等待独立反馈核验","warn");
+    }
     TrajectoryTaskCore::Feedback f;
+    f.hold_confirmed = drive.identity() == direct_drive_identity && drive.holding();
     const auto sync=clock_snapshot();f.ros_now=node.now().nanoseconds();f.clock_valid=sync.healthy();f.clock_epoch=sync.generation;
     f.reference={source_stamp(feedback.header.stamp),received,feedback.joint_names,feedback.desired.positions,feedback.desired.velocities};
     const auto &elapsed=feedback.desired.time_from_start;
@@ -1182,7 +1237,14 @@ struct PositionMotion::Impl {
     }
   }
   void process(const Request &r) {
-    if (r.disconnect) { direct.lost(r.owner); if (current && (r.owner == 0 || current->owner == r.owner)) cancel(current, r.owner == 0 ? "已请求 DISABLE，取消点位运动" : "连接已断开，已请求取消"); return; }
+    if (r.disconnect) {
+      if (r.owner == 0) direct.explicit_disable(); else direct.lost(r.owner);
+      if (current && (r.owner == 0 || current->owner == r.owner)) {
+        if (r.owner == 0) current->explicit_disable = true;
+        cancel(current, r.owner == 0 ? "已请求 DISABLE，取消点位运动" : "连接已断开，已请求取消");
+      }
+      return;
+    }
     if (r.revoked && r.revoked->load()) throw std::runtime_error("运动请求已在执行前撤销");
     const auto op = r.data.get<std::string>("op", "");
     if (op=="trajectory_command") {direct_start(r);return;}
@@ -1236,6 +1298,7 @@ struct PositionMotion::Impl {
           ",\"available\":" + (reason.empty() ? "true" : "false") + ",\"message\":" + quote(reason) +
           ",\"joint_rotation_supported\":true,\"joint_targets_supported\":true,\"motion_duration_supported\":true,\"tcp_pose_supported\":true,\"motion_group_supported\":true,\"motion_capture_supported\":true" +
           ",\"position_error_check_enforced\":false" +
+          ",\"trajectory_drive\":" + drive_registry->snapshot().json() +
           ",\"motion_duration_message\":" + quote(execute_action->action_server_is_ready() ? "" : "MoveIt /execute_trajectory 未启动") +
           ",\"command_id\":" + quote(current && current->owner == r.owner ? current->id : "") +
           ",\"busy\":" + ((current && !current->terminal) ? "true" : "false") +
@@ -1310,8 +1373,13 @@ struct PositionMotion::Impl {
     direct_tick();
     const auto m = current;
     if (!m || m->terminal) return;
-    if (!m->cancel_requested) {
+    if ((m->cancel_requested || m->failed_result) && m->drive_managed && m->execution_sent && !m->explicit_disable)
+      drive_registry->request_hold(m->drive_identity);
+    // A failed action is already stopping. Its requested frozen hold correctly
+    // rejects motion admission; do not relabel that failure as a cancellation.
+    if (!m->cancel_requested && !m->failed_result) {
       auto reason = readiness(false);
+      if (reason.empty() && drive_registry->snapshot().identity() != m->drive_identity) reason = "运动期间轨迹驱动会话已改变";
       if (reason.empty() && clock_snapshot().generation != m->clock_generation) reason = "运动期间时钟基准改变";
       if (reason.empty() && m->gripper) reason = gripper_readiness(false);
       if (reason.empty() && m->group && m->group->spec.uses_gripper) reason = gripper_readiness(false);
@@ -1322,9 +1390,10 @@ struct PositionMotion::Impl {
       }
       if (!fresh(m->lease_at, 5)) cancel(m, "会话心跳超过 5 秒，已请求取消");
     }
-    if (m->cancel_requested && !fresh(m->cancel_at, 5) && m->phase != "stop_failed")
+    if (((m->cancel_requested && !fresh(m->cancel_at, 5)) ||
+         (m->failed_result && !fresh(m->result_at, 5))) && m->phase != "stop_failed")
       update(m, "stop_failed", "停止未确认；保留控制进程，请检查现场并使用既有安全停机入口");
-    if (at_group_boundary(m) && !m->cancel_requested) {
+    if (at_group_boundary(m) && !m->cancel_requested && !m->failed_result) {
       try { group_wait(m); } catch (const std::exception &e) { m->group->failed = true; cancel(m, e.what()); }
       return;
     }
@@ -1343,7 +1412,11 @@ struct PositionMotion::Impl {
         pose_reached = tcp_pose_position_error(measured_pose, m->tcp_target) <= .005 && tcp_pose_orientation_error(measured_pose, m->tcp_target) <= .02;
       }
       const bool reached = stopped && pose_reached && (!m->no_motion || gripper_no_motion_reached(m->model, m->target, actual)) && motion_completion_stopped(m->model.joint_names, actual, velocity);
-      if (((m->cancel_requested || m->failed_result) && stopped) || (m->phase == "verifying" && reached)) {
+      const auto stop_drive = drive_registry->snapshot();
+      const bool held_after_cancel = !(m->cancel_requested || m->failed_result) || !m->drive_managed || !m->execution_sent ||
+          (m->explicit_disable ? stop_drive.firmware.fresh(stop_drive.at) && stop_drive.firmware.status.disabled() && hardware.mode == 3 :
+           stop_drive.identity() == m->drive_identity && stop_drive.holding());
+      if (((m->cancel_requested || m->failed_result) && stopped && held_after_cancel) || (m->phase == "verifying" && reached)) {
         if (m->settled_at == Clock::time_point{}) m->settled_at = Clock::now();
         if (!fresh(m->settled_at, 0.2)) {
           log(m->owner, m->id, "feedback", "target=" + numbers(m->target) + " actual=" + numbers(actual) + " velocity=" + numbers(velocity));
@@ -1361,7 +1434,7 @@ struct PositionMotion::Impl {
         }
       } else {
         m->settled_at = {};
-        if (!m->cancel_requested && !fresh(m->result_at, 3)) {
+        if (!m->cancel_requested && !m->failed_result && !fresh(m->result_at, 3)) {
           m->failed_result = true;
           if (stopped) update(m, "stopping", "执行已结束但目标误差超限，正在确认停稳");
           else cancel(m, "Action 已结束但仍未停稳，请检查现场停止状态");
@@ -1371,8 +1444,8 @@ struct PositionMotion::Impl {
   }
 };
 
-PositionMotion::PositionMotion(rclcpp::Node &n, const std::string &joints, const std::string &status, std::shared_ptr<ControllerRegistry> controllers, Disable disable)
-    : impl_(std::make_unique<Impl>(n, joints, status, std::move(controllers),std::move(disable))) {}
+PositionMotion::PositionMotion(rclcpp::Node &n, const std::string &joints, const std::string &status, std::shared_ptr<ControllerRegistry> controllers, std::shared_ptr<TrajectoryDriveRegistry> drive, Disable disable)
+    : impl_(std::make_unique<Impl>(n, joints, status, std::move(controllers),std::move(drive),std::move(disable))) {}
 PositionMotion::~PositionMotion() = default;
 void PositionMotion::request(uint64_t owner, const Tree &data, Send send, const std::string &admission_error) {
   std::lock_guard<std::mutex> lock(impl_->queue_mutex);

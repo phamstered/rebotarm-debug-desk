@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { arrivalSatisfied, checkAckWindow, settings, joint1Range, makePlan, checkCaps, checkWire, command, stopped, run } from './motor-joint1-e2e.mjs';
+import { arrivalSatisfied, checkAckWindow, settings, joint1Range, makePlan, checkCaps, checkWire, command, stopped, stop, run } from './motor-joint1-e2e.mjs';
 test('arrival uses inclusive 0.01 rad and 0.01 rad/s, not the old 0.03 rad band', () => {
   for (const q of [-0.01, 0, 0.01]) assert.ok(arrivalSatisfied(q, 0, 0.01));
   assert.ok(arrivalSatisfied(0.31,0.3,0));
@@ -11,7 +11,7 @@ test('arrival uses inclusive 0.01 rad and 0.01 rad/s, not the old 0.03 rad band'
   for (const [q,v] of [[0.010001,0],[-0.010001,0],[0.019,0],[0,0.010001],[0,-0.010001],[NaN,0],[0,Infinity]]) assert.equal(arrivalSatisfied(q,0,v),false);
 });
 const xml = '<robot name="test"><joint name="joint1" type="revolute"><limit lower="-2.8" upper="2.8" velocity="1"/></joint><ros2_control><joint name="joint1"/></ros2_control></robot>';
-const caps = () => ({ supported: true, fresh: true, age_ms: 250, protocol_version: 3, boot_id: '1', control_epoch: 1, stamp_ns: '1', source_id: '2', owner_source_id: '0', lease_id: 0, selected_joint_mask: 0, enabled_joint_mask: 0, verified_joint_mask: 127, pos_vel_supported_mask: 127, mode: 3, fault_code: 0, error_code: 0, reject_code: 0, disabled_verified: true, switching: false, control_modes: Array(7).fill('MIT'), position_min: [-2.7], position_max: [2.7], velocity_limit_max: [1], last_command_sequence: 0 });
+const caps = () => ({ supported: true, fresh: true, age_ms: 250, protocol_version: 4, boot_id: '1', control_epoch: 1, stamp_ns: '1', source_id: '2', owner_source_id: '0', lease_id: 0, selected_joint_mask: 0, enabled_joint_mask: 0, verified_joint_mask: 127, pos_vel_supported_mask: 127, mode: 3, fault_code: 0, error_code: 0, reject_code: 0, disabled_verified: true, switching: false, control_modes: Array(7).fill('MIT'), position_min: [-2.7], position_max: [2.7], velocity_limit_max: [1], last_command_sequence: 0 });
 test('only direct joint1 URDF limits intersect firmware; malformed/model ambiguity fails closed', () => {
   assert.deepEqual(joint1Range(xml, caps()), { min: -2.7, max: 2.7, velocity: 0.1, urdf: { min: -2.8, max: 2.8, velocity: 1 } });
   for (const bad of [xml.replace('lower="-2.8"', ''), xml.replace('upper="2.8"', 'upper="NaN"'), xml.replace('revolute', 'continuous'), xml.replace('</joint>', '<mimic joint="joint2"/></joint>'), xml.replace('</robot>', '<joint name="joint1" type="revolute"/></robot>'), '<robot>']) assert.throws(() => joint1Range(bad, caps()));
@@ -39,7 +39,10 @@ test('freshness, fault, reboot and other enabled axes stop admission', () => {
 });
 test('observed ROS frames detect any non-joint1 channel and nonzero DISABLE', () => {
   const frame = { mode: 1, position: [0.2,0,0,0,0,0,0], velocity: Array(7).fill(0), kp: [8,0,0,0,0,0,0], kd: [2,0,0,0,0,0,0], effort: Array(7).fill(0) };
-  checkWire('/stm32/joint_commands', frame);
+  checkWire('/stm32/joint_commands_masked', {...frame, active_joint_mask:1});
+  assert.throws(() => checkWire('/stm32/joint_commands', frame), /Legacy/);
+  assert.throws(() => checkWire('/stm32/joint_commands_masked', {...frame, active_joint_mask:3}), /mask/);
+  assert.throws(() => command('MIT', 0, joint1Range(xml, caps()), {...caps(), protocol_version:3}), /protocol v4/);
   assert.throws(() => checkWire('/stm32/joint_commands', {...frame, position: [0.2,0.1,0,0,0,0,0]}));
   assert.throws(() => checkWire('/stm32/joint_commands', {...frame, mode: 3}));
   assert.throws(() => checkWire('/stm32/joint_commands_v2', {...frame, active_joint_mask: 3}));
@@ -60,7 +63,7 @@ class FakeLink {
       Object.assign(this.c,{mode:p.mode,enabled_joint_mask:p.mode===3?0:1,disabled_verified:p.mode===3,last_command_sequence:this.seq});
       if(p.mode===3) { this.c.lease_id=0; if(this.failStop) this.c.disabled_verified=false; }
       else { if(this.breakStream) throw new Error('injected control failure'); this.position=p.position[0]; }
-      this.wire.push({topic:p.op==='joint_command'?'/stm32/joint_commands':'/stm32/joint_commands_v2',mode:p.mode,sequence:this.seq});
+      this.wire.push({topic:p.op==='joint_command'?(p.mode===3?'/stm32/joint_commands':'/stm32/joint_commands_masked'):'/stm32/joint_commands_v2',mode:p.mode,sequence:this.seq});
       const sequence=this.seq;
       if(this.ackDelay && p.mode!==3) await new Promise(resolve=>setTimeout(resolve,this.ackDelay));
       return {op:p.op==='joint_command'?'joint_command_ack':'motor_command_v2_ack',sequence};
@@ -72,6 +75,7 @@ async function fixture(fn) { const dir=await mkdtemp(join(tmpdir(),'joint1-e2e-'
 test('default dry run cannot configure, enable or disable hardware; explicit confirmation required', async () => fixture(async options => {
   const link=new FakeLink(); const report=await run(options,()=>link); assert.ok(report.success); assert.ok(link.closed);
   assert.ok(link.requests.every(p=>['subscribe','motor_capabilities','topic_info','controllers_info'].includes(p.op)));
+  assert.match(await readFile(options.report.replace(/\.json$/,'.html'),'utf8'),/只读预检通过/);
   await assert.rejects(run({...options,execute:true},()=>{throw Error('must not connect');}),/confirmed-safe/);
 }));
 test('already-enabled hardware is refused without taking over or sending DISABLE', async () => fixture(async options => {
@@ -83,12 +87,17 @@ test('stream error records failure and always attempts verified DISABLE', async 
   const link=new FakeLink(); link.breakStream=true;
   await assert.rejects(run({...options,execute:true,confirmedSafe:true},()=>link),/injected control failure/);
   assert.ok(link.requests.some(p=>p.mode===3)); const report=JSON.parse(await readFile(options.report)); assert.equal(report.success,false); assert.equal(report.final_disabled_verified,true);
+  assert.match(await readFile(options.report.replace(/\.json$/,'.html'),'utf8'),/未通过/);
 }));
 test('orchestrates MIT and POS_VEL movement, hold, continuous retarget and final MIT/DISABLE', {timeout:30000}, async () => fixture(async options => {
   const link=new FakeLink(); const report=await run({...options,execute:true,confirmedSafe:true},()=>link);
   assert.equal(report.events.filter(x=>x.phase==='target').length,6);
   assert.deepEqual(report.events.filter(x=>x.phase==='mode').map(x=>x.drive),['MIT','POS_VEL','MIT']);
   assert.equal(report.final_disabled_verified,true); assert.equal(link.c.mode,3);
+  const streams=report.events.filter(x=>x.phase==='stream');
+  assert.deepEqual(streams.map(x=>x.drive),['MIT','POS_VEL']);
+  assert.ok(streams.every(x=>x.observed_frames>30));
+  assert.ok(!link.wire.some(x=>x.topic==='/stm32/joint_commands' && x.mode!==3));
   assert.ok(link.requests.filter(p=>p.mode===1).every(p=>p.active_joint_mask===1));
 }));
 
@@ -154,3 +163,26 @@ test('ACKs older than the time budget abort and preserve verified stop', async (
   assert.ok(failure.frames>0 && failure.max_send_gap_ms>=0 && failure.pending_ack_count>0);
   assert.match(failure.error,/ACK/);
 }));
+
+function fastClock() { let time=0; return {now:()=>time,sleep:async ms=>{time+=ms;}}; }
+test('STOP retries lost first frame and still requires fresh sequence proof', async () => {
+  const link=new FakeLink(), original=link.request.bind(link);let stops=0;
+  link.request=async p=>{const before={...link.c};const ack=await original(p);if(p.mode===3&&++stops===1){link.c=before;link.samples.set('caps',{data:before});}return ack;};
+  const events=[];await stop(link,'1',(phase,data)=>events.push({phase,...data}),fastClock());
+  assert.equal(stops,2);assert.equal(events.at(-1).attempts,2);
+  assert.ok(events[1].sequence>events[0].sequence);
+  assert.ok(link.requests.every(p=>p.mode===3&&p.active_joint_mask===0&&p.position.every(v=>v===0)&&p.velocity===0&&p.kp===0&&p.kd===0&&p.effort===0));
+});
+test('STOP missing sequence proof reaches bounded deadline without declaring success', async () => {
+  const link=new FakeLink();link.request=async p=>{link.requests.push(p);return {sequence:++link.seq};};
+  await assert.rejects(stop(link,'1',()=>{},fastClock()),/deadline exceeded/);
+  assert.equal(link.requests.length,24);assert.equal(link.c.last_command_sequence,0);
+});
+test('STOP refuses changed boot or epoch before retry', async () => {
+  for(const patch of [{boot_id:'other'},{control_epoch:2}]){
+    const link=new FakeLink();const original=link.request.bind(link);
+    link.request=async p=>{const ack=await original(p);Object.assign(link.c,patch);return ack;};
+    await assert.rejects(stop(link,'1',()=>{},fastClock()),/identity changed/);
+    assert.equal(link.requests.length,1);
+  }
+});
