@@ -687,7 +687,7 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
                  printf \"%s\\n\" \"$pid\" >\"$traj_pid_file\"; \
                  wait_arm_ready \"$pid\" \"$HOME/.cache/robot-console/arm-trajectory.log\" \"Controller self-check passed:\" || exit 1; \
                  arm_progress planner \"启动 MoveIt 并核验规划服务\"; \
-                 moveit_manage start || exit 1; \
+                 arm_start_planner || exit 1; \
                  trajectory_drive_manage ready || exit 1; \
                  printf \"OK|%s|trajectory\\n\" \"$pid\"",
                 drive_name = request.mode.name(), speed = request.speed_limit,
@@ -730,7 +730,7 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
              printf \"%s\\n\" \"$pid\" >\"$traj_pid_file\"; \
              wait_arm_ready \"$pid\" \"$HOME/.cache/robot-console/arm-trajectory.log\" \"Controller self-check passed:\" || exit 1; \
              if [ \"{mode}\" = \"vla\" ]; then arm_start_vla || exit 1; \
-             else arm_progress planner \"启动 MoveIt 并核验规划服务\"; moveit_manage start || {{ echo \"MoveIt 未就绪；轨迹控制器命令流保留，可在位置页重试规划器\" >&2; exit 1; }}; fi; \
+             else arm_progress planner \"启动 MoveIt 并核验规划服务\"; arm_start_planner || {{ echo \"MoveIt 未就绪；轨迹控制器命令流保留，可在位置页重试规划器\" >&2; exit 1; }}; fi; \
              printf \"OK|%s|{mode}\\n\" \"$pid\""
         ),
         "teaching" => format!(
@@ -756,7 +756,7 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
              [ \"$arm_mode\" = 1 ] && [ \"$arm_fault\" = 0 ] || {{ echo \"请先启动无故障的 Trajectory 控制模式\" >&2; exit 1; }}; \
              controllers=$(timeout 10 ros2 control list_controllers) || exit 1; \
              echo \"$controllers\" | sed -E 's/\\x1B\\[[0-9;]*[mK]//g' | awk '$1 == \"arm_trajectory_controller\" && $3 == \"active\" {{found=1}} END {{exit !found}}' || {{ echo \"请先激活 arm_trajectory_controller\" >&2; exit 1; }}; \
-             moveit_manage start || exit 1;"
+             arm_start_planner || exit 1;"
         ),
         "realsense" => format!(
             "{setup}{paths}{alive_fn}{camera_alive_fn}{camera_stop_fn}{stop_fn}\
@@ -1729,7 +1729,7 @@ mod tests {
             assert!(command.contains("--pos-vel-speed=0.2 --support-confirmed=true"));
             assert!(command.contains(if mode == trajectory_drive::Mode::MIT { "--gravity=true --joint4-calibration=false" } else { "--gravity=false --joint4-calibration=false" }));
             assert!(command.find("trajectory_drive_manage prepare ||").unwrap() < command.find("arm_clean_environment disable ||").unwrap());
-            assert!(command.find("moveit_manage start ||").unwrap() < command.find("trajectory_drive_manage ready ||").unwrap());
+            assert!(command.find("arm_start_planner ||").unwrap() < command.find("trajectory_drive_manage ready ||").unwrap());
             assert!(session::controller_journal::Job::new(session::controller_journal::new_arm_id().unwrap(), command.clone()).is_ok());
             let check = format!("bash() {{ command bash -n -c \"$2\"; }}\n{command}");
             let result = std::process::Command::new("bash").args(["-c", &check]).output().unwrap();
@@ -1755,7 +1755,8 @@ mod tests {
         let capability = command.find("teaching_gripper.py --help").unwrap();
         assert!(capability < command.find("arm_clean_environment || exit 1").unwrap());
         assert!(command.contains("arm-teaching.pid"));
-        assert!(!command.contains("moveit_manage start"));
+        // The shared helper defines planner startup; teaching must never call it.
+        assert!(!command.contains("arm_start_planner ||"));
         let status = parse_arm_mode_status("ARM|teaching|0|0|0|0|0|0|0|0|1|456").unwrap();
         assert!(status.teaching_running);
         assert_eq!(status.teaching_pid, 456);
@@ -2235,7 +2236,7 @@ __BYID_SEP__\n\
             .current_dir(env!("CARGO_MANIFEST_DIR")).output().unwrap();
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
         let command = arm_mode_remote_command(&profile(""), "trajectory").unwrap();
-        assert!(command.find("wait_arm_ready ").unwrap() < command.rfind("moveit_manage start").unwrap());
+        assert!(command.find("wait_arm_ready ").unwrap() < command.rfind("arm_start_planner ||").unwrap());
         assert!(command.contains("moveit_manage stop || exit 1"));
         let planner = arm_mode_remote_command(&profile(""), "moveit").unwrap();
         assert!(!planner.contains("arm_clean_environment || exit 1"));

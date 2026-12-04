@@ -24,6 +24,20 @@ def job(command="true"):
 
 
 class JournalTests(unittest.TestCase):
+    def test_planner_failure_preserves_recovery_receipt_without_claiming_success(self):
+        command = '''printf 'ROBOT_CONSOLE_ARM_RECOVERY={"kind":"planner_failed","schema_version":1}\\n'; exit 1'''
+        request = job(command)
+        request['id'] = request['id'].replace('controller-', 'arm-mode-')
+        remote.worker(self.root, self.reserve(request), command)
+        record = self.read(request)
+        self.assertEqual(record['phase'], 'uncertain')
+        self.assertEqual(record['exit_code'], 1)
+        self.assertFalse(record['timed_out'])
+        self.assertEqual(record['recovery'], dict(kind='planner_failed', schema_version=1))
+        request = job(command)
+        remote.worker(self.root, self.reserve(request), command)
+        self.assertNotIn('recovery', self.read(request))
+
     def test_failed_arm_audit_requires_a_known_exit_and_never_writes_the_journal(self):
         request = job("exit 1")
         request["id"] = request["id"].replace("controller-", "arm-mode-")
