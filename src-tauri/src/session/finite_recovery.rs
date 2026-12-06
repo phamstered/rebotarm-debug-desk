@@ -306,6 +306,11 @@ pub(super) async fn recover(app: AppHandle, id: u64, record: Record) {
                     hub.tasks.controller_remote_completed(id);
                     "规划器启动失败，原启动操作已结束；控制器进程仍保留。请确认现场支撑后直接关闭输出，收到新的关闭反馈后可重试退出并清理环境".into()
                 }
+                Ok(Proof::ArmStopRejected(_)) => {
+                    completed = true;
+                    hub.tasks.controller_remote_completed(id);
+                    "POS_VEL 的旧 RETURN 回零已明确拒绝，本次远端操作已结束；请确认现场支撑后直接关闭输出。新的 DISABLE 反馈核验后可重新启动轨迹控制器".into()
+                }
                 Ok(Proof::Uncertain(detail)) => {
                     format!("远端控制执行结果不确定，保留占用，不重发：{detail}")
                 }

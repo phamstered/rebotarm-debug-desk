@@ -830,3 +830,9 @@ Terminal preserves explicit ROS `[DEBUG/INFO/WARN/ERROR/FATAL]` severity before 
 MoveIt model polling keeps a single `/move_group/get_parameters` client. Requests still expire after three seconds; expired pending requests are removed, late replies cannot restore the model, and malformed or missing parameters continue to block motion. Recovery requires a new valid response.
 
 RGBD subscriptions retain the publisher-compatible reliability policy with a three-frame queue and volatile durability. Reliable camera publishers can repair lost image fragments; best-effort publishers remain supported. Pairing, capture-time TF and the 500 ms age/expiry checks remain mandatory. A real camera interruption is still reported rather than displaying an old cloud as current.
+
+### POS_VEL 退出拒绝后的任务恢复
+
+POS_VEL 驱动不支持旧的硬件 RETURN 回零服务。该服务正常返回明确拒绝且关闭反馈未确认时，应用记录本次退出已拒绝，而不是无限等待远端执行结束。用户确认现场支撑并显式选择直接关闭输出后，仍需收到该远端操作结束之后新发送的 DISABLE 序列与新鲜固件关闭反馈，才释放控制任务并允许重新启动。回到零点本身不代表输出已关闭。
+
+该恢复仅接受绑定原任务编号与命令摘要的特定拒绝回执、正常退出码及未超时证明；任意服务错误、超时、缺失回执或未知执行结果仍保留占用。不会自动回放轨迹、强制重启控制器或因服务拒绝自动关闭电机。
