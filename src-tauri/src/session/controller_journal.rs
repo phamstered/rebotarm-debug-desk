@@ -40,6 +40,7 @@ pub enum Proof {
     Uncertain(String),
     ArmFailedQuiescent(String),
     ArmPlannerFailed(String),
+    ArmStopRejected(String),
 }
 pub struct Job {
     id: String,
@@ -142,6 +143,10 @@ impl Job {
                     && value["exit_code"] == 1
                     && value["recovery"] == json!({"kind":"planner_failed","schema_version":1}) {
                     Ok(Proof::ArmPlannerFailed(detail))
+                } else if self.id.starts_with("arm-mode-") && value["timed_out"] == false
+                    && value["exit_code"] == 1
+                    && value["recovery"] == json!({"kind":"stop_rejected","schema_version":1}) {
+                    Ok(Proof::ArmStopRejected(detail))
                 } else if self.id.starts_with("arm-mode-") && value["arm_quiescent"] == true
                     && value["timed_out"] == false
                     && value["exit_code"].as_u64().is_some_and(|code| (1..=255).contains(&code)) {
@@ -197,6 +202,28 @@ fn remote_command() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stop_rejection_requires_exact_receipt_bound_to_normal_arm_exit() {
+        let job = Job::new(new_arm_id().unwrap(), "exit 1".into()).unwrap();
+        let value = json!({"version":1,"id":job.id,"command_hash":job.hash,"phase":"uncertain",
+            "started":true,"exit_code":1,"timed_out":false,"arm_quiescent":false,
+            "recovery":{"kind":"stop_rejected","schema_version":1},"message":"RETURN refused"});
+        assert!(matches!(job.proof(&value).unwrap(), Proof::ArmStopRejected(_)));
+        for (key, invalid) in [("timed_out",json!(true)),("exit_code",json!(124)),
+            ("exit_code",json!(-9)),("exit_code",json!(0)),("recovery",json!(null)),
+            ("recovery",json!({"kind":"stop_rejected","schema_version":2})),
+            ("recovery",json!({"kind":"stop_rejected","schema_version":1,"extra":true}))] {
+            let mut changed = value.clone(); changed[key] = invalid;
+            assert!(matches!(job.proof(&changed).unwrap(), Proof::Uncertain(_)));
+        }
+        for key in ["id", "command_hash"] {
+            let mut changed = value.clone(); changed[key] = json!("wrong");
+            assert!(job.proof(&changed).is_err());
+        }
+        let other = Job::new(new_id().unwrap(), "exit 1".into()).unwrap();
+        let mut changed = value; changed["id"] = json!(other.id); changed["command_hash"] = json!(other.hash);
+        assert!(matches!(other.proof(&changed).unwrap(), Proof::Uncertain(_)));
+    }
     #[test]
     fn only_explicit_normal_planner_failure_is_settled_with_live_controllers() {
         let job = Job::new(new_arm_id().unwrap(), "exit 1".into()).unwrap();

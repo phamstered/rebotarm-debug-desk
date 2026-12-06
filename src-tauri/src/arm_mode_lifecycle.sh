@@ -98,7 +98,7 @@ arm_has_controller() {
 }
 
 arm_safe_stop() {
-    local response deadline owner service="${1:-safe_stop}"
+    local response deadline owner call_status=0 service="${1:-safe_stop}"
     arm_status || return 1
     arm_has_controller && owner=0 || owner=$?
     if [[ "$owner" == 2 ]]; then
@@ -114,10 +114,21 @@ arm_safe_stop() {
             return 0
         fi
         # Keep ros2_control alive throughout its existing RETURN -> DISABLE flow.
-        if ! response=$(timeout 10 ros2 service call "/microros_stm32h723_hardware/$service" std_srvs/srv/Trigger '{}' 2>&1) ||
+        response=$(timeout 10 ros2 service call "/microros_stm32h723_hardware/$service" std_srvs/srv/Trigger '{}' 2>&1) || call_status=$?
+        if (( call_status != 0 )) ||
            ! grep -Eq 'success=(True|true)|success:[[:space:]]*true' <<<"$response"; then
             echo "Hardware safe-stop unavailable/rejected: $response; checking whether firmware is already safely DISABLE." >&2
-            arm_confirm_disabled || return 1
+            if ! arm_confirm_disabled; then
+                # Only this definitive service refusal proves RETURN was not
+                # started. A timeout or arbitrary error may still be executing.
+                if [[ "$call_status" == 0 && "$service" == safe_stop ]] &&
+                   grep -Eq 'success=(False|false)|success:[[:space:]]*false' <<<"$response" &&
+                   grep -Fq 'POS_VEL does not implement legacy RETURN; use trajectory stop/hold or explicit supported DISABLE' <<<"$response"; then
+                    printf 'ROBOT_CONSOLE_ARM_RECOVERY={"kind":"stop_rejected","schema_version":1}\n'
+                    echo "POS_VEL 不支持旧 RETURN 回零；本次退出已拒绝。已回零也不等于输出关闭：请确认现场支撑后使用直接关闭输出，再重新启动轨迹控制器。" >&2
+                fi
+                return 1
+            fi
             echo "Firmware is persistently DISABLE; reclaiming the old session without enabling outputs."
             return 0
         fi

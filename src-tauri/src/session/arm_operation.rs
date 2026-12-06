@@ -342,7 +342,7 @@ pub async fn start(
                         return Err(format!("远端确认未启动控制环境操作：{detail}"));
                     }
                 }
-                Some(Proof::Uncertain(detail) | Proof::ArmFailedQuiescent(detail) | Proof::ArmPlannerFailed(detail)) => {
+                Some(Proof::Uncertain(detail) | Proof::ArmFailedQuiescent(detail) | Proof::ArmPlannerFailed(detail) | Proof::ArmStopRejected(detail)) => {
                     let handle = guard.app.clone();
                     let record = super::finite_recovery::Record {
                         window: label.clone(), profile: original.clone(), ticket: job.ticket(),

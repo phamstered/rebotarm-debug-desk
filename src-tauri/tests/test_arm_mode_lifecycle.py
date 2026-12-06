@@ -23,6 +23,36 @@ class LifecycleTests(unittest.TestCase):
             self.assertNotIn('service:', events)
             self.assertNotIn('signal:', events)
 
+    def test_posvel_return_refusal_is_settled_only_with_definitive_service_reply(self):
+        reason = 'POS_VEL does not implement legacy RETURN; use trajectory stop/hold or explicit supported DISABLE'
+        for code, success, message, service, disabled in (
+            (0, 'False', reason, 'safe_stop', False),
+            (124, 'False', reason, 'safe_stop', False),
+            (1, 'False', reason, 'safe_stop', False),
+            (0, 'False', 'unknown failure', 'safe_stop', False),
+            (0, 'False', reason, 'disable', False),
+            (0, 'unknown', reason, 'safe_stop', False),
+            (0, 'False', reason, 'safe_stop', True),
+        ):
+            body = f'''
+                arm_status() {{ arm_mode=1; arm_fault=0; }}
+                arm_confirm_disabled() {{ return {0 if disabled else 1}; }}
+                ros2() {{
+                    echo 'service-called' >> "$EVENTS"
+                    echo "Trigger_Response(success={success}, message='{message}')"
+                    return {code}
+                }}
+                arm_safe_stop {service} || exit 1
+                echo cleanup >> "$EVENTS"
+            '''
+            result, events, _ = self.run_shell(body, mode=1, controller=1)
+            expected = code == 0 and success == 'False' and message == reason and service == 'safe_stop' and not disabled
+            self.assertEqual('"kind":"stop_rejected"' in result.stdout, expected)
+            self.assertEqual(result.returncode == 0, disabled)
+            self.assertEqual(events.count('service-called'), 1)
+            self.assertEqual('cleanup' in events, disabled)
+            self.assertNotIn('signal:', events)
+
     def run_shell(self, body, *, mode=3, fault=0, controller=0, reject=0, mask="63"):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
