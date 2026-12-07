@@ -303,9 +303,15 @@ def main():
         result,_=terminal("fail-timed-execution");assert result["motion_phase"]=="failed",result
         assert result["code"] == -4 and "-4 (CONTROL_FAILED)" in result["message"], result
         audit = request("position_motion_info")
+        entries = list(audit["motion_logs"])
+        while audit["motion_logs"]:
+            audit = request("position_motion_info",
+                            motion_log_session=audit["motion_log_session"],
+                            motion_log_after=audit["motion_log_cursor"])
+            entries.extend(audit["motion_logs"])
         assert any(e["command_id"] == "fail-timed-execution" and
                    "error_code=-4 (CONTROL_FAILED)" in e["message"]
-                   for e in audit["motion_logs"]), audit
+                   for e in entries), entries
         fixture.fail_execution=False;ready()
         fixture.plan_delay=.8;ready();count=len(fixture.executions)
         request("position_move",command_id="changed-plan-start",confirmation="ARMED",joint_targets={"joint2":-.12},motion_duration_s=5.)
