@@ -1,5 +1,6 @@
 #include "easy_debug_bridge/controller_feedback_core.hpp"
 #include "easy_debug_bridge/bridge_core.hpp"
+#include "easy_debug_bridge/moveit_error_core.hpp"
 #include "easy_debug_bridge/position_motion_core.hpp"
 #include "easy_debug_bridge/motion_timing.hpp"
 #include "easy_debug_bridge/motion_plan_diagnostics.hpp"
@@ -21,6 +22,42 @@ using easy_debug_bridge::CommandFields;
 using easy_debug_bridge::CommandValidation;
 
 int main() {
+  {
+    using easy_debug_bridge::moveit_error_label;
+    assert(moveit_error_label(1) == "1 (SUCCESS)");
+    assert(moveit_error_label(99999) == "99999 (FAILURE)");
+    assert(moveit_error_label(-1) == "-1 (PLANNING_FAILED)");
+    assert(moveit_error_label(-2) == "-2 (INVALID_MOTION_PLAN)");
+    assert(moveit_error_label(-3) == "-3 (MOTION_PLAN_INVALIDATED_BY_ENVIRONMENT_CHANGE)");
+    assert(moveit_error_label(-4) == "-4 (CONTROL_FAILED)");
+    assert(moveit_error_label(-5) == "-5 (UNABLE_TO_AQUIRE_SENSOR_DATA)");
+    assert(moveit_error_label(-6) == "-6 (TIMED_OUT)");
+    assert(moveit_error_label(-7) == "-7 (PREEMPTED)");
+    assert(moveit_error_label(-10) == "-10 (START_STATE_IN_COLLISION)");
+    assert(moveit_error_label(-11) == "-11 (START_STATE_VIOLATES_PATH_CONSTRAINTS)");
+    assert(moveit_error_label(-26) == "-26 (START_STATE_INVALID)");
+    assert(moveit_error_label(-12) == "-12 (GOAL_IN_COLLISION)");
+    assert(moveit_error_label(-13) == "-13 (GOAL_VIOLATES_PATH_CONSTRAINTS)");
+    assert(moveit_error_label(-14) == "-14 (GOAL_CONSTRAINTS_VIOLATED)");
+    assert(moveit_error_label(-27) == "-27 (GOAL_STATE_INVALID)");
+    assert(moveit_error_label(-28) == "-28 (UNRECOGNIZED_GOAL_TYPE)");
+    assert(moveit_error_label(-15) == "-15 (INVALID_GROUP_NAME)");
+    assert(moveit_error_label(-16) == "-16 (INVALID_GOAL_CONSTRAINTS)");
+    assert(moveit_error_label(-17) == "-17 (INVALID_ROBOT_STATE)");
+    assert(moveit_error_label(-18) == "-18 (INVALID_LINK_NAME)");
+    assert(moveit_error_label(-19) == "-19 (INVALID_OBJECT_NAME)");
+    assert(moveit_error_label(-21) == "-21 (FRAME_TRANSFORM_FAILURE)");
+    assert(moveit_error_label(-22) == "-22 (COLLISION_CHECKING_UNAVAILABLE)");
+    assert(moveit_error_label(-23) == "-23 (ROBOT_STATE_STALE)");
+    assert(moveit_error_label(-24) == "-24 (SENSOR_INFO_STALE)");
+    assert(moveit_error_label(-25) == "-25 (COMMUNICATION_FAILURE)");
+    assert(moveit_error_label(-29) == "-29 (CRASH)");
+    assert(moveit_error_label(-30) == "-30 (ABORT)");
+    assert(moveit_error_label(-31) == "-31 (NO_IK_SOLUTION)");
+    assert(moveit_error_label(0) == "0 (UNKNOWN)");
+    assert(moveit_error_label(-12345) == "-12345 (UNKNOWN)");
+    assert(moveit_error_label(42) == "42 (UNKNOWN)");
+  }
   {
     using namespace easy_debug_bridge;
     MotionTerminalHistory history;
