@@ -14,13 +14,14 @@ import {
   type MotionGroupsPageProps,
 } from "./MotionGroupsPage";
 import { MotionOutputPanel, MotionOutputProvider } from "./MotionOutput";
+import { useState } from "react";
 import { MotionLayoutProvider } from "./MotionLayout";
 import type { CustomPosition } from "./positionLogic";
 import type { MotionGroup } from "./motionGroupsLogic";
 import type { PositionMotionControls } from "./positionMotionLogic";
-beforeEach(()=>localStorage.removeItem("robot-console-motion-report-open"));
 function MotionGroupsPage(props: MotionGroupsPageProps) {
-  return <MotionOutputProvider><Editor {...props} /><MotionOutputPanel /></MotionOutputProvider>;
+  const [reports,setReports]=useState(false);
+  return <MotionOutputProvider onOpenReport={()=>setReports(true)}><Editor {...props}/><button role="tab" aria-selected={reports} onClick={()=>setReports(true)}>执行报告</button>{reports && <MotionOutputPanel/>}</MotionOutputProvider>;
 }
 const position: CustomPosition = {
   id: "p",
@@ -423,7 +424,7 @@ describe("MotionGroupsPage", () => {
       },
     };
     render(<MotionGroupsPage {...value} />);
-    await user.click(screen.getByRole("button", { name: /^执行报告 / }));
+    await user.click(screen.getByRole("tab", { name: "执行报告" }));
     expect(
       screen.getByRole("status", { name: "最近动作组执行结果" }),
     ).toHaveTextContent("第 1/2 帧 · HOME · 首帧准备");
@@ -465,7 +466,7 @@ describe("MotionGroupsPage", () => {
         motion={{ ...value.motion, busy: true, state }}
       />,
     );
-    await user.click(screen.getByRole("button", { name: /^执行报告 / }));
+    await user.click(screen.getByRole("tab", { name: "执行报告" }));
     await waitFor(() =>
       expect(
         screen.getByRole("status", { name: "最近动作组执行结果" }),
@@ -547,7 +548,7 @@ describe("MotionGroupsPage", () => {
     const view = render(
       <MotionGroupsPage {...value} motion={{ ...value.motion, state }} />,
     );
-    fireEvent.click(screen.getByRole("button", { name: /^执行报告 / }));
+    fireEvent.click(screen.getByRole("tab", { name: "执行报告" }));
     expect(
       screen.getByRole("status", { name: "最近动作组执行结果" }),
     ).toHaveTextContent("已取消");
@@ -627,10 +628,9 @@ describe("MotionGroupsPage", () => {
       );
       expect(scroll).not.toHaveBeenCalled();
       expect(screen.queryByRole("tab", { name: "执行日志" })).toBeNull();
-      if (screen.getByRole("button", { name: /^执行报告 / }).getAttribute("aria-expanded") === "true") await user.click(screen.getByRole("button", { name: /^执行报告 / }));
       await user.click(screen.getByRole("button", { name: "查看执行报告" }));
       expect(scroll).not.toHaveBeenCalled();
-      expect(screen.getByRole("button", { name: /^执行报告 / })).toHaveAttribute("aria-expanded", "true");
+      expect(screen.getByRole("tab", { name: "执行报告" })).toHaveAttribute("aria-selected", "true");
       const report = screen.getByRole("status", { name: "最近动作组执行结果" });
       expect(report.closest(".motion-groups-editor")).toBeNull();
       expect(report.closest('[aria-label="Motion 执行报告"]')).toHaveAccessibleName("Motion 执行报告");

@@ -1,6 +1,6 @@
 export const APP_PAGES = ["status", "control", "dashboard", "motion", "monitor", "collection", "handeye", "motor", "gravity"] as const;
 export type AppPage = typeof APP_PAGES[number];
-export type MotionTab = "robot" | "urdf" | "positions" | "groups";
+export type MotionTab = "robot" | "urdf" | "positions" | "groups" | "reports";
 type NavigationStorage = Pick<Storage, "getItem">;
 
 function readPreference(storage: NavigationStorage, key: string): string | null {
@@ -15,7 +15,7 @@ export function loadAppPage(storage: NavigationStorage = localStorage): AppPage 
 
 export function loadMotionTab(storage: NavigationStorage = localStorage): MotionTab {
   const saved = readPreference(storage, "robot-console-motion-tab");
-  return saved === "urdf" || saved === "positions" || saved === "groups" ? saved : "robot";
+  return saved === "urdf" || saved === "positions" || saved === "groups" || saved === "reports" ? saved : "robot";
 }
 
 export function loadMotionSidebar(storage: NavigationStorage = localStorage): boolean {

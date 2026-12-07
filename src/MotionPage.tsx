@@ -23,7 +23,7 @@ export function MotionPage({ active, visible = active, tab, onTabChange, control
   positions: ReactNode;
   groups?: ReactNode;
 }) {
-  return <MotionLayoutProvider active={active} visible={visible} compact={compact} focusMode={focusMode} exitFocus={()=>{if(focusMode)onToggleFocus?.();}} resetVersion={resetVersion}><MotionOutputProvider><main className={`motion-workspace${controllersOpen && !focusMode ? "" : " controllers-collapsed"}${compact ? " compact-workspace" : ""}${focusMode ? " focus-mode" : ""}`} hidden={!visible} aria-label="Motion">
+  return <MotionLayoutProvider active={active} visible={visible} compact={compact} focusMode={focusMode} exitFocus={()=>{if(focusMode)onToggleFocus?.();}} resetVersion={resetVersion}><MotionOutputProvider onOpenReport={() => onTabChange("reports")}><main className={`motion-workspace${controllersOpen && !focusMode ? "" : " controllers-collapsed"}${compact ? " compact-workspace" : ""}${focusMode ? " focus-mode" : ""}`} hidden={!visible} aria-label="Motion">
     <header className="motion-workspace-header native-window-header">
       <div className="motion-workspace-navigation">
         {!compact && <strong>Motion</strong>}
@@ -40,6 +40,8 @@ export function MotionPage({ active, visible = active, tab, onTabChange, control
             className={tab === "positions" ? "active" : ""} onClick={() => onTabChange("positions")}>姿态库</button>
           <button type="button" role="tab" aria-selected={tab === "groups"} aria-controls="motion-groups"
             className={tab === "groups" ? "active" : ""} onClick={() => onTabChange("groups")}>动作组</button>
+          <button type="button" id="motion-reports-tab" role="tab" aria-selected={tab === "reports"} aria-controls="motion-reports"
+            className={tab === "reports" ? "active" : ""} onClick={() => onTabChange("reports")}>执行报告</button>
         </div>
       </div>
       {compact ? <div className="motion-workspace-tools">
@@ -58,8 +60,7 @@ export function MotionPage({ active, visible = active, tab, onTabChange, control
       <div id="motion-urdf" className="motion-urdf" hidden={tab !== "urdf"}>{urdf}</div>
       <div id="motion-positions" className="motion-positions" hidden={tab !== "positions"}>{positions}</div>
       <div id="motion-groups" className="motion-groups" hidden={tab !== "groups"}>{groups}</div>
+      <div id="motion-reports" role="tabpanel" aria-labelledby="motion-reports-tab" className="motion-reports" hidden={tab !== "reports"}><MotionOutputPanel /></div>
     </section>
-    <MotionDivider size="logHeight" label="调整 Motion 报告高度" axis="y" edge="end" panel=".motion-workspace-log" container=".motion-workspace" maxFraction={.5} className="motion-log-divider" />
-    <section className="motion-workspace-log" aria-label="Motion 报告"><MotionOutputPanel /></section>
   </main></MotionOutputProvider></MotionLayoutProvider>;
 }

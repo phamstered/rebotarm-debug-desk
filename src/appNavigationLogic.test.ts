@@ -19,6 +19,7 @@ describe("navigation preferences", () => {
     expect(loadMotionSidebar()).toBe(false);
     expect(loadMotionTab(stored("robot-console-motion-tab", "robot"))).toBe("robot");
     expect(loadMotionTab(stored("robot-console-motion-tab", "groups"))).toBe("groups");
+    expect(loadMotionTab(stored("robot-console-motion-tab", "reports"))).toBe("reports");
     expect(loadMotionSidebar(stored("robot-console-motion-controllers", "true"))).toBe(true);
   });
   it.each([null, "", "graph", "unknown"])("defaults invalid Motion preference %s safely", (value) => {
