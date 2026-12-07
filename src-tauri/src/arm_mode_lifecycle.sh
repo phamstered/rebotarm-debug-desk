@@ -142,6 +142,10 @@ arm_safe_stop() {
             sleep 0.2
         done
         echo "STM32 did not confirm DISABLE (mode=$arm_mode fault=$arm_fault sequence=$arm_sequence); command processes were preserved. RETURN must finish before switching; explicit supported-arm DISABLE remains available." >&2
+        # The service was accepted and this bounded observation has ended. This
+        # proves only that this script will not perform later cleanup/startup;
+        # the live controller may still be RETURNing. Never claim output is off.
+        printf 'ROBOT_CONSOLE_ARM_RECOVERY={"kind":"stop_wait_expired","schema_version":1}\n'
         return 1
     fi
     if [[ "$arm_mode" != 3 ]]; then

@@ -311,6 +311,11 @@ pub(super) async fn recover(app: AppHandle, id: u64, record: Record) {
                     hub.tasks.controller_remote_completed(id);
                     "POS_VEL 的旧 RETURN 回零已明确拒绝，本次远端操作已结束；请确认现场支撑后直接关闭输出。新的 DISABLE 反馈核验后可重新启动轨迹控制器".into()
                 }
+                Ok(Proof::ArmStopWaitExpired(_)) => {
+                    completed = true;
+                    hub.tasks.controller_remote_completed(id);
+                    "回零/关闭输出等待已超时，本次远端操作已结束，但输出关闭尚未确认；请检查回零状态。需要中止时确认现场支撑后直接关闭输出，收到新的关闭反馈后可重试退出清理环境".into()
+                }
                 Ok(Proof::Uncertain(detail)) => {
                     format!("远端控制执行结果不确定，保留占用，不重发：{detail}")
                 }

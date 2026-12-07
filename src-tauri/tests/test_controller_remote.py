@@ -41,6 +41,23 @@ class JournalTests(unittest.TestCase):
         remote.worker(self.root, self.reserve(other), command)
         self.assertNotIn('recovery', self.read(other))
 
+    def test_stop_wait_expiry_receipt_is_bound_and_queries_do_not_replay(self):
+        marker = self.home / 'stop-once'
+        command = "printf x >> " + shlex.quote(str(marker)) + "; " + 'printf \'ROBOT_CONSOLE_ARM_RECOVERY={"kind":"stop_wait_expired","schema_version":1}\\n\'; exit 1'
+        request = job(command)
+        request['id'] = request['id'].replace('controller-', 'arm-mode-')
+        self.cli(request)
+        record = self.wait(request)
+        self.assertEqual(record['phase'], 'uncertain')
+        self.assertEqual(record['recovery'], dict(kind='stop_wait_expired', schema_version=1))
+        self.assertEqual(record['exit_code'], 1)
+        self.assertFalse(record['timed_out'])
+        self.cli(request)
+        self.assertEqual(marker.read_text(), 'x')
+        other = job(command)
+        remote.worker(self.root, self.reserve(other), command)
+        self.assertNotIn('recovery', self.read(other))
+
     def test_planner_failure_preserves_recovery_receipt_without_claiming_success(self):
         command = '''printf 'ROBOT_CONSOLE_ARM_RECOVERY={"kind":"planner_failed","schema_version":1}\\n'; exit 1'''
         request = job(command)
