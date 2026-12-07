@@ -244,7 +244,7 @@ def worker(root, record, command, timeout=COMMAND_TIMEOUT):
                                 record["progress"] = line.decode("utf-8", errors="replace")[:512]
                                 write_record(root, record)
                             if record["id"].startswith("arm-mode-"):
-                                for kind in ("planner_failed", "stop_rejected"):
+                                for kind in ("planner_failed", "stop_rejected", "stop_wait_expired"):
                                     marker = ('ROBOT_CONSOLE_ARM_RECOVERY={"kind":"' + kind +
                                               '","schema_version":1}').encode()
                                     if line == marker:

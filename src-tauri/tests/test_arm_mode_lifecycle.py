@@ -203,7 +203,36 @@ class LifecycleTests(unittest.TestCase):
                                                    mode=1, controller=1)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("did not confirm DISABLE", result.stderr)
+        self.assertIn('"kind":"stop_wait_expired"', result.stdout)
+        self.assertEqual(events.count("service:"), 1)
         self.assertNotIn("signal", events)
+        self.assertTrue(pid_exists)
+
+    def test_stop_wait_receipt_never_marks_unknown_service_or_status_as_finished(self):
+        for status_failure, service_code, accepted in ((True, 0, True), (False, 124, True), (False, 0, False)):
+            body = f'''
+                count=0
+                arm_status() {{ count=$((count + 1)); arm_mode=2; arm_fault=0; arm_sequence=9;
+                    if [[ {str(status_failure).lower()} == true && "$count" -gt 1 ]]; then return 1; fi
+                }}
+                arm_confirm_disabled() {{ return 1; }}
+                ros2() {{ echo "service-called" >> "$EVENTS"; echo "success={accepted}"; return {service_code}; }}
+                arm_safe_stop || exit 1
+                echo cleanup >> "$EVENTS"
+            '''
+            result, events, _ = self.run_shell(body, mode=2, controller=1)
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn('"kind":"stop_wait_expired"', result.stdout)
+            self.assertNotIn('cleanup', events)
+            self.assertNotIn('signal:', events)
+
+    def test_explicit_disable_wait_expiry_does_not_claim_output_off(self):
+        result, events, pid_exists = self.run_shell(
+            'NEVER_DISABLE=1; arm_safe_stop disable && stop_pg "$ROOT/pid" start_arm_teleop', mode=1, controller=1)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('"kind":"stop_wait_expired"', result.stdout)
+        self.assertEqual(events.count('service:'), 1)
+        self.assertNotIn('signal:', events)
         self.assertTrue(pid_exists)
 
     def test_repeated_stop_waits_for_disable_then_only_signals_supervisor(self):
