@@ -894,3 +894,7 @@ plugin 状态查询和独立 MCU 回读都必须晚于该会话首次保持请�
 原生共享 Motion 观察读取 Bridge 缓存的周期为 100 ms（单个在途查询），不会触发额外 ROS Controller 查询或控制指令。驱动来源龄加原生缓存与 IPC 龄必须小于 500 ms；断线和缓存过期不续期。
 
 Model queries retain their existing three-second deadline. A timed-out or malformed `GetParameters` response leaves `position_motion_info` unavailable until a subsequent valid model response; no command is retried or resumed by this recovery. RGBD transport reliability follows the discovered publisher, but RCD1 capture age and 500 ms expiry semantics are unchanged.
+
+### MoveIt 结果文本
+
+`position_motion` 及其日志的 MoveIt 结果文本保留 `error_code=<整数>`，后附标准符号名称（例如 `-4 (CONTROL_FAILED)`）；未知值显示 `UNKNOWN`。JSON 字段、数值和任务状态语义不变。客户端不得解析人类可读文本来决定运动权限。

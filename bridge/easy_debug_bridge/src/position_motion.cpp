@@ -8,6 +8,7 @@
 #include "easy_debug_bridge/motion_timing.hpp"
 #include "easy_debug_bridge/motion_plan_diagnostics.hpp"
 #include "easy_debug_bridge/motion_arrival.hpp"
+#include "easy_debug_bridge/moveit_error_core.hpp"
 #include "easy_debug_bridge/group_hold_core.hpp"
 #include "easy_debug_bridge/position_group_parser.hpp"
 #include "easy_debug_bridge/tcp_pose_model.hpp"
@@ -690,7 +691,7 @@ struct PositionMotion::Impl {
       m->planning_finished = true;
       m->handle.reset();
       log(m->owner, m->id, "result", "MoveGroup result=" + std::to_string(static_cast<int>(result.code)) +
-          " error_code=" + std::to_string(result.result ? result.result->error_code.val : 0) +
+          " error_code=" + moveit_error_label(result.result ? result.result->error_code.val : 0) +
           " points=" + std::to_string(result.result ? result.result->planned_trajectory.joint_trajectory.points.size() : 0) +
           " request_elapsed_s=" + motion_number(std::chrono::duration<double>(Clock::now()-m->started).count()) +
           " moveit_planning_time_s=" + (result.result ? motion_number(result.result->planning_time) : "unavailable"));
@@ -710,14 +711,14 @@ struct PositionMotion::Impl {
   }
   void finish_result(const std::shared_ptr<Motion> &m, rclcpp_action::ResultCode code, int error_code) {
       if (m->terminal || current != m || m->result_at != Clock::time_point{}) return;
-      log(m->owner, m->id, "result", "Action result=" + std::to_string(static_cast<int>(code)) + " error_code=" + std::to_string(error_code),
+      log(m->owner, m->id, "result", "Action result=" + std::to_string(static_cast<int>(code)) + " error_code=" + moveit_error_label(error_code),
           code == rclcpp_action::ResultCode::SUCCEEDED && error_code == 1 ? "info" : "warn");
       m->result_at = Clock::now(); m->code = error_code;
       if (m->cancel_requested) { update(m, "stopping", "MoveIt 已返回，等待关节停稳"); return; }
       if (code != rclcpp_action::ResultCode::SUCCEEDED || m->code != 1) {
         m->failed_result = true;
         if (m->drive_managed && m->execution_sent) drive_registry->request_hold(m->drive_identity);
-        update(m, "stopping", "MoveIt 规划/执行失败，error_code=" + std::to_string(m->code) + "；等待停稳确认"); return;
+        update(m, "stopping", "MoveIt 规划/执行失败，error_code=" + moveit_error_label(m->code) + "；等待停稳确认"); return;
       }
       update(m, "verifying", "执行 Action 成功，正在核对实际到位反馈");
   }
@@ -1430,7 +1431,7 @@ struct PositionMotion::Impl {
             return;
           }
           update(m, m->group && m->group->failed ? "failed" : m->cancel_requested ? "canceled" : m->failed_result ? "failed" : "succeeded",
-            m->group && m->group->failed ? "动作组失败，后续步骤未执行；" + m->message + "；已确认停稳" : m->cancel_requested ? "已取消且确认关节停稳" : m->failed_result ? (m->no_motion ? "夹爪无运动核验未通过，已确认停稳" : m->code == 1 ? "执行已结束但未满足 TCP 位姿精度，已确认停稳" : "MoveIt 失败（error_code=" + std::to_string(m->code) + "），已确认停稳") : (m->no_motion ? "夹爪已在目标容差内并连续停稳 200 ms，未下发轨迹" : m->tcp ? "已到达 TCP 位姿（位置误差 ≤5 mm、姿态误差 ≤0.02 rad，已停稳）" : "Action 成功且已停稳（关节目标误差仅诊断）"), true);
+            m->group && m->group->failed ? "动作组失败，后续步骤未执行；" + m->message + "；已确认停稳" : m->cancel_requested ? "已取消且确认关节停稳" : m->failed_result ? (m->no_motion ? "夹爪无运动核验未通过，已确认停稳" : m->code == 1 ? "执行已结束但未满足 TCP 位姿精度，已确认停稳" : "MoveIt 失败（error_code=" + moveit_error_label(m->code) + "），已确认停稳") : (m->no_motion ? "夹爪已在目标容差内并连续停稳 200 ms，未下发轨迹" : m->tcp ? "已到达 TCP 位姿（位置误差 ≤5 mm、姿态误差 ≤0.02 rad，已停稳）" : "Action 成功且已停稳（关节目标误差仅诊断）"), true);
         }
       } else {
         m->settled_at = {};

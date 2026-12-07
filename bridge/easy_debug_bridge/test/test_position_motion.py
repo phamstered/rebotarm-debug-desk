@@ -301,6 +301,11 @@ def main():
         fixture.reject_execution=False;fixture.fail_execution=True;ready()
         request("position_move",command_id="fail-timed-execution",confirmation="ARMED",joint_targets={"joint2":-.12},motion_duration_s=5.)
         result,_=terminal("fail-timed-execution");assert result["motion_phase"]=="failed",result
+        assert result["code"] == -4 and "-4 (CONTROL_FAILED)" in result["message"], result
+        audit = request("position_motion_info")
+        assert any(e["command_id"] == "fail-timed-execution" and
+                   "error_code=-4 (CONTROL_FAILED)" in e["message"]
+                   for e in audit["motion_logs"]), audit
         fixture.fail_execution=False;ready()
         fixture.plan_delay=.8;ready();count=len(fixture.executions)
         request("position_move",command_id="changed-plan-start",confirmation="ARMED",joint_targets={"joint2":-.12},motion_duration_s=5.)
@@ -380,6 +385,7 @@ def main():
             assert constraint.tolerance_above == .001 and constraint.tolerance_below == .001
         ready()
         ready(); move("collision", .5); result,_ = terminal("collision"); assert result["motion_phase"] == "failed" and result["code"] == -12, result
+        assert "-12 (GOAL_IN_COLLISION)" in result["message"], result
         ready(); move("not-reached", .3); result,_=terminal("not-reached")
         assert result["motion_phase"]=="succeeded" and result["position_error_check_enforced"] is False,result
         error = next(e for e in result["arrival_errors"] if e["joint_name"] == "joint1")
