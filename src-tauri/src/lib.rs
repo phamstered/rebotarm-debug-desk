@@ -1,6 +1,7 @@
 mod terminal;
 mod notifications;
 mod handeye;
+mod handeye_auto;
 mod session;
 use serde::{Deserialize, Serialize};
 use std::net::TcpListener;
@@ -1615,6 +1616,9 @@ pub fn run() {
             check_ros_controllers,
             switch_ros_controller,
             switch_ros_controllers,
+            handeye_auto::handeye_auto_open_report,
+            handeye_auto::handeye_auto_prepare,
+            handeye_auto::handeye_auto_run,
             handeye::handeye_capture,
             handeye::handeye_local,
             handeye::handeye_save,

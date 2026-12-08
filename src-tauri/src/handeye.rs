@@ -72,7 +72,7 @@ fn capture_command(profile: &ConnectionProfile, config: &Value) -> Result<String
 pub async fn handeye_capture(window: Webview, hub: State<'_, Runtime>, operation_id: String, profile: ConnectionProfile, config: Value) -> Result<Value, String> {
     hub.local_tasks.run(&hub.tasks, window.label(), &operation_id, "capture", capture_work(profile, config)).await
 }
-async fn capture_work(profile: ConnectionProfile, config: Value) -> Result<Value, String> {
+pub(super) async fn capture_work(profile: ConnectionProfile, config: Value) -> Result<Value, String> {
     let _permit = CAPTURE_WORK
         .try_acquire()
         .map_err(|_| "已有手眼采集正在进行")?;
@@ -122,7 +122,7 @@ fn executable(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 pub async fn handeye_local(app: tauri::AppHandle, window: Webview, hub: State<'_, Runtime>, operation_id: String, request: Value) -> Result<Value, String> {
     hub.local_tasks.run(&hub.tasks, window.label(), &operation_id, "compute", local_work(app, request)).await
 }
-async fn local_work(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
+pub(super) async fn local_work(app: tauri::AppHandle, request: Value) -> Result<Value, String> {
     let _permit = LOCAL_WORK.try_acquire().map_err(|_| "手眼计算正在进行")?;
     let data = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
     if data.len() > 32 * 1024 * 1024 {

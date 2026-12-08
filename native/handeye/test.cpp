@@ -91,6 +91,40 @@ int main() {
       rejects({{"op", "solve"}, {"samples", malformed}},
               "invalid rotation accepted");
     }
+    // Automatic candidates must remain visible, span rotation axes, and solve
+    // with held-out poses that were never part of training.
+    board["kind"]="charuco";
+    auto eye=make(.02,0,.03,.1,.05,0), origin=make(.2,.1,.4,.2,-.1,.3);
+    auto target=make(-.09,-.0675,.65,0,0,0);
+    Json capture={{"k",{700,0,640,0,700,400,0,0,1}}, {"d",Json::array()},
+      {"width",1280},{"height",800},{"robot",array(origin)},{"eef_to_sensor",array(eye)},
+      {"stamp_ns","1"},{"sensor_frame","optical"},{"distortion_model","plumb_bob"},{"body_to_sensor",array(eye)}};
+    Json detection={{"target",array(target)},{"corners",88},{"rms_px",.2},{"max_px",.5},{"coverage",.1}};
+    Json req={{"op","auto_plan"},{"board",board},{"capture",capture},{"detection",detection}};
+    auto plan=run(req);require(plan["goals"].size()==19,"automatic candidate count");
+    Json training={{{"robot",array(origin)},{"target",array(target)}}}, validation=Json::array();
+    Json previous={{{"capture",capture}}};cv::Mat fixed_board=origin*eye*target;
+    int n=1;
+    for(auto &goal:plan["goals"]){
+      auto robot=pose(goal["robot"]);cv::Mat observation=(robot*eye).inv()*fixed_board;
+      require(cv::norm(robot(cv::Rect(3,0,1,3))-origin(cv::Rect(3,0,1,3)))<1e-12,"unexpected translation");
+      require(angle(origin,robot)<=28.00001*CV_PI/180,"unbounded candidate angle");
+      auto current=capture;current["robot"]=goal["robot"];current["stamp_ns"]=std::to_string(++n);
+      auto seen=detection;seen["target"]=array(observation);
+      Json check={{"op","auto_check"},{"board",board},{"capture",current},{"detection",seen},{"samples",previous}};
+      require(run(check)["accepted"]==true,"valid automatic observation rejected");
+      auto duplicate=check;duplicate["capture"]["stamp_ns"]="1";rejects(duplicate,"duplicate image accepted");
+      auto changed=check;changed["capture"]["k"][0]=701;rejects(changed,"changed intrinsics accepted");
+      previous.push_back({{"capture",current}});
+      (goal["role"]=="training"?training:validation).push_back({{"robot",goal["robot"]},{"target",array(observation)}});
+    }
+    auto solved=run({{"op","solve"},{"mode","eye_in_hand"},{"method","PARK"},{"samples",training},{"validation",validation}});
+    require(solved["validated"]==true,"automatic independent validation failed");
+    near(pose(solved["transform"]),eye,1e-5,"automatic solve direction");
+    for(auto field:{"rms_px","max_px"}){auto bad=req;bad["detection"][field]=10;rejects(bad,"bad automatic reprojection accepted");}
+    auto bad=req;bad["detection"]["corners"]=20;rejects(bad,"occluded board accepted");
+    bad=req;bad["detection"]["target"][3]=2.;rejects(bad,"offscreen board accepted");
+    bad=req;bad["capture"]["eef_to_sensor"]=nullptr;rejects(bad,"missing seed accepted");
     rejects({{"op", "solve"}, {"samples", Json::array()}},
             "insufficient samples accepted");
     rejects({{"op", "unknown"}}, "unknown operation accepted");

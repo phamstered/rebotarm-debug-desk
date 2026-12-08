@@ -84,6 +84,7 @@ struct Inner {
     motor_recovery_enabled: bool,
     leased_recovery_enabled: bool,
     task: Option<Task>,
+    automation: Option<Owner>,
     migrations: BTreeSet<String>,
     local_operations: BTreeSet<String>,
     playback_conflicts: BTreeSet<String>,
@@ -97,6 +98,16 @@ pub struct Tasks {
     inner: Mutex<Inner>,
     observations: Mutex<Option<std::sync::Weak<super::observations::Observations>>>,
     recovery_error: Mutex<Option<String>>,
+}
+
+/// One calibration sequence owns the gaps between its leased position moves.
+pub struct Automation { tasks: Arc<Tasks>, owner: Owner }
+impl Drop for Automation {
+    fn drop(&mut self) {
+        self.tasks.lost(Some(&self.owner), "自动标定结束或取消；停止未完成运动");
+        let mut inner = self.tasks.inner.lock().unwrap();
+        if inner.automation.as_ref() == Some(&self.owner) { inner.automation = None; }
+    }
 }
 
 pub struct Admission {
@@ -453,6 +464,17 @@ impl Tasks {
         Ok(())
     }
 
+    pub fn automation(self: &Arc<Self>, owner: Owner) -> Result<Automation, String> {
+        if owner.window.label != "page-handeye" { return Err("只有手眼页面可开始自动标定".into()); }
+        let mut inner = self.inner.lock().unwrap();
+        self.check_activity(super::activity::Check::Motion)?;
+        if inner.task.is_some() || inner.automation.is_some() || inner.playback || !inner.local_operations.is_empty() || !inner.migrations.is_empty() {
+            return Err("已有运动、采样或窗口操作，不能开始自动标定".into());
+        }
+        inner.automation = Some(owner.clone());
+        Ok(Automation { tasks: self.clone(), owner })
+    }
+
     pub fn begin_controller(&self, owner: Owner) -> Result<u64, String> {
         self.begin_finite_control(owner, Kind::Controller)
     }
@@ -467,7 +489,7 @@ impl Tasks {
         }
         let mut inner = self.inner.lock().unwrap();
         self.check_activity(super::activity::Check::Motion)?;
-        if inner.task.is_some() || inner.playback { return Err("已有共享运动、回放或控制任务，等待终态后再切换 Controller".into()); }
+        if inner.task.is_some() || inner.automation.is_some() || inner.playback { return Err("已有共享运动、回放或控制任务，等待终态后再切换 Controller".into()); }
         if inner.migrations.contains(&owner.window.label) { return Err("页面正在迁移，不能切换 Controller".into()); }
         inner.sequence = inner.sequence.checked_add(1).ok_or("原生任务编号耗尽")?;
         let id = inner.sequence;
@@ -575,7 +597,7 @@ impl Tasks {
     /// admission. A retained uncertain task is still an active reservation.
     pub fn with_idle_context<T>(&self, change: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
         let inner = self.inner.lock().unwrap();
-        if inner.task.is_some() || !inner.local_operations.is_empty() || !inner.migrations.is_empty() {
+        if inner.task.is_some() || inner.automation.is_some() || !inner.local_operations.is_empty() || !inner.migrations.is_empty() {
             return Err("任务或窗口迁移尚未结束，不能切换离线配置".into());
         }
         change()
@@ -606,7 +628,7 @@ impl Tasks {
         let mut inner = self.inner.lock().unwrap();
         if starting { self.check_activity(super::activity::Check::PlaybackStart)?; }
         if inner.playback || inner.migrations.contains(label) || inner.local_operations.contains(label)
-            || (starting && (inner.task.is_some() || !inner.playback_conflicts.is_empty())) {
+            || (starting && (inner.task.is_some() || inner.automation.is_some() || !inner.playback_conflicts.is_empty())) {
             return Err("运动、采样、本地操作或页面迁移未结束，不能开始回放".into());
         }
         inner.local_operations.insert(label.into());
@@ -617,6 +639,7 @@ impl Tasks {
     pub fn migration(self: &Arc<Self>, label: &str) -> Result<Migration, String> {
         let mut inner = self.inner.lock().unwrap();
         self.check_activity(super::activity::Check::Migration(label))?;
+        if inner.automation.as_ref().is_some_and(|o| o.window.label == label) { return Err("自动标定中不能迁移窗口".into()); }
         if inner.local_operations.contains(label) { return Err("此页面的本地任务尚未结束，不能迁移窗口".into()); }
         if inner
             .task
@@ -685,6 +708,9 @@ impl Tasks {
         if op == "visual_pick_cancel" && !inner.task.as_ref().is_some_and(|task|
             task.snapshot.kind == Kind::Pick && message["command_id"] == task.snapshot.command_id) {
             return Err("取消编号不匹配当前视觉抓取任务".into());
+        }
+        if actuation(op, message) && inner.automation.as_ref().is_some_and(|o| o != &owner || op != "position_move") {
+            return Err("自动标定持有运动权限，其他运动与模式切换不可用".into());
         }
         let checks_activity = actuation(op, message) && op != "position_group_pause"
             && !(op == "joint4_start" && message["action"] == "release_pose");
@@ -1509,6 +1535,26 @@ mod tests {
                 now,
             )
             .unwrap()
+    }
+    #[test]
+    fn automatic_calibration_reserves_motion_and_releases_without_disabling() {
+        let tasks=Arc::new(Tasks::default());let now=Instant::now();
+        tasks.configure_motor(1,&json!({"host":"fixture"}));
+        assert!(tasks.automation(owner("page-motion")).is_err());
+        let reservation=tasks.automation(owner("page-handeye")).unwrap();
+        assert!(tasks.begin_arm_mode(owner("page-control")).is_err());
+        assert!(tasks.migration("page-handeye").is_err());
+        assert!(tasks.admit(owner("page-motion"),&json!({"op":"position_move","command_id":"x"}),now).is_err());
+        assert!(tasks.admit(owner("page-handeye"),&json!({"op":"trajectory_command","command_id":"x"}),now).is_err());
+        let motion=tasks.admit(owner("page-handeye"),&json!({"op":"position_move","command_id":"auto"}),now).unwrap();
+        assert!(motion.permit.as_ref().unwrap()()); // Simulate the transport accepting the send.
+        drop(reservation);
+        assert!(tasks.snapshot().is_some()); // Cancellation retains the durable task until verified terminal.
+        drop(motion);
+        let idle=Arc::new(Tasks::default());
+        let reservation=idle.automation(owner("page-handeye")).unwrap();drop(reservation);
+        assert!(idle.snapshot().is_none());
+        assert!(idle.begin_arm_mode(owner("page-control")).is_ok());
     }
     #[test]
     fn controller_reservation_conflicts_with_motion_and_migration_and_unknown_stays_owned() {

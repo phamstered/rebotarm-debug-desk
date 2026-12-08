@@ -9,9 +9,9 @@ export function useHandeyeInvoke(source: string) {
     for (const stop of calls.current.values()) stop();
     calls.current.clear();
   }, [source]);
-  return useCallback(async <T,>(command: "handeye_capture" | "handeye_local", args: Record<string, unknown>): Promise<T> => {
+  return useCallback(async <T,>(command: "handeye_capture" | "handeye_local" | "handeye_auto_prepare" | "handeye_auto_run", args: Record<string, unknown>): Promise<T> => {
     if (!nativeDesktop()) return invoke<T>(command, args);
-    const operationId = crypto.randomUUID();
+    const operationId = typeof args.operationId === "string" ? args.operationId : crypto.randomUUID();
     let stopped = false, touching = false;
     const timer = window.setInterval(() => {
       if (touching || stopped) return;
