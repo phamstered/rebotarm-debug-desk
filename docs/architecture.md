@@ -381,3 +381,7 @@ Manager 只读工作进程首次建链时，若首份快照发生只读查询失
 控制模式的 Manager 诊断由用户手动请求，不再由页面定时触发。原生 Arm、Controllers、Motion 等运行准入观测仍由会话共享，用于示教互斥、故障与反馈新鲜度保护；不会向控制模式页重新插入诊断卡片。所有 Controller 诊断和操作消息写入底部 Terminal。模式加载继续经工作区启动脚本调用 ROS 2 launch，桌面不直接启动单个 Controller 进程替代模式 launch。
 
 The MoveIt model reader uses one persistent `GetParameters` client. On its three-second timeout it removes only that request from the pending map and advances the generation; it does not destroy/recreate DDS readers. RGBD uses bounded depth-three, volatile subscriptions while retaining the reliability selected from the discovered camera publisher.
+
+### 自动手眼标定执行边界
+
+`handeye_auto` 在原生层串行编排六轴采样任务，并持有跨运动段的控制预留；前端只发起、续租、取消和展示报告。运动仍进入 Runtime/Tasks 的 Position MoveIt 路径，保留持久化终态及取消核验。相机采集继续通过受限 SSH 脚本；候选投影、质量判定与求解在本地 C++ helper 完成。初始外参仅用于视野预测，缺失时显式使用匹配的导入手动样本，不恢复旧相机静态 TF。

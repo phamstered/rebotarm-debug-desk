@@ -395,7 +395,10 @@ inline Json solve(const Json &req) {
           {"validated", passed},   {"method", method},
           {"mode", mode},          {"opencv_version", CV_VERSION}};
 }
+#include "automatic.hpp"
 inline Json run(const Json &req) {
+  if (req.at("op") == "auto_plan") return auto_plan(req);
+  if (req.at("op") == "auto_check") return auto_check(req);
   std::string op = req.at("op");
   if (op == "board")
     return {{"image_png", png(Board(req.at("board")).render())}};

@@ -252,6 +252,15 @@ impl Runtime {
         if let Some(changed) = changed { changed(); }
         Ok(self.context())
     }
+    pub fn handeye_attachment(&self, label: &str, profile: &crate::ConnectionProfile) -> Result<Attachment, String> {
+        if label != "page-handeye" { return Err("只有手眼页面可自动标定".into()); }
+        let core = self.core.lock().unwrap();
+        if core.error.is_some() || core.transport.is_none() || !super::controller_task::same_profile(&core.profile, &serde_json::to_value(profile).map_err(|e| e.to_string())?) {
+            return Err("标定请求与当前连接不一致或已断开".into());
+        }
+        let window = core.clients.iter().find(|(t,c)| t.label == label && c.error.is_none()).map(|(t,_)|t.clone()).ok_or("手眼页面未附着当前连接")?;
+        Ok(Attachment { epoch: core.epoch, window })
+    }
     pub fn collection_owner(&self, label: &str, profile: &crate::ConnectionProfile) -> Result<Owner, String> {
         if label != "page-collection" { return Err("只有数据采集页面可操作 Episode".into()); }
         let core = self.core.lock().unwrap();

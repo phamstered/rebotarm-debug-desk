@@ -39,3 +39,15 @@ it("a rejected request leaves no heartbeat timer or cancellation for a successor
   await expect(hook.result.current("handeye_local",{})).rejects.toThrow("busy");
   await act(()=>vi.advanceTimersByTimeAsync(5000));hook.unmount();expect(mock.invoke).toHaveBeenCalledTimes(1);
 });
+
+it("automatic runs keep the caller cancellation ID and cancel on navigation",async()=>{
+  let resolve!:(v:unknown)=>void;
+  mock.invoke.mockImplementation(command=>command==="handeye_auto_run"?new Promise(r=>resolve=r):Promise.resolve());
+  const hook=renderHook(()=>useHandeyeInvoke("robot"));
+  const pending=hook.result.current("handeye_auto_run",{operationId:"auto-123",runId:"origin"}).catch(e=>e.message);
+  expect(mock.invoke).toHaveBeenCalledWith("handeye_auto_run",{operationId:"auto-123",runId:"origin"});
+  await act(()=>vi.advanceTimersByTimeAsync(1000));
+  expect(mock.invoke).toHaveBeenCalledWith("native_local_task_touch",{operationId:"auto-123"});
+  hook.unmount();expect(mock.invoke).toHaveBeenCalledWith("native_local_task_cancel",{operationId:"auto-123"});
+  resolve({});expect(await pending).toContain("忽略迟到结果");
+});

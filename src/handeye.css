@@ -481,3 +481,7 @@
     max-height: calc(100dvh - 24px);
   }
 }
+
+.handeye-auto-panel { border: 1px solid var(--border, #34525d); border-radius: 8px; padding: 16px; margin-bottom: 20px; }
+.handeye-auto-panel .handeye-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.handeye-auto-path { overflow-wrap: anywhere; }

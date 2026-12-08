@@ -141,7 +141,7 @@ def capture(config):
                 reason = 'CameraInfo dimensions or timestamp do not match RGB'; continue
             if info.k[0] <= 0 or info.k[4] <= 0 or not all(math.isfinite(v) for v in list(info.k)+list(info.d)):
                 raise ValueError('Invalid CameraInfo intrinsics')
-            measured = None; robot = None; body = None
+            measured = None; robot = None; body = None; eef_sensor = None
             if config['mode'] == 'capture':
                 measured = stable_feedback(history, stamp, now)
                 if measured is None:
@@ -152,11 +152,17 @@ def capture(config):
                     body = transform_matrix(tf.lookup_transform(config['camera_body_frame'], config['sensor_frame'], requested).transform)
                 except Exception as ex:
                     reason = 'Acquisition-time TF unavailable: ' + str(ex); continue
+            if config.get('auto_plan', False):
+                try:
+                    eef_sensor = transform_matrix(tf.lookup_transform(config['eef_frame'], config['sensor_frame'], requested).transform)
+                except Exception:
+                    pass  # A new camera intentionally has no calibrated robot mount yet.
             encoded = encode_image(image)
             return {'image_png': base64.b64encode(encoded).decode('ascii'), 'stamp_ns': str(stamp),
                     'width': image.width, 'height': image.height, 'k': list(info.k), 'd': list(info.d),
                     'distortion_model': info.distortion_model, 'sensor_frame': image.header.frame_id,
                     'robot': robot, 'body_to_sensor': body, 'joints': measured,
+                    'eef_to_sensor': eef_sensor,
                     'frame_age_ms': (now-stamp)/1e6, 'capture_config': config}
         raise RuntimeError(reason)
     finally:

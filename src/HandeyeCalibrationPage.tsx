@@ -1,3 +1,4 @@
+import { HandeyeAutomaticPanel } from "./HandeyeAutomaticPanel";
 import { OperationLogNotice } from "./OperationLogNotice";
 import { ActionButton, IconButton } from "./ActionButton";
 import { NativePageActions } from "./NativePageActions";
@@ -593,6 +594,7 @@ export function HandeyeCalibrationPage({
           )}
           {tab === "calibrate" && (
             <div role="tabpanel" aria-label="Calibrate">
+              <HandeyeAutomaticPanel seedDataset={samples.length ? dataset : undefined} profile={profile} context={context} board={board} connected={connected} active={active} disabled={Boolean(busy) || Boolean(configError) || !boardConfirmed} onBusy={setBusy} onMessage={(message, failed) => { if (failed) setError(message); else setNotice(message); }} />
               <h2>Pose samples</h2>
               <div className="handeye-metrics">
                 <strong>
