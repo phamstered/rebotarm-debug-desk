@@ -590,6 +590,11 @@ fn trajectory_drive_helper(request: trajectory_drive::Request) -> String {
     format!("trajectory_drive_manage() {{ timeout 45 python3 -c '{script}' \"$1\" --drive {} --mask \"$arm_drive_mask\" --speed {}; }};\n", request.mode.name(), request.speed_limit)
 }
 
+// One HardwareStatus probe (5s), the managed helper (45s), and ROS setup.
+// Bound the remote process group as well as the local SSH client.
+const TRAJECTORY_PREFLIGHT_REMOTE_SECONDS: u64 = 55;
+const TRAJECTORY_PREFLIGHT_NATIVE_SECONDS: u64 = TRAJECTORY_PREFLIGHT_REMOTE_SECONDS + 15;
+
 fn arm_mode_preflight_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, drive: Option<trajectory_drive::Request>) -> Result<Option<String>, String> {
     let Some(request) = drive else { return arm_mode_preflight_remote_command(profile, mode); };
     request.validate(mode, true)?;
@@ -597,7 +602,7 @@ fn arm_mode_preflight_remote_command_with_drive(profile: &ConnectionProfile, mod
     let lifecycle = include_str!("arm_mode_lifecycle.sh");
     let helper = trajectory_drive_helper(request);
     let body = format!("{setup}{lifecycle}\n{helper}\narm_trajectory_gripper trajectory || exit 1; arm_drive_mask=63; [[ \"$arm_gripper\" != true ]] || arm_drive_mask=127; trajectory_drive_manage preflight");
-    Ok(Some(format!("bash -lc '{}'", body.replace('\'', "'\\''"))))
+    Ok(Some(format!("timeout --kill-after=2 {TRAJECTORY_PREFLIGHT_REMOTE_SECONDS} bash -lc '{}'", body.replace('\'', "'\\''"))))
 }
 
 fn arm_mode_remote_command(profile: &ConnectionProfile, mode: &str) -> Result<String, String> {
@@ -1759,6 +1764,18 @@ mod tests {
             let result = std::process::Command::new("bash").args(["-c", &check]).output().unwrap();
             assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
         }
+    }
+
+    #[test]
+    fn managed_preflight_budget_contains_remote_probes_and_ssh_margin() {
+        let request = trajectory_drive::Request { mode: trajectory_drive::Mode::PosVel, speed_limit: 0.2 };
+        let command = arm_mode_preflight_remote_command_with_drive(&profile(""), "trajectory", Some(request)).unwrap().unwrap();
+        assert!(command.starts_with(&format!("timeout --kill-after=2 {TRAJECTORY_PREFLIGHT_REMOTE_SECONDS} bash -lc ")));
+        assert!(TRAJECTORY_PREFLIGHT_REMOTE_SECONDS >= 5 + 45 + 5);
+        assert!(TRAJECTORY_PREFLIGHT_NATIVE_SECONDS >= TRAJECTORY_PREFLIGHT_REMOTE_SECONDS + 2 + 8 + 5);
+        assert!(command.ends_with("trajectory_drive_manage preflight'"));
+        assert!(!command.starts_with("timeout --foreground"));
+        assert!(!command.contains("trajectory_drive_manage prepare"));
     }
 
     #[test]
