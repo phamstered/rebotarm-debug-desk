@@ -55,6 +55,9 @@ jobs:
       - name: Frontend unit tests
         run: npm run test:frontend
 
+      - name: Gemini camera lifecycle tests (mock ROS)
+        run: npm run test:camera
+
       - name: Motor E2E offline safety and orchestration tests
         run: npm run test:motor-e2e
 

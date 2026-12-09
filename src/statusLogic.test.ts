@@ -544,3 +544,9 @@ it("never infers MIT from absent or expired managed POS_VEL feedback", () => {
   expect(card(actual).warning).toBe("驱动反馈待核验");
   expect(card(undefined).rows.find(r => r.label === "启动")?.value).toBe("JTC + MoveIt（驱动模式待核验）");
 });
+
+  it("does not report missing RealSense as failure when Gemini is installed", () => {
+    const cards = buildStatusCards({...baseCardInput,usbChecked:true,usbProbe:{mcuPresent:false,mcuVidPid:"",realsensePresent:false,realsenseLines:[],rawLsusb:"Bus 002 Device 002: ID 2bc5:0840 Orbbec Gemini 305"}});
+    const card=cards.find(c=>c.id==="realsense")!;
+    expect(card.tone).toBe("idle");expect(card.failureReason).toBeUndefined();
+  });

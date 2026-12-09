@@ -1,3 +1,4 @@
+import { GeminiCameraCard } from "./GeminiCameraCard";
 import { useControlDiagnostics } from "./controlDiagnosticsLogic";
 import { useStableTrajectoryFeedback } from "./trajectoryDriveDisplayLogic";
 import { TrajectoryDriveControl, type TrajectoryDriveRequest } from "./TrajectoryDriveControl";
@@ -156,6 +157,7 @@ export function StatusPage({
   actionBusy = null,
   workflow = null,
   trajectoryDrive,
+  onCameraReport,
   onCheckProcesses,
   onCardAction,
   onQuickAction,
@@ -191,6 +193,7 @@ export function StatusPage({
   actionNotice?: string;
   workflow?: ArmWorkflow | null;
   trajectoryDrive?: TrajectoryDriveStatus;
+  onCameraReport?: (message: string, error: boolean) => void;
   onCheckProcesses?: () => Promise<ArmModeStatus>;
   onClearHighlight?: () => void;
   onCardAction?: (action: StatusCardAction, card: StatusCardModel) => void;
@@ -379,6 +382,7 @@ export function StatusPage({
                 className={`status-card-grid zone-${zone.id}${zone.primary ? " primary" : ""}`}
                 aria-label={`${zone.title} 卡片`}
               >
+                {zone.id === "hardware" && <GeminiCameraCard profile={profile} connected={sshOk && stage === "connected"} onReport={onCameraReport} />}
                 {zoneCards.map((card) => (
                   <StatusCard
                     key={card.id}

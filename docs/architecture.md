@@ -385,3 +385,5 @@ The MoveIt model reader uses one persistent `GetParameters` client. On its three
 ### 自动手眼标定执行边界
 
 `handeye_auto` 在原生层串行编排六轴采样任务，并持有跨运动段的控制预留；前端只发起、续租、取消和展示报告。运动仍进入 Runtime/Tasks 的 Position MoveIt 路径，保留持久化终态及取消核验。相机采集继续通过受限 SSH 脚本；候选投影、质量判定与求解在本地 C++ helper 完成。初始外参仅用于视野预测，缺失时显式使用匹配的导入手动样本，不恢复旧相机静态 TF。
+
+Gemini 状态/启动由原生 `gemini_camera_action` 通过已校验 Profile 的 SSH 环境执行随包携带的固定 Python 程序，仅接受 check/start。检查订阅图像与 TF；启动只允许固定相机/只读状态发布命令。相机锁避免重复操作，启动另取控制模式锁；原有控制进程不停止、不夺取电机租约。底部 Terminal 接收 Camera 结果，不增加后台自动检查。
