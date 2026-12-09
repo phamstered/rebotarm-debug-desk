@@ -862,3 +862,14 @@ Motion 的 MoveGroup / ExecuteTrajectory 结果、停止核验和最终失败提
 Status 的硬件健康区域提供独立的 Gemini 305 卡片。仅手动点击检查，不轮询；分别显示 USB 2bc5:0840、RGB、对齐深度和 base_link 到光学帧的新鲜 TF。检查结果是最近一次快照，连接变化即清空；迟到响应不覆盖新连接。结果与错误只写底部 Terminal 的 Camera 来源。
 
 “启动 Gemini 305 / 补齐 TF”复用现有腕部相机节点；无节点时明确以 `camera_backend:=gemini305` 启动。缺少 robot_state_publisher 时补启只读状态管线；已有关节发布者时只补 RSP，不重复启动 relay。相机与控制模式操作通过远端锁串行，不调用电机服务、不启动 Controller、不重启现有相机。已运行但图像/TF 异常时报告具体缺失项，不把进程存在当作就绪。需要 ROS stack 的显式字符串 robot_description 修复，否则旧 launch 可能报 YAML 解析错误。
+
+
+### Trajectory 双 profile 与阶段进度
+
+Trajectory 选择两种固定 profile：`trajectory_mit` 启动 JTC 与独立的
+`gravity_compensation_controller`；`trajectory_pos_vel` 启动 JTC 并禁止 effort 输出。
+桌面通过对应 ROS launch profile 启动，保留支撑确认、静止／关闭输出确认、驱动读回和最终控制器核验。
+模式页显示真实阶段：连接检查 → 安全停止 → 清理旧进程 → 启动控制器 → 启动 MoveIt → 核验反馈 → 完成。
+进度按阶段回执推进，不按时间推算；失败停在对应阶段，完成状态保留，详细诊断仍在底部 Terminal。
+配套硬件插件只对启动实测种子作边界归一化：六轴最多 0.01 rad、标定夹爪最多 0.2 mm，
+实际反馈保持原值、下发目标始终在限位内；正常轨迹目标仍严格校验，明显越界在配置驱动前拒绝。

@@ -74,10 +74,34 @@ describe("arm mode workflow", () => {
 });
 
 
-it("removes completed steps from the operation area while retaining their diagnostic output", async () => {
+it("keeps verified completion visible while retaining diagnostic output", async () => {
   const view = render(<ArmModeWorkflow workflow={{mode:"stop", stage:"cleanup", message:"清理中", failed:false, running:true}} />);
   expect(screen.getByRole("region", {name:"控制器启动流程"})).toBeVisible();
   view.rerender(<ArmModeWorkflow workflow={{mode:"stop", stage:"ready", message:"已核验退出完成", failed:false, running:false}} />);
-  expect(screen.queryByRole("region", {name:"控制器启动流程"})).not.toBeInTheDocument();
+  expect(screen.getByRole("progressbar")).toHaveValue(4);
   expect((await readTerminal(0)).entries.some(e=>e.message==="已核验退出完成")).toBe(true);
+});
+
+
+it.each(["MIT", "POS_VEL"] as const)("shows %s profile and only advances on real stages", async mode => {
+  let finish!: (v: unknown) => void;
+  mock.invoke.mockImplementation((_name, args) => new Promise(resolve => {
+    finish = resolve;
+    args.onProgress.onmessage({stage:"startup",message:"start",failed:false});
+  }));
+  const hook = renderHook(() => useArmModeWorkflow(defaultProfile, true));
+  let pending!: Promise<unknown>;
+  act(() => { pending = hook.result.current.run("trajectory", true, {mode,speedLimit:.2}); });
+  const view = render(<ArmModeWorkflow workflow={hook.result.current.workflow}/>);
+  expect(screen.getByText(`Trajectory · ${mode}`)).toBeVisible();
+  expect(screen.getByRole("progressbar")).toHaveValue(3);
+  act(() => { mock.invoke.mock.calls.at(-1)![1].onProgress.onmessage({stage:"planner",message:"planner",failed:false}); });
+  view.rerender(<ArmModeWorkflow workflow={hook.result.current.workflow}/>);
+  expect(screen.getByRole("progressbar")).toHaveValue(4);
+  act(() => { mock.invoke.mock.calls.at(-1)![1].onProgress.onmessage({stage:"verify",message:"verify",failed:false}); });
+  view.rerender(<ArmModeWorkflow workflow={hook.result.current.workflow}/>);
+  expect(screen.getByRole("progressbar")).toHaveValue(5);
+  await act(async () => { finish({ok:true,message:"ready"}); await pending; });
+  view.rerender(<ArmModeWorkflow workflow={hook.result.current.workflow}/>);
+  expect(screen.getByRole("progressbar")).toHaveValue(7);
 });

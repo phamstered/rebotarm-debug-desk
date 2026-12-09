@@ -1750,3 +1750,7 @@ body.native-page-body { min-width: 0; min-height: 0; }
 .motion-output-report { flex: 1 1 0; min-width: 0; min-height: 0; }
 .motion-output-header h2 { font-size: 15px; margin: 0; }
 .motion-workspace-navigation .center-tab-list { flex-wrap: wrap; }
+
+.arm-workflow { padding: 12px; border: 1px solid #294653; border-radius: 8px; margin-top: 12px; }
+.arm-workflow-heading { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; font-size: 13px; }
+.arm-workflow progress { display: block; width: 100%; height: 8px; margin: 10px 0; accent-color: #39cab8; }

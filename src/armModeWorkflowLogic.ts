@@ -8,13 +8,13 @@ export const ARM_STEPS = [
   { id: "safe-stop", label: "安全停止" },
   { id: "cleanup", label: "清理旧进程" },
   { id: "startup", label: "启动控制器" },
-  { id: "verify", label: "核验反馈" },
   { id: "planner", label: "启动 MoveIt" },
+  { id: "verify", label: "核验反馈" },
   { id: "ready", label: "完成" },
 ] as const;
 export type ArmStage = typeof ARM_STEPS[number]["id"];
 export type ArmProgress = { stage: ArmStage; message: string; failed: boolean };
-export type ArmWorkflow = ArmProgress & { mode: string; running: boolean };
+export type ArmWorkflow = ArmProgress & { mode: string; profile?: "MIT" | "POS_VEL"; running: boolean };
 
 export function workflowSteps(mode: string) {
   if (mode === "moveit") return ARM_STEPS.filter((s) => ["prepare", "planner", "ready"].includes(s.id));
@@ -38,17 +38,17 @@ export function useArmModeWorkflow(profile: ConnectionProfile, connected: boolea
     const current = () => ticket === generation.current && latest.current === startedContext;
     const channel = new Channel<ArmProgress>();
     let finished = false;
-    setWorkflow({ mode, stage: "prepare", message: "正在连接控制环境", failed: false, running: true });
+    setWorkflow({ mode, profile: trajectoryDrive?.mode, stage: "prepare", message: "正在连接控制环境", failed: false, running: true });
     channel.onmessage = (event) => {
       if (finished || !current() || !ARM_STEPS.some((step) => step.id === event.stage)) return;
-      setWorkflow({ ...event, mode, running: event.stage !== "ready" && !event.failed });
+      setWorkflow({ ...event, mode, profile: trajectoryDrive?.mode, running: event.stage !== "ready" && !event.failed });
     };
     try {
       const result = await invoke<RemoteActionResult>("start_arm_mode", { profile, mode, supportConfirmed, trajectoryDrive, onProgress: channel });
-      if (current()) setWorkflow((state) => ({ mode, stage: result.ok ? "ready" : state?.stage ?? "prepare", message: result.ok ? result.message : result.detail || result.message, failed: !result.ok, running: false }));
+      if (current()) setWorkflow((state) => ({ mode, profile: trajectoryDrive?.mode, stage: result.ok ? "ready" : state?.stage ?? "prepare", message: result.ok ? result.message : result.detail || result.message, failed: !result.ok, running: false }));
       return result;
     } catch (reason) {
-      if (current()) setWorkflow((state) => ({ mode, stage: state?.stage ?? "prepare", message: String(reason), failed: true, running: false }));
+      if (current()) setWorkflow((state) => ({ mode, profile: trajectoryDrive?.mode, stage: state?.stage ?? "prepare", message: String(reason), failed: true, running: false }));
       throw reason;
     } finally {
       finished = true;

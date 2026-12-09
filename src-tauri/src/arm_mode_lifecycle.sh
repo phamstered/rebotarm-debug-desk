@@ -229,7 +229,7 @@ wait_arm_ready() {
             previous_stage="$stage"
         fi
         if grep -Fq "$marker" "$log"; then
-            arm_progress verify "启动脚本自检通过，核验下位机命令回执"
+            arm_progress startup "启动脚本自检通过，核验下位机命令回执"
             arm_status || return 1
             if [[ "$arm_fault" != 0 || "$arm_mode" == 3 || "$arm_sequence" == 0 ]]; then
                 echo "Arm self-check completed but STM32 is not accepting active commands (mode=$arm_mode fault=$arm_fault sequence=$arm_sequence)." >&2
@@ -256,7 +256,7 @@ owns_ros2() {
         return
         ;;
     esac
-    if pgrep -P "$pid" -a 2>/dev/null | grep -Fq 'stm32h723_arm.launch.py'; then
+    if pgrep -P "$pid" -a 2>/dev/null | grep -Eq '(stm32h723_arm|trajectory_mit|trajectory_pos_vel)[.]launch[.]py( |$)'; then
         echo 1
         return
     fi
@@ -269,7 +269,7 @@ owns_ros2() {
 
 # Check only arm command owners in this ROS domain. Unknown/unreadable owners
 # block startup; do not force-kill arbitrary ROS processes to claim cleanliness.
-arm_owner_pattern='^((/usr/bin/python3( -u)? )?(/opt/ros/humble/lib/[c]ontroller_manager/ros2_control_node|/[^ ]*/joint_state_relay/(relay_node|leader_driver)|/[^ ]*/[r]obo_driver/driver)|bash [^ ]*/scripts/start_arm_teleop.sh|/usr/bin/python3 /opt/ros/humble/bin/ros2 launch (microros_stm32h723_bridge stm32h723_arm.launch.py|joint_state_relay relay_to_microros_arm.launch.py))( |$)'
+arm_owner_pattern='^((/usr/bin/python3( -u)? )?(/opt/ros/humble/lib/[c]ontroller_manager/ros2_control_node|/[^ ]*/joint_state_relay/(relay_node|leader_driver)|/[^ ]*/[r]obo_driver/driver)|bash [^ ]*/scripts/start_arm_teleop.sh|/usr/bin/python3 /opt/ros/humble/bin/ros2 launch (microros_stm32h723_bridge (stm32h723_arm|trajectory_mit|trajectory_pos_vel)[.]launch[.]py|joint_state_relay relay_to_microros_arm.launch.py))( |$)'
 arm_launch_child_pattern='^(/opt/ros/humble/lib/[r]obot_state_publisher/robot_state_publisher|((/usr/bin/)?python3 )?/[^ ]*/microros_stm32h723_bridge/stm32_state_republisher[.]py|(/usr/bin/python3 )?/opt/ros/humble/lib/[c]ontroller_manager/spawner (joint_state_broadcaster|gravity_compensation_controller|joint4_calibration_controller|arm_trajectory_controller|arm_teleop_controller|gripper_teleop_controller|gripper_trajectory_controller|vla_position_controller))( |$)'
 
 arm_owner_identity() {

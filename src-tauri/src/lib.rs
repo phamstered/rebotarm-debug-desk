@@ -675,7 +675,7 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
     let body = match mode {
         "trajectory" if drive.is_some() => {
             let request = drive.unwrap();
-            let gravity = if request.mode == trajectory_drive::Mode::MIT { "true" } else { "false" };
+            let trajectory_profile = if request.mode == trajectory_drive::Mode::MIT { "trajectory_mit" } else { "trajectory_pos_vel" };
             format!(
                 "{setup}{paths}{alive_fn}{stop_fn}{drive_helpers}\
                  arm_refuse_teaching_transition || exit 1; \
@@ -688,7 +688,7 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
                  moveit_manage stop || exit 1; \
                  arm_progress startup \"启动受管 Trajectory {drive_name}\"; \
                  arm_rotate_log \"$HOME/.cache/robot-console/arm-trajectory.log\" || exit 1; \
-                 setsid nohup bash \"$ws/scripts/start_arm_teleop.sh\" --position-controller=trajectory --trajectory-drive={drive_name} --pos-vel-speed={speed} --support-confirmed=true --gravity={gravity} --joint4-calibration=false --gripper=\"$arm_gripper\" --clean=false \
+                 setsid nohup bash \"$ws/scripts/start_arm_teleop.sh\" --profile={trajectory_profile} --pos-vel-speed={speed} --support-confirmed=true --gripper=\"$arm_gripper\" --clean=false \
                    >\"$HOME/.cache/robot-console/arm-trajectory.log\" 2>&1 </dev/null 9>&- & pid=$!; \
                  printf \"%s\\n\" \"$pid\" >\"$traj_pid_file\"; \
                  wait_arm_ready \"$pid\" \"$HOME/.cache/robot-console/arm-trajectory.log\" \"Controller self-check passed:\" || exit 1; \
@@ -1754,9 +1754,9 @@ mod tests {
         for mode in [trajectory_drive::Mode::MIT, trajectory_drive::Mode::PosVel] {
             let request = trajectory_drive::Request { mode, speed_limit: 0.2 };
             let command = arm_mode_remote_command_with_drive(&profile(""), "trajectory", Some(request)).unwrap();
-            assert!(command.contains(&format!("--trajectory-drive={}", mode.name())));
+            assert!(command.contains(if mode == trajectory_drive::Mode::MIT { "--profile=trajectory_mit " } else { "--profile=trajectory_pos_vel " }));
             assert!(command.contains("--pos-vel-speed=0.2 --support-confirmed=true"));
-            assert!(command.contains(if mode == trajectory_drive::Mode::MIT { "--gravity=true --joint4-calibration=false" } else { "--gravity=false --joint4-calibration=false" }));
+            assert!(!command.contains("--gravity="));
             assert!(command.find("trajectory_drive_manage prepare ||").unwrap() < command.find("arm_clean_environment disable ||").unwrap());
             assert!(command.find("arm_start_planner ||").unwrap() < command.find("trajectory_drive_manage ready ||").unwrap());
             assert!(session::controller_journal::Job::new(session::controller_journal::new_arm_id().unwrap(), command.clone()).is_ok());
