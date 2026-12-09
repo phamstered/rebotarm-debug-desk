@@ -280,7 +280,8 @@ it("moves workflow output to Terminal and shows only current progress at the top
  const {rerender}=render(<StatusPage controlView {...baseProps} workflow={{mode:"trajectory",stage:"startup",message:"remote process details",failed:false,running:true}}/>);
  expect(screen.queryByRole("status",{name:"控制提示"})).not.toBeInTheDocument();
  expect(screen.queryByText("remote process details")).not.toBeInTheDocument();
- expect(screen.queryByLabelText("控制器启动流程")).not.toBeInTheDocument();
+ expect(screen.getByLabelText("控制器启动流程")).toBeVisible();
+ expect(screen.getByRole("progressbar")).toHaveValue(3);
  expect(screen.queryByRole("button",{name:"查看日志"})).not.toBeInTheDocument();
  const {readTerminal}=await import("./terminalLogLogic");
  expect((await readTerminal(0)).entries.some(row=>row.message==="remote process details")).toBe(true);

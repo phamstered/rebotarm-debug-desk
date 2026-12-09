@@ -46,3 +46,9 @@ describe("Trajectory drive control", () => {
     expect(screen.getByRole("button", {name:"应用驱动并重建会话…"})).toHaveAttribute("title", "控制已中断，请先核验保持并完成恢复");
   });
 });
+
+
+it("allows rebuilding a matching drive when the required controller profile is incomplete", () => {
+  render(<TrajectoryDriveControl actual={actual} profileReady={false} onApply={vi.fn()}/>);
+  expect(screen.getByRole("button", {name:"应用驱动并重建会话…"})).toBeEnabled();
+});

@@ -5,8 +5,9 @@ import type { TrajectoryDriveStatus } from "./types";
 import "./trajectoryDriveControl.css";
 
 export type TrajectoryDriveRequest = { mode: "MIT" | "POS_VEL"; speedLimit: number };
-export function TrajectoryDriveControl({ actual, disabledReason, onApply }: {
+export function TrajectoryDriveControl({ actual, profileReady = true, disabledReason, onApply }: {
   actual?: TrajectoryDriveStatus;
+  profileReady?: boolean;
   disabledReason?: string;
   onApply(request: TrajectoryDriveRequest): void;
 }) {
@@ -25,21 +26,21 @@ export function TrajectoryDriveControl({ actual, disabledReason, onApply }: {
   useEffect(() => { setConfirmation(null); setSupported(false); }, [actual?.boot_id, actual?.control_epoch, actual?.source_id, actual?.lease_id]);
   const value = Number(speed);
   const valid = speed.trim() !== "" && Number.isFinite(value) && value > 0;
-  const same = actual?.fresh && actual.managed && actual.ready && !actual.hold_for_switch && !actual.motion_inhibited &&
+  const same = profileReady && actual?.fresh && actual.managed && actual.ready && !actual.hold_for_switch && !actual.motion_inhibited &&
     actual.drive_mode === mode && Math.abs((actual.motor_speed_limit ?? NaN) - value) < 1e-7;
   const reason = disabledReason || (actual?.fresh && actual.motion_inhibited ? "控制已中断，请先核验保持并完成恢复" : "") || (!valid ? "请输入有限正数速度上限" : "");
   useEffect(() => { if (reason) { setConfirmation(null); setSupported(false); } }, [reason]);
   return <div className="trajectory-drive-control" aria-label="Trajectory 驱动设置">
     <div className="trajectory-drive-toolbar">
-      <label>驱动模式<select aria-label="Trajectory 驱动模式" value={mode} disabled={Boolean(disabledReason)} onChange={event => { edited.current = true; setMode(event.target.value as TrajectoryDriveRequest["mode"]); }}>
-        <option value="MIT">MIT</option><option value="POS_VEL">POS_VEL</option>
+      <label>Trajectory Profile<select aria-label="Trajectory 驱动模式" value={mode} disabled={Boolean(disabledReason)} onChange={event => { edited.current = true; setMode(event.target.value as TrajectoryDriveRequest["mode"]); }}>
+        <option value="MIT">MIT · JTC + 重力补偿</option><option value="POS_VEL">POS_VEL · JTC 位置控制</option>
       </select></label>
       <label>POS_VEL 速度上限<input aria-label="Trajectory 电机速度上限" type="number" step="any" value={speed} disabled={Boolean(disabledReason) || mode === "MIT"} onChange={event => { edited.current = true; setSpeed(event.target.value); }} /> rad/s</label>
       <ActionButton className="primary" title={reason || undefined} disabled={Boolean(reason) || Boolean(same)} onClick={() => { setSupported(false); setConfirmation({ mode, speedLimit: value }); }}>
         {same ? "驱动已就绪" : actual?.active ? "应用驱动并重建会话…" : "启动 Trajectory…"}
       </ActionButton>
     </div>
-    <p>{mode === "POS_VEL" ? "使用驱动器位置环；停用重力补偿与 effort Controller。" : "使用位置、速度与 Kp/Kd；启用独立重力补偿。"}</p>
+    <p>{mode === "POS_VEL" ? "POS_VEL profile：JTC + 驱动器位置环，禁止 effort Controller 输出。" : "MIT profile：JTC + gravity_compensation_controller，启动后核验重力补偿 active。"}</p>
     {confirmation && <div className="modal-backdrop"><section className="toolbar-modal" role="dialog" aria-modal="true" aria-label="Trajectory 驱动切换确认">
       <header className="toolbar-modal-title"><strong>切换为 {confirmation.mode}</strong></header>
       <div className="toolbar-modal-content">

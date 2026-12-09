@@ -314,6 +314,16 @@ class LifecycleTests(unittest.TestCase):
 
 
 
+    def test_profile_launches_are_recognized_as_command_owners(self):
+        for launch in ('trajectory_mit.launch.py', 'trajectory_pos_vel.launch.py'):
+            result, _, _ = self.run_shell(
+                'pgrep() { echo "999 /usr/bin/python3 /opt/ros/humble/bin/ros2 launch microros_stm32h723_bridge LAUNCH"; }; '
+                'owns_ros2 123 "$ROOT/log" start_arm_teleop; '
+                'echo "/usr/bin/python3 /opt/ros/humble/bin/ros2 launch microros_stm32h723_bridge LAUNCH" | grep -E "$arm_owner_pattern"'
+                .replace('LAUNCH', launch))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(result.stdout.startswith('1\n'), result.stdout)
+
     def test_owns_ros2_via_child_or_log_and_unknown(self):
         result, _, _ = self.run_shell(
             'alive_pid() { echo 1; }; '
