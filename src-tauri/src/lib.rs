@@ -1489,6 +1489,25 @@ async fn restart_micro_ros_agent(profile: ConnectionProfile) -> Result<RemoteAct
     })
 }
 
+fn camera_shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+#[tauri::command]
+async fn gemini_camera_action(profile: ConnectionProfile, action: String) -> Result<serde_json::Value, String> {
+    if !matches!(action.as_str(), "check" | "start") { return Err("Unknown camera action".into()); }
+    let setup = arm_mode_setup(&profile)?;
+    let script = include_str!("gemini_camera.py");
+    let body = format!("{setup} export PYTHONNOUSERSITE=1; timeout 35 /usr/bin/python3 -c {} {}", camera_shell_quote(script), camera_shell_quote(&action));
+    let remote = format!("bash -lc {}", camera_shell_quote(&body));
+    let output = ssh_base(&profile).kill_on_drop(true).arg("-o").arg("BatchMode=yes")
+        .arg(ssh_target(&profile)).arg(remote).output().await.map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if !output.status.success() { return Err(stderr_tail(&stderr, &stdout)); }
+    stdout.lines().rev().find_map(|line| serde_json::from_str(line).ok()).ok_or_else(|| "Invalid camera status response".into())
+}
+
 #[tauri::command]
 async fn probe_arm_mode(profile: ConnectionProfile) -> Result<ArmModeStatus, String> {
     let remote = arm_mode_remote_command(&profile, "status")?;
@@ -1570,6 +1589,7 @@ pub fn run() {
     });
     builder
         .invoke_handler(tauri::generate_handler![
+            gemini_camera_action,
             terminal::terminal_read, terminal::terminal_append, terminal::terminal_export,
             notifications::notification_show, notifications::notification_read, notifications::notification_presented, notifications::notification_close,
             session::documents::editor_document_read,

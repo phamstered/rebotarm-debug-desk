@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "test": "npm run test:frontend && npm run test:rust && npm run test:bridge && npm run test:install && npm run test:deploy && npm run test:motion && npm run test:handeye && npm run test:motor-e2e",
+    "test": "npm run test:frontend && npm run test:rust && npm run test:bridge && npm run test:install && npm run test:deploy && npm run test:motion && npm run test:handeye && npm run test:motor-e2e && npm run test:camera",
     "test:frontend": "vitest run",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml && cargo test --manifest-path src-tauri/Cargo.toml -p tauri-runtime-wry --lib",
     "test:bridge": "c++ -std=c++17 -Wall -Wextra -pedantic -Ibridge/easy_debug_bridge/include bridge/easy_debug_bridge/test/test_trajectory_drive_core.cpp -o /tmp/easy_debug_trajectory_drive_core_test && /tmp/easy_debug_trajectory_drive_core_test && c++ -std=c++17 -Wall -Wextra -pedantic -Ibridge/easy_debug_bridge/include bridge/easy_debug_bridge/test/test_motor_control_core.cpp -o /tmp/easy_debug_motor_control_core_test && /tmp/easy_debug_motor_control_core_test && c++ -std=c++17 -Wall -Wextra -pedantic -Ibridge/easy_debug_bridge/include bridge/easy_debug_bridge/test/test_joint4_task_core.cpp -o /tmp/easy_debug_joint4_task_core_test && /tmp/easy_debug_joint4_task_core_test && c++ -std=c++17 -Wall -Wextra -pedantic -Ibridge/easy_debug_bridge/include bridge/easy_debug_bridge/test/test_trajectory_task_core.cpp -o /tmp/easy_debug_trajectory_task_core_test && /tmp/easy_debug_trajectory_task_core_test && c++ -std=c++17 -Wall -Wextra -pedantic -Ibridge/easy_debug_bridge/include bridge/easy_debug_bridge/test/test_gravity_task_core.cpp -o /tmp/easy_debug_gravity_task_core_test && /tmp/easy_debug_gravity_task_core_test && c++ -std=c++17 -Wall -Wextra -pedantic -Ibridge/easy_debug_bridge/include bridge/easy_debug_bridge/test/test_bridge_core.cpp -o /tmp/easy_debug_bridge_core_test && /tmp/easy_debug_bridge_core_test && c++ -std=c++17 -Wall -Wextra -pedantic -Ibridge/easy_debug_bridge/include bridge/easy_debug_bridge/test/test_tcp_pose_core.cpp -o /tmp/easy_debug_tcp_pose_core_test && /tmp/easy_debug_tcp_pose_core_test && c++ -std=c++17 -Wall -Wextra -pedantic -Ibridge/easy_debug_bridge/include bridge/easy_debug_bridge/test/test_clock_sync_core.cpp -o /tmp/easy_debug_clock_sync_core_test && /tmp/easy_debug_clock_sync_core_test && c++ -std=c++17 -Wall -Wextra -pedantic -Ibridge/easy_debug_bridge/include bridge/easy_debug_bridge/test/test_capture_core.cpp -lz -o /tmp/easy_debug_capture_core_test && /tmp/easy_debug_capture_core_test && c++ -std=c++17 -Wall -Wextra -pedantic -Ibridge/easy_debug_bridge/include bridge/easy_debug_bridge/test/test_object_detection_core.cpp -o /tmp/easy_debug_objects_core_test && /tmp/easy_debug_objects_core_test && node scripts/test-visual-pick.mjs && node scripts/test-rgb-target.mjs && node scripts/test-trajectory-protocol.mjs",
@@ -26,7 +26,8 @@
     "docker:bridge": "node scripts/docker-bridge.mjs",
     "test:motor-e2e": "node --test scripts/motor-joint1-e2e.node-test.mjs scripts/motor-test-report.node-test.mjs",
     "report:motor": "node scripts/motor-test-report.mjs",
-    "e2e:motor:joint1": "node scripts/motor-joint1-e2e.mjs"
+    "e2e:motor:joint1": "node scripts/motor-joint1-e2e.mjs",
+    "test:camera": "python3 -m unittest discover -s src-tauri/tests -p 'test_gemini_camera.py'"
   },
   "dependencies": {
     "@react-three/fiber": "^9.3.0",

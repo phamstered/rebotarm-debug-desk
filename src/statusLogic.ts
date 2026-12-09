@@ -739,6 +739,9 @@ export function buildStatusCards(input: {
   } else if (!usbChecked && !usbProbe) {
     rsTone = "idle";
     rsSummary = "检查中…";
+  } else if (!rsUsb && usbProbe?.rawLsusb.toLowerCase().includes("2bc5:0840")) {
+    rsTone = "idle";
+    rsSummary = "未使用 · 已连接 Gemini 305";
   } else if (!rsUsb) {
     rsTone = "fail";
     rsSummary = "无 USB";

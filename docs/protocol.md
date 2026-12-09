@@ -898,3 +898,10 @@ Model queries retain their existing three-second deadline. A timed-out or malfor
 ### MoveIt 结果文本
 
 `position_motion` 及其日志的 MoveIt 结果文本保留 `error_code=<整数>`，后附标准符号名称（例如 `-4 (CONTROL_FAILED)`）；未知值显示 `UNKNOWN`。JSON 字段、数值和任务状态语义不变。客户端不得解析人类可读文本来决定运动权限。
+
+### Native camera operation (not a Bridge WebSocket request)
+
+`gemini_camera_action({profile, action: "check" | "start"})` returns
+`{ok, usbPresent, rgbReady, depthReady, tfReady, resolution, message}`.
+TF readiness requires base_link to Gemini optical with age below one second.
+Connection changes discard pending results. Unsupported actions and SSH/lock/launch failures are explicit errors.

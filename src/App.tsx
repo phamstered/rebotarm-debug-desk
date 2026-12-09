@@ -1,3 +1,4 @@
+import { terminalPublish } from "./terminalLogLogic";
 import {useOperationNotice} from "./useOperationNotice";
 import { Terminal } from "./Terminal";
 import { TerminalLink } from "./TerminalLink";
@@ -2060,6 +2061,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           vlaChunkSample={messages[VLA_CHUNK_TOPIC]}
           onSaveTeachingPose={openSavePose}
           actionBusy={statusActionBusy}
+          onCameraReport={(message, error) => terminalPublish({ source: "Camera", message, level: error ? "error" : "info" })}
           actionNotice={statusActionNotice}
           onCardAction={handleStatusCardAction}
           onQuickAction={handleStatusQuickAction}
