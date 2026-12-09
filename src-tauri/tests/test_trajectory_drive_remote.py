@@ -3,6 +3,8 @@ import importlib.util
 from pathlib import Path
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
+import subprocess
 
 spec = importlib.util.spec_from_file_location('trajectory_drive_remote', Path(__file__).parents[1] / 'src/trajectory_drive_remote.py')
 remote = importlib.util.module_from_spec(spec)
@@ -19,6 +21,8 @@ class IO:
                             boot_id='99', control_epoch=3, source_id='42', lease_id=0 if mode == 'MIT' else 5)
         self.firmware = SimpleNamespace(protocol_version=4, boot_id=99, control_epoch=3, fault_code=0,
                                         switching=False, operation_state=2, mode=3 if disabled else 1,
+                                        enabled_joint_mask=0 if disabled else 127,
+                                        disabled_verified=disabled, lease_id=0, last_command_sequence=10,
                                         pos_vel_supported_mask=127, velocity_limit_max=[1.] * 7,
                                         control_modes=[1 if mode == 'MIT' else 2] * 7, verified_joint_mask=127)
 
@@ -52,6 +56,40 @@ class IO:
 
 
 class Tests(unittest.TestCase):
+    def test_boot_disabled_without_ack_is_rejected_immediately_without_commands(self):
+        for phase in ('preflight', 'prepare'):
+            for field, value in [('disabled_verified', False), ('last_command_sequence', 0),
+                                 ('enabled_joint_mask', 1), ('lease_id', 5)]:
+                io = IO(disabled=True)
+                setattr(io.firmware, field, value)
+                with self.assertRaisesRegex(RuntimeError, 'STM32 尚未确认输出关闭') as caught:
+                    remote.transition(io, phase, 'POS_VEL', 127, .2)
+                self.assertIn(field + '=', str(caught.exception))
+                self.assertEqual(io.events, [])
+
+    def test_confirmed_disabled_preflight_keeps_both_independent_guards(self):
+        io = IO(disabled=True)
+        remote.transition(io, 'preflight', 'POS_VEL', 127, .2)
+        self.assertEqual(io.events, ['disabled', 'preflight'])
+        for phase in ('disabled', 'preflight'):
+            io = IO(disabled=True); io.fail = phase
+            with self.assertRaises(RuntimeError):
+                remote.transition(io, 'preflight', 'POS_VEL', 127, .2)
+            self.assertNotIn('disable', io.events)
+
+    def test_guard_errors_preserve_phase_and_underlying_reason(self):
+        io = remote.RosIO.__new__(remote.RosIO)
+        failure = SimpleNamespace(returncode=1, stdout='', stderr='fresh global DISABLE proof required')
+        with patch.object(remote.subprocess, 'run', return_value=failure) as run:
+            with self.assertRaisesRegex(RuntimeError, 'disabled.*fresh global DISABLE proof required'):
+                io.guard('disabled', 'POS_VEL', 127, .2)
+            self.assertEqual(run.call_count, 1)
+        with patch.object(remote.subprocess, 'run', side_effect=subprocess.TimeoutExpired(
+                'guard', 12, stderr=b'waiting for fresh status')) as run:
+            with self.assertRaisesRegex(RuntimeError, 'preflight.*12.*waiting for fresh status'):
+                io.guard('preflight', 'MIT', 127, .2)
+            self.assertEqual(run.call_count, 1)
+
     def test_switch_orders_independent_hold_then_explicit_disable_and_target_preflight(self):
         for mode, target in [('MIT', 'POS_VEL'), ('POS_VEL', 'MIT')]:
             io = IO(mode)

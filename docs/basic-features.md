@@ -6,6 +6,8 @@
 
 本文档记录当前已经实现的基本功能、运行边界以及对应的自动化单元测试。项目由 macOS Tauri 桌面端、React/Three.js WebView 和 Jetson ROS 2 Bridge 三部分组成。
 
+受管 Trajectory 启动的只读预检独立限制远端总耗时（55 秒，终止宽限 2 秒），本机 SSH 等待 70 秒，覆盖连接、HardwareStatus 和驱动核验预算；超时不提交控制变更。STM32 刚重启时的 `mode=DISABLE` 不代表已确认关闭输出：若 `disabled_verified=false`、序列号为零、仍有使能轴或租约，会立即返回具体字段和“支撑后明确关闭输出再重试”的提示，不自动发送 DISABLE。输出确认通过后仍执行原有独立反馈核验；失败保留具体阶段和原因于 Terminal。
+
 面向操作的模块说明与流程图见 [功能概览](./features)；本文保留测试覆盖矩阵与更细的行为边界。
 
 macOS 本机安装使用 `npm run install:mac`：先编译 release 版，再将

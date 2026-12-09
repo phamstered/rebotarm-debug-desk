@@ -30,7 +30,8 @@ async fn read_only_preflight(profile: &ConnectionProfile, mode: &str, drive: Opt
         .arg("BatchMode=yes")
         .arg(crate::ssh_target(profile))
         .arg(remote);
-    preflight_output(command, Duration::from_secs(15)).await
+    let timeout = if drive.is_some() { crate::TRAJECTORY_PREFLIGHT_NATIVE_SECONDS } else { 15 };
+    preflight_output(command, Duration::from_secs(timeout)).await
 }
 
 async fn preflight_output(
@@ -42,7 +43,7 @@ async fn preflight_output(
     command.kill_on_drop(true);
     let output = tokio::time::timeout(timeout, command.output())
         .await
-        .map_err(|_| "只读预检超时".to_string())?
+        .map_err(|_| format!("只读预检超时（{} 秒）：SSH/ROS 检查未结束，未提交控制变更", timeout.as_secs()))?
         .map_err(|error| format!("无法执行只读预检：{error}"))?;
     if !output.status.success() {
         return Err(crate::stderr_tail(

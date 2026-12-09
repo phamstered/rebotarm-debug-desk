@@ -8,6 +8,7 @@ import importlib.util
 import json
 import math
 import subprocess
+import sys
 import time
 
 IDENTITY = ('drive_mode', 'joint_mask', 'motor_speed_limit', 'boot_id',
@@ -53,6 +54,20 @@ def check_current(io, status):
     return runtime
 
 
+def require_disabled_readback(status):
+    # A reset reports mode=DISABLE before any explicit output-off ACK exists.
+    # Reject it immediately rather than hiding the reason behind a slow guard.
+    if (status.mode != 3 or status.enabled_joint_mask or not status.disabled_verified
+            or status.lease_id or not status.last_command_sequence):
+        raise RuntimeError(
+            'STM32 尚未确认输出关闭：'
+            f'mode={status.mode}, enabled_joint_mask={status.enabled_joint_mask}, '
+            f'disabled_verified={status.disabled_verified}, lease_id={status.lease_id}, '
+            f'last_command_sequence={status.last_command_sequence}。'
+            '请在可靠支撑后明确执行“直接关闭输出”，收到确认后重试；'
+            '本次预检不会自动发送 DISABLE。')
+
+
 def transition(io, phase, drive, mask, speed):
     validate_request(drive, mask, speed)
     status = io.status()
@@ -65,6 +80,7 @@ def transition(io, phase, drive, mask, speed):
             raise RuntimeError('new runtime does not match the requested drive')
         return dict(kind='trajectory_drive', schema_version=1, **{key: runtime[key] for key in IDENTITY})
     if status.mode == 3:
+        require_disabled_readback(status)
         io.guard('disabled', drive, mask, speed)
         io.guard('preflight', drive, mask, speed)
         return None
@@ -119,6 +135,7 @@ class RosIO:
         self.received += 1
 
     def status(self):
+        print('Trajectory preflight: reading fresh firmware status', file=sys.stderr, flush=True)
         count, deadline = self.received, time.monotonic() + 3
         while self.ros.ok() and time.monotonic() < deadline:
             self.ros.spin_once(self.node, timeout_sec=.03)
@@ -155,9 +172,20 @@ class RosIO:
         return value
 
     def guard(self, phase, drive, mask, speed):
-        subprocess.run(['ros2', 'run', 'microros_stm32h723_bridge', 'trajectory_drive_guard.py', phase,
-                        '--drive', drive, '--mask', str(mask), '--speed', str(speed), '--timeout', '8'],
-                       check=True, timeout=12)
+        print(f'Trajectory check: {phase}', file=sys.stderr, flush=True)
+        try:
+            result = subprocess.run(
+                ['ros2', 'run', 'microros_stm32h723_bridge', 'trajectory_drive_guard.py', phase,
+                 '--drive', drive, '--mask', str(mask), '--speed', str(speed), '--timeout', '8'],
+                capture_output=True, text=True, timeout=12)
+        except subprocess.TimeoutExpired as error:
+            detail = error.stderr or error.stdout or b''
+            if isinstance(detail, bytes):
+                detail = detail.decode('utf-8', errors='replace')
+            raise RuntimeError(f'Trajectory {phase} 检查超时（12 秒）：{detail[-3000:]}') from None
+        if result.returncode:
+            detail = result.stderr.strip() or result.stdout.strip() or f'exit={result.returncode}'
+            raise RuntimeError(f'Trajectory {phase} 检查失败：{detail[-3000:]}') from None
 
 
 def main():
@@ -183,4 +211,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception as error:
+        print(str(error), file=sys.stderr, flush=True)
+        sys.exit(1)
