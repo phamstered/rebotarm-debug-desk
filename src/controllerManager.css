@@ -32,3 +32,7 @@
 .controller-manager-page .manager-summary[hidden]{display:none}
 
 .control-manual-check{align-self:flex-start;margin-bottom:10px}
+
+/* Profile controls occupy their own row so mode descriptions retain room. */
+.controller-manager-page .status-mode-selection > .trajectory-drive-control { grid-column: 1 / -1; min-width: 0; }
+.controller-manager-page .status-mode-segment button { height: auto; min-width: 0; overflow-wrap: anywhere; }
