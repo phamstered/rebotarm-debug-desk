@@ -52,3 +52,26 @@ it("allows rebuilding a matching drive when the required controller profile is i
   render(<TrajectoryDriveControl actual={actual} profileReady={false} onApply={vi.fn()}/>);
   expect(screen.getByRole("button", {name:"应用驱动并重建会话…"})).toBeEnabled();
 });
+
+it("hides POS_VEL speed in MIT, ignores its invalid draft, and preserves the draft on return", async () => {
+  const user = userEvent.setup(), apply = vi.fn();
+  render(<TrajectoryDriveControl onApply={apply}/>);
+  expect(screen.queryByLabelText("Trajectory 电机速度上限")).not.toBeInTheDocument();
+  const mode = screen.getByLabelText("Trajectory 驱动模式");
+  await user.selectOptions(mode, "POS_VEL");
+  await user.clear(screen.getByLabelText("Trajectory 电机速度上限"));
+  expect(screen.getByRole("button", {name:"启动 Trajectory…"})).toBeDisabled();
+  await user.selectOptions(mode, "MIT");
+  expect(screen.queryByLabelText("Trajectory 电机速度上限")).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", {name:"启动 Trajectory…"}));
+  await user.click(screen.getByRole("checkbox", {name:/已支撑机械臂和夹爪/}));
+  await user.click(screen.getByRole("button", {name:"确认切换驱动"}));
+  expect(apply).toHaveBeenCalledExactlyOnceWith({mode:"MIT",speedLimit:.2});
+  await user.selectOptions(mode, "POS_VEL");
+  expect(screen.getByLabelText("Trajectory 电机速度上限")).toHaveValue(null);
+  expect(screen.getByRole("button", {name:"启动 Trajectory…"})).toBeDisabled();
+});
+it("MIT readiness does not depend on the POS_VEL speed readback", () => {
+  render(<TrajectoryDriveControl actual={{...actual, motor_speed_limit:undefined}} onApply={vi.fn()}/>);
+  expect(screen.getByRole("button", {name:"驱动已就绪"})).toBeDisabled();
+});
