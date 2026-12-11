@@ -908,3 +908,52 @@ mod tests {
             .unwrap();
     }
 }
+
+/// Explicit recovery settles the old submission only after its bound journal
+/// proves it ended. Firmware shutdown proof still gates release, then ordinary
+/// journaled cleanup acquires its own reservation; it cannot race a new owner.
+pub async fn force_exit(app: AppHandle, label: String, _hub: &Runtime,
+    profile: ConnectionProfile, remote: String, progress: Channel<Progress>) -> Result<RemoteActionResult, String> {
+    static RESET: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let exclusive = RESET.try_lock().map_err(|_| "强制退出正在执行，请等待当前操作完成")?;
+    owned(async move {
+        let _exclusive = exclusive;
+        let hub = app.state::<Runtime>();
+        let context = hub.context();
+        let original = serde_json::to_value(&profile).map_err(|e| e.to_string())?;
+        if context["connected"] != true || !same_profile(&original, &context["profile"]) {
+            return Err("请连接原机器人后恢复控制环境".into());
+        }
+        if let Some(task) = hub.tasks.snapshot() {
+            if task.kind != super::tasks::Kind::ArmMode {
+                return Err("当前占用来自运动、回放或其他任务；请先通过对应任务停止入口结束，不能强行抹除记录".into());
+            }
+            let record = hub.finite_recovery.recovery_record(task.id, &original)?;
+            let previous = Job::recover(record.ticket)?;
+            if !previous.ended_for_manual_exit(&profile).await? {
+                return Err("原控制步骤仍运行、超时或结果未知；保留占用，待原操作明确结束后再强制退出".into());
+            }
+            if hub.context()["epoch"] != context["epoch"] || hub.tasks.snapshot().is_none_or(|t| t.id != task.id) {
+                return Err("连接或任务已改变，请重新确认退出".into());
+            }
+            hub.tasks.request_finished_arm_exit(task.id, &original)?;
+            let _ = progress.send(Progress { stage:"safe-stop".into(), message:"原启动步骤已结束，等待新的 DISABLE 回执；不自动回零".into(), failed:false });
+            let _ = app.emit("native-tasks-changed", ());
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+            while hub.tasks.snapshot().is_some_and(|t| t.id == task.id) {
+                if hub.context()["epoch"] != context["epoch"] || tokio::time::Instant::now() >= deadline {
+                    return Err("输出关闭或旧任务清理尚未确认，保留占用；请检查 Terminal 中的 CAN/固件反馈".into());
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        if hub.context()["epoch"] != context["epoch"] || hub.context()["connected"] != true {
+            return Err("连接已改变，未提交环境清理；请重新确认退出".into());
+        }
+        // start atomically reserves a new task and persists its cleanup ticket
+        // before submitting anything. If another owner won, it refuses safely.
+        let mut result = start(app.clone(), label, &hub, profile, "disable-stop".into(), remote, None, progress).await?;
+        if result.ok { result.message = "控制环境已恢复初始状态，可手动重新启动 Controller".into(); }
+        Ok(result)
+    }).await
+}

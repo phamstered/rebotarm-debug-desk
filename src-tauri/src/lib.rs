@@ -1542,8 +1542,13 @@ async fn start_arm_mode(window: tauri::Webview, profile: ConnectionProfile, mode
     on_progress: tauri::ipc::Channel<arm_workflow::Progress>,
 ) -> Result<RemoteActionResult, String> {
     session::arm_operation::authorize(window.label())?;
-    if matches!(mode.as_str(), "teaching" | "disable-stop") && support_confirmed != Some(true) {
+    if matches!(mode.as_str(), "teaching" | "disable-stop" | "force-exit") && support_confirmed != Some(true) {
         return Err("请先确认现场支撑机械臂，且夹爪释放无风险".into());
+    }
+    if mode == "force-exit" {
+        if trajectory_drive.is_some() { return Err("强制退出不能携带启动参数".into()); }
+        let remote = arm_mode_remote_command_with_drive(&profile, "disable-stop", None)?;
+        return session::arm_operation::force_exit(app, window.label().into(), &hub, profile, remote, on_progress).await;
     }
     if let Some(request) = trajectory_drive { request.validate(&mode, support_confirmed == Some(true))?; }
     let remote = arm_mode_remote_command_with_drive(&profile, &mode, trajectory_drive)?;

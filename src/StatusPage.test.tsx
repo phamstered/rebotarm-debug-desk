@@ -420,3 +420,25 @@ it("manual check is single-flight and reports process observations only in Termi
  expect(screen.getByRole("button",{name:"手动检查状态"})).toBeEnabled();
  expect(openTerminal).toHaveBeenCalledWith("Controller");
 });
+
+
+it("requires fresh support confirmation for force exit and keeps ordinary stop separate", async () => {
+  const user=userEvent.setup(), onQuickAction=vi.fn();
+  const view=render(<StatusPage {...baseProps} controlView onQuickAction={onQuickAction}/>);
+  await user.click(screen.getByRole("button", {name:"强制退出并恢复初始状态"}));
+  expect(screen.getByRole("button", {name:"确认强制退出"})).toBeDisabled();
+  expect(onQuickAction).not.toHaveBeenCalled();
+  await user.click(screen.getByLabelText("机械臂已支撑，可以解除输出"));
+  await user.click(screen.getByRole("button", {name:"确认强制退出"}));
+  expect(onQuickAction).toHaveBeenCalledExactlyOnceWith("force-exit");
+  await user.click(screen.getByText("直接关闭输出…"));
+  await user.click(screen.getByRole("button", {name:"直接解除电机输出"}));
+  expect(screen.getByRole("button", {name:"确认 DISABLE 并停止"})).toBeDisabled();
+  await user.click(screen.getByLabelText("机械臂已支撑，可以解除输出"));
+  await user.click(screen.getByRole("button", {name:"确认 DISABLE 并停止"}));
+  expect(onQuickAction).toHaveBeenLastCalledWith("disable-stop");
+  view.rerender(<StatusPage {...baseProps} controlView actionBusy="arm-stop" onQuickAction={onQuickAction}/>);
+  expect(screen.getByRole("button", {name:"强制退出并恢复初始状态"})).toBeDisabled();
+  view.rerender(<StatusPage {...baseProps} stage="disconnected" controlView onQuickAction={onQuickAction}/>);
+  expect(screen.getByRole("button", {name:"强制退出并恢复初始状态"})).toBeDisabled();
+});

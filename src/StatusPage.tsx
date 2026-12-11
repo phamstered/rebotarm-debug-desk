@@ -198,7 +198,7 @@ export function StatusPage({
   onClearHighlight?: () => void;
   onCardAction?: (action: StatusCardAction, card: StatusCardModel) => void;
   onSaveTeachingPose?: () => void;
-  onQuickAction?: (id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop", drive?: TrajectoryDriveRequest) => void;
+  onQuickAction?: (id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop" | "force-exit", drive?: TrajectoryDriveRequest) => void;
 }) {
   const managedView = controlView && Boolean(renderControl);
   const manager = useControllerManager(profile, stage === "connected" && managedView, managedView && controlActive, false);
@@ -213,9 +213,10 @@ export function StatusPage({
   }, [highlightCardId]);
   const selectTab = (id: StatusZoneId) => { setSelectedTab(id); onClearHighlight?.(); };
   const [confirmTeaching, setConfirmTeaching] = useState(false);
+  const [forceExit, setForceExit] = useState(false);
   const [confirmDisable, setConfirmDisable] = useState(false);
   const [supported, setSupported] = useState(false);
-  useEffect(() => { setConfirmTeaching(false); setConfirmDisable(false); setSupported(false); }, [stage, profile.host, profile.rosDomainId, profile.rosSetupScript]);
+  useEffect(() => { setConfirmTeaching(false); setConfirmDisable(false); setForceExit(false); setSupported(false); }, [stage, profile.host, profile.rosDomainId, profile.rosSetupScript]);
   const controlStopped = Boolean(workflow && ["stop", "disable-stop"].includes(workflow.mode) && workflow.stage === "ready" && !workflow.failed && hardwareStatus?.mode === 3 && hardwareStatus?.fault_code === 0);
   const displayFresh = useStableTrajectoryFeedback(trajectoryDrive, `${stage}:${profile.host}:${profile.rosDomainId}:${profile.rosSetupScript}`);
   const cards = buildStatusCards({
@@ -364,13 +365,16 @@ export function StatusPage({
 
                   </div>
                   <div className="status-mode-stops">
+                    <div><ActionButton type="button" className="status-quick-action disable-stop" disabled={stage !== "connected" || Boolean(actionBusy)}
+                      onClick={() => { setForceExit(true); setSupported(false); setConfirmDisable(true); }}>强制退出并恢复初始状态</ActionButton>
+                      <p>用于启动失败后的恢复；关闭输出并清理旧控制环境，不自动回零或重新使能。</p></div>
                     <div><ActionButton type="button" className="status-quick-action stop" disabled={quickActions.find((a) => a.id === "stop")?.disabled}
-                      onClick={() => { if (activeMode === "teaching" || armMode?.teachingRunning) { setSupported(false); setConfirmDisable(true); } else onQuickAction?.("stop"); }}>{activeMode === "teaching" || armMode?.teachingRunning ? "支撑并退出示教" : "回零并退出控制"}</ActionButton>
+                      onClick={() => { if (activeMode === "teaching" || armMode?.teachingRunning) { setForceExit(false); setSupported(false); setConfirmDisable(true); } else onQuickAction?.("stop"); }}>{activeMode === "teaching" || armMode?.teachingRunning ? "支撑并退出示教" : "回零并退出控制"}</ActionButton>
                       <p>{activeMode === "teaching" || armMode?.teachingRunning ? "先现场支撑，关闭输出后退出。" : "回零后关闭输出并退出。"}</p></div>
                     <details open={Boolean(sharedTask.task && ["stopping", "uncertain"].includes(sharedTask.task.phase))}><summary>直接关闭输出…</summary>
                       <p>不回零，机械臂与夹爪会失去电机输出；先在现场支撑。</p>
                       <ActionButton type="button" className="status-quick-action disable-stop" disabled={quickActions.find((a) => a.id === "disable-stop")?.disabled}
-                        onClick={() => { setSupported(false); setConfirmDisable(true); }}>直接解除电机输出</ActionButton>
+                        onClick={() => { setForceExit(false); setSupported(false); setConfirmDisable(true); }}>直接解除电机输出</ActionButton>
                     </details>
                   </div>
                   {activeMode === "teaching" && <section className="teaching-gripper" aria-label="手动示教">
@@ -428,14 +432,15 @@ export function StatusPage({
       </section></div>}
       {confirmDisable && <div className="modal-backdrop">
         <section className="toolbar-modal" role="dialog" aria-modal="true" aria-label="解除电机输出确认">
-          <header className="toolbar-modal-title"><strong>解除电机输出并停止</strong></header>
+          <header className="toolbar-modal-title"><strong>{forceExit ? "强制退出并恢复初始状态" : "解除电机输出并停止"}</strong></header>
           <div className="toolbar-modal-content">
+            {forceExit && <p>先核验原控制步骤已结束，再关闭输出、清理 Controller 与 MoveIt 并释放任务占用。关闭回执缺失或固件故障仍在时保留占用；不会抹除故障或强行启用电机。</p>}
             <p>DISABLE 会解除机械臂与夹爪的电机输出。请先在现场支撑机械臂，确认夹爪释放无风险。此操作不会清除 STM32 锁存故障。</p>
             <label className="safety-check"><input type="checkbox" checked={supported} onChange={(event) => setSupported(event.target.checked)} />机械臂已支撑，可以解除输出</label>
           </div>
           <footer className="toolbar-modal-actions">
             <ActionButton type="button" onClick={() => setConfirmDisable(false)}>取消</ActionButton>
-            <ActionButton type="button" disabled={!supported || Boolean(actionBusy)} onClick={() => { setConfirmDisable(false); onQuickAction?.("disable-stop"); }}>确认 DISABLE 并停止</ActionButton>
+            <ActionButton type="button" disabled={!supported || Boolean(actionBusy)} onClick={() => { setConfirmDisable(false); onQuickAction?.(forceExit ? "force-exit" : "disable-stop"); }}>{forceExit ? "确认强制退出" : "确认 DISABLE 并停止"}</ActionButton>
           </footer>
         </section>
       </div>}
