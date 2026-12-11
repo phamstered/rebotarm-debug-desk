@@ -2030,6 +2030,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           controlView={appPage === "control"}
           controlActive={windowVisible}
           onManageControllers={() => setAppPage("control")}
+          onCheckControllers={() => fetchRosControllers(true, true)}
           onCheckProcesses={async () => {
             if (nativeDesktop()) return observationValue<ArmModeStatus>(await sharedObservations.refresh("arm", true));
             const value = await invoke<ArmModeStatus>("probe_arm_mode", {profile}); setArmMode(value); return value;

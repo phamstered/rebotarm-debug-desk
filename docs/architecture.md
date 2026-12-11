@@ -387,3 +387,7 @@ The MoveIt model reader uses one persistent `GetParameters` client. On its three
 `handeye_auto` 在原生层串行编排六轴采样任务，并持有跨运动段的控制预留；前端只发起、续租、取消和展示报告。运动仍进入 Runtime/Tasks 的 Position MoveIt 路径，保留持久化终态及取消核验。相机采集继续通过受限 SSH 脚本；候选投影、质量判定与求解在本地 C++ helper 完成。初始外参仅用于视野预测，缺失时显式使用匹配的导入手动样本，不恢复旧相机静态 TF。
 
 Gemini 状态/启动由原生 `gemini_camera_action` 通过已校验 Profile 的 SSH 环境执行随包携带的固定 Python 程序，仅接受 check/start。检查订阅图像与 TF；启动只允许固定相机/只读状态发布命令。相机锁避免重复操作，启动另取控制模式锁；原有控制进程不停止、不夺取电机租约。底部 Terminal 接收 Camera 结果，不增加后台自动检查。
+
+### Controller 查询生命周期
+
+普通状态经已有 Bridge `controllers_info` registry 的常驻 ROS 节点读取。完整管理快照按需使用 Rust Runtime 持有的 SSH 只读 worker，在同一连接生命周期内复用远端 ROS 节点与固定只读服务客户端，空闲不退出。连接关闭或传输错误会失效查询代次，取消正在执行及排队的读取，并销毁空闲 worker；迟到结果不能进入新连接。完整查询仍有 25 秒本机期限，协议错误/取消丢弃通道，受控只读服务超时保留健康通道；Controller 修改仍走独立事务及原有安全验证。

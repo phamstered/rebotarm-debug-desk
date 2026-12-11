@@ -11,7 +11,6 @@ import os
 from pathlib import Path
 import re
 import signal
-import select
 import subprocess
 import sys
 import time
@@ -637,9 +636,9 @@ def main():
 
 
 def observe(ros):
-    """Read-only SSH worker. EOF/idle ends it; no mutation dispatch is reachable."""
+    """Read-only SSH worker. EOF ends it; no mutation dispatch is reachable."""
     cold = True
-    while select.select([sys.stdin], [], [], 30)[0]:
+    while True:  # Connection-owned SSH stdin: wait through idle gaps, exit on EOF.
         line = sys.stdin.readline(256)
         if not line:
             return

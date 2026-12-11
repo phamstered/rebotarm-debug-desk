@@ -107,6 +107,7 @@ impl Core {
 /// Application lifetime, independent of all visible WebViews. It is deliberately
 /// not a static JS singleton (each WebView has a different JS heap).
 pub struct Runtime {
+    pub controller_observer: Arc<crate::controller_manager::observer::Observer>,
     pub tasks: Arc<Tasks>,
     pub leased_recovery: Arc<super::leased_recovery::Recovery>,
     pub motor_recovery: Arc<super::motor_recovery::Recovery>,
@@ -133,6 +134,7 @@ impl Default for Runtime {
         let tasks = Arc::new(Tasks::default());
         tasks.bind_observations(&observations);
         Self {
+            controller_observer: Arc::new(Default::default()),
             tasks,
             leased_recovery: Arc::new(super::leased_recovery::Recovery::default()),
             motor_recovery: Arc::new(super::motor_recovery::Recovery::default()),
@@ -434,6 +436,7 @@ impl Runtime {
             if expected_epoch.is_some_and(|epoch| core.epoch != epoch) {
                 return;
             }
+            self.controller_observer.reset();
             self.motor_stream.clear();
             self.tasks
                 .lost(None, "连接已断开；重连后需核验 Bridge 任务已停止");
@@ -506,6 +509,7 @@ impl Runtime {
         let events_core = self.core.clone();
         let errors_core = self.core.clone();
         let errors_changed = self.changed.clone();
+        let controller_observer = self.controller_observer.clone();
         let observations = self.observations.clone();
         let resources = self.resources.clone();
         let event_tasks = self.tasks.clone();
@@ -528,6 +532,7 @@ impl Runtime {
                 if core.epoch != epoch {
                     return;
                 }
+                controller_observer.reset();
                 core.error = Some(error);
                 error_tasks.lost(None, "Bridge 连接中断；停止结果尚未确认");
                 core.transport = None;
@@ -2916,6 +2921,20 @@ mod tests {
         .unwrap();
         hub.close();
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn controller_observer_invalidated_on_close_and_transport_loss() {
+        let (port, _events, _seen, server) = fake_bridge().await;
+        let hub = Runtime::default();
+        hub.connect(port).await.unwrap();
+        let mut ticket = hub.controller_observer.ticket();
+        server.abort();
+        tokio::time::timeout(Duration::from_secs(2), ticket.changed()).await.unwrap().unwrap();
+        assert_eq!(hub.context()["connected"], false);
+        let ticket = hub.controller_observer.ticket();
+        hub.close();
+        assert!(ticket.has_changed().unwrap());
     }
 
     #[test]

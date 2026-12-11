@@ -7,9 +7,13 @@ const manager:ManagerSnapshot={manager:'/controller_manager',available:true,owne
 const ros:RosControlStatus={manager:manager.manager,available:true,fresh:true,controllers:[row],message:''};
 describe('control observation state machine',()=>{
  it('does not infer a mode from missing or expired observations',()=>{
-  expect(reconcileControlState(null,false,ros).state).toBe('unknown');
-  expect(reconcileControlState(manager,false,ros).modeKnown).toBe(false);
+  expect(reconcileControlState(null,false,null).state).toBe('unknown');
+  expect(reconcileControlState(manager,false,{...ros,fresh:false}).modeKnown).toBe(false);
   expect(reconcileControlState(manager,true,{...ros,fresh:false}).modeKnown).toBe(false);
+ });
+ it('uses the fresh Bridge registry without requiring an SSH management snapshot',()=>{
+  expect(reconcileControlState(null,false,ros).state).toBe('ready');
+  expect(reconcileControlState({...manager,available:false},false,ros).modeKnown).toBe(true);
  });
  it('detects the screenshot contradiction and waits for convergence',()=>{
   const absent={...manager,available:false,controllers:[]};
