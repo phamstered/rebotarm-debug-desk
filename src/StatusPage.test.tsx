@@ -222,7 +222,7 @@ it("separates current mode from target selection and waits for explicit switch",
   render(<StatusPage controlView trajectoryDrive={drive} {...baseProps} armMode={{...baseProps.armMode,trajectoryRunning:true,trajectoryOwnsRos2Control:true}} onQuickAction={action} rosControl={{ ...baseProps.rosControl,
     controllers: [{name: "arm_trajectory_controller", typeName: "t", state: "active"}, {name:"gravity_compensation_controller",typeName:"t",state:"active"}] }} />);
   expect(screen.getByTestId("current-control-mode")).toHaveTextContent("Trajectory");
-  expect(screen.getByRole("button", {name: "驱动已就绪"})).toBeDisabled();
+  expect(screen.getByRole("button", {name: "启动 / 重建 Trajectory…"})).toBeEnabled();
   await user.click(screen.getByRole("button", {name: "Teleop"}));
   expect(action).not.toHaveBeenCalled();
   expect(screen.getByTestId("current-control-mode")).toHaveTextContent("Trajectory");
@@ -249,20 +249,20 @@ it("offers explicit same-mode session rebuild after firmware DISABLE without aut
     controllers: [{ name: "arm_trajectory_controller", typeName: "t", state: "active" }, {name:"gravity_compensation_controller",typeName:"t",state:"active"}] };
   const props = { ...baseProps, armMode:{...baseProps.armMode,trajectoryRunning:true,trajectoryOwnsRos2Control:true}, trajectoryDrive:drive, onQuickAction: action, rosControl: controllers };
   const { rerender } = render(<StatusPage controlView {...props} />);
-  expect(screen.getByRole("button", { name: "驱动已就绪" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "启动 / 重建 Trajectory…" })).toBeEnabled();
   rerender(<StatusPage controlView {...props} trajectoryDrive={{...drive,ready:false,active:false}} hardwareStatus={{ mode: 3, mode_name: "DISABLE", fault_code: 0, last_command_sequence: 0 }} />);
   expect(screen.getByTestId("current-control-mode")).toHaveTextContent("Trajectory（输出已关闭）");
   expect(screen.queryByText("旧控制会话需要重建")).not.toBeInTheDocument();
   expect(action).not.toHaveBeenCalled();
-  await user.click(screen.getByRole("button", { name: "启动 Trajectory…" }));
+  await user.click(screen.getByRole("button", { name: "启动 / 重建 Trajectory…" }));
   expect(action).not.toHaveBeenCalled();
   await user.click(screen.getByRole("checkbox", {name:/已支撑机械臂和夹爪/}));
   await user.click(screen.getByRole("button", {name:"确认切换驱动"}));
   expect(action).toHaveBeenCalledExactlyOnceWith("trajectory", {mode:"MIT",speedLimit:.2});
   rerender(<StatusPage controlView {...props} actionBusy="trajectory-restart" trajectoryDrive={{...drive,ready:false,active:false}} hardwareStatus={{ mode: 3, fault_code: 0 }} />);
-  expect(screen.getByRole("button", { name: "启动 Trajectory…" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "启动 / 重建 Trajectory…" })).toBeDisabled();
   rerender(<StatusPage controlView {...props} trajectoryDrive={{...drive,ready:false,active:false}} hardwareStatus={{ mode: 3, fault_code: 11 }} />);
-  expect(screen.getByRole("button", { name: "启动 Trajectory…" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "启动 / 重建 Trajectory…" })).toBeDisabled();
 });
 
 it("shows RETURN as an unfinished stop and blocks starting either selected mode", async () => {
@@ -270,7 +270,7 @@ it("shows RETURN as an unfinished stop and blocks starting either selected mode"
   render(<StatusPage controlView {...baseProps} armMode={{...baseProps.armMode,trajectoryRunning:true,trajectoryOwnsRos2Control:true}} hardwareStatus={{mode: 2, fault_code: 0}} onQuickAction={action}
     rosControl={{...baseProps.rosControl, controllers: [{name: "arm_trajectory_controller", typeName: "t", state: "active"}, {name:"gravity_compensation_controller",typeName:"t",state:"active"}]}} />);
   expect(screen.getByTestId("current-control-mode")).toHaveTextContent("Trajectory（回零中）");
-  expect(screen.getByRole("button", {name: "启动 Trajectory…"})).toBeDisabled();
+  expect(screen.getByRole("button", {name: "启动 / 重建 Trajectory…"})).toBeDisabled();
   await user.click(screen.getByRole("button", {name: "Teleop"}));
   expect(screen.getByRole("button", {name: "等待回零完成"})).toBeDisabled();
   expect(action).not.toHaveBeenCalled();
