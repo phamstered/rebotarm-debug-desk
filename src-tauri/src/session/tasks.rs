@@ -537,6 +537,23 @@ impl Tasks {
         true
     }
 
+    /// The caller has queried the exact original journal and explicitly confirmed
+    /// support. Bind completion + DISABLE to the same ID in one lock so a late
+    /// recovery cannot disable a replacement task on the same robot.
+    pub fn request_finished_arm_exit(&self, id: u64, profile: &Value) -> Result<(), String> {
+        let mut inner = self.inner.lock().unwrap();
+        let task = inner.task.as_mut().filter(|t| t.snapshot.id == id
+            && t.snapshot.kind == Kind::ArmMode && t.sent && t.finite_terminal.is_none())
+            .ok_or("原控制任务已改变，未请求关闭新任务")?;
+        let control = task.controller.as_mut().ok_or("原控制会话不存在")?;
+        if !control.matches_profile(profile) { return Err("机器人身份不匹配，未请求关闭输出".into()); }
+        if !control.completed() { control.complete(task.action_next); task.probed = None; }
+        control.request();
+        task.snapshot.phase = Phase::Stopping;
+        task.snapshot.message = "强制退出：原控制步骤已结束，等待新的 DISABLE 与硬件关闭反馈".into();
+        Ok(())
+    }
+
     pub fn controller_outcome(&self, id: u64) -> Result<tokio::sync::watch::Receiver<super::controller_stop::Outcome>,String> {
         self.inner.lock().unwrap().task.as_ref().filter(|t|t.snapshot.id==id)
             .and_then(|t|t.controller.as_ref()).map(|c|c.outcome()).ok_or("Controller 任务已失效".into())
@@ -1610,6 +1627,31 @@ mod tests {
         assert!(tasks.controller_finish(id, true, "verified"));
         assert!(tasks.migration("page-status").is_ok());
         assert!(tasks.begin_arm_mode(owner("page-handeye")).is_err());
+    }
+
+    #[test]
+    fn explicit_arm_exit_is_bound_to_owner_and_requires_new_shutdown_feedback() {
+        let tasks=Arc::new(Tasks::default()); let now=Instant::now();
+        let profile=json!({"host":"original","commandTopic":"/cmd","statusTopic":"/status"});
+        tasks.configure_motor(1,&profile);
+        let status=|seq,stamp| json!({"op":"topic_message","topic":"/status","data":{"mode":3,"last_command_sequence":seq,"header":{"stamp":{"sec":stamp,"nanosec":0}}}});
+        tasks.observe(1,&status(1,1));
+        let id=tasks.begin_arm_mode(owner("page-control")).unwrap();
+        assert!(tasks.request_finished_arm_exit(id,&profile).is_err()); // not sent
+        tasks.controller_sent(id).unwrap();
+        assert!(tasks.request_finished_arm_exit(id+1,&profile).is_err());
+        assert!(tasks.request_finished_arm_exit(id,&json!({"host":"other"})).is_err());
+        assert!(tasks.poll(1,now).is_none()); // rejected calls cannot request DISABLE
+        tasks.request_finished_arm_exit(id,&profile).unwrap();
+        assert!(!tasks.controller_finish(id,true,"late ready"));
+        assert!(tasks.begin_arm_mode(owner("page-control")).is_err());
+        let action=tasks.poll(1,now).unwrap(); assert!((action.permit)());
+        tasks.disable_reply(id,action.action,1,Ok(&json!({"op":"joint_command_ack","mode":3,"sequence":10})));
+        tasks.observe(1,&status(9,2)); assert!(tasks.snapshot().is_some());
+        tasks.observe(1,&status(10,3)); assert!(tasks.snapshot().is_none());
+        let next=tasks.begin_arm_mode(owner("page-control")).unwrap(); tasks.controller_sent(next).unwrap();
+        assert!(tasks.request_finished_arm_exit(id,&profile).is_err());
+        assert!(tasks.poll(1,now).is_none()); // old recovery cannot stop new owner
     }
 
     #[test]

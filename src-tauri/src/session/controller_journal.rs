@@ -109,6 +109,23 @@ impl Job {
         if self.id.starts_with("arm-mode-") { request["audit_domain"] = json!(profile.ros_domain_id); }
         self.exchange(profile, request).await
     }
+    /// Manual recovery needs proof the submitting shell has ended, even when
+    /// its supervised Controller remains alive. This never grants automatic
+    /// release: the caller must still obtain post-completion DISABLE feedback.
+    pub async fn ended_for_manual_exit(&self, profile: &ConnectionProfile) -> Result<bool, String> {
+        let mut request = self.query_request();
+        request["audit_domain"] = json!(profile.ros_domain_id);
+        self.manual_exit_proof(&self.exchange_value(profile, request).await?)
+    }
+    fn manual_exit_proof(&self, value: &Value) -> Result<bool, String> {
+        self.proof(value)?; // validate exact version, ID, hash and record shape
+        Ok(self.id.starts_with("arm-mode-") && (
+            (value["phase"] == "rejected" && value["started"] == false) ||
+            (value["started"] == true && value["timed_out"] == false &&
+                (value["phase"] == "succeeded" && value["exit_code"] == 0 ||
+                 value["phase"] == "uncertain" && value["exit_code"].as_u64()
+                    .is_some_and(|code| (1..=255).contains(&code))))))
+    }
     fn proof(&self, value: &Value) -> Result<Proof, String> {
         if value["version"] != 1 || value["id"] != self.id || value["command_hash"] != self.hash {
             return Err("Controller 远端记录的版本、编号或命令摘要不匹配".into());
@@ -162,6 +179,9 @@ impl Job {
         }
     }
     async fn exchange(&self, profile: &ConnectionProfile, payload: Value) -> Result<Proof, String> {
+        self.proof(&self.exchange_value(profile, payload).await?)
+    }
+    async fn exchange_value(&self, profile: &ConnectionProfile, payload: Value) -> Result<Value, String> {
         let remote = remote_command();
         let request = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
         let output = tokio::time::timeout(Duration::from_secs(15), async {
@@ -192,10 +212,7 @@ impl Job {
         if output.stdout.len() > 16384 {
             return Err("Controller 远端记录超过大小限制".into());
         }
-        self.proof(
-            &serde_json::from_slice(&output.stdout)
-                .map_err(|e| format!("Controller 记录 JSON 无效：{e}"))?,
-        )
+        serde_json::from_slice(&output.stdout).map_err(|e| format!("Controller 记录 JSON 无效：{e}"))
     }
 }
 
@@ -207,6 +224,28 @@ fn remote_command() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn manual_exit_accepts_bound_normal_failure_without_weakening_automatic_recovery() {
+        let job = Job::new(new_arm_id().unwrap(), "exit 1".into()).unwrap();
+        let value = json!({"version":1,"id":job.id,"command_hash":job.hash,"phase":"uncertain",
+            "started":true,"exit_code":1,"timed_out":false,"arm_quiescent":false});
+        assert!(job.manual_exit_proof(&value).unwrap());
+        assert!(matches!(job.proof(&value).unwrap(), Proof::Uncertain(_)));
+        for (key, invalid) in [("phase",json!("running")), ("phase",json!("unknown")),
+            ("timed_out",json!(true)), ("timed_out",json!(null)), ("exit_code",json!(-9)),
+            ("exit_code",json!(null)), ("exit_code",json!(0)), ("exit_code",json!(256))] {
+            let mut changed=value.clone(); changed[key]=invalid;
+            assert!(!job.manual_exit_proof(&changed).unwrap());
+        }
+        for key in ["id", "command_hash", "version"] {
+            let mut changed=value.clone(); changed[key]=json!("wrong");
+            assert!(job.manual_exit_proof(&changed).is_err());
+        }
+        let other=Job::new(new_id().unwrap(), "exit 1".into()).unwrap();
+        let mut changed=value; changed["id"]=json!(other.id); changed["command_hash"]=json!(other.hash);
+        assert!(!other.manual_exit_proof(&changed).unwrap());
+    }
+
     #[test]
     fn stop_rejection_requires_exact_receipt_bound_to_normal_arm_exit() {
         let job = Job::new(new_arm_id().unwrap(), "exit 1".into()).unwrap();

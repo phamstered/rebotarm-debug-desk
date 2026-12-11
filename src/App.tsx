@@ -1057,7 +1057,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     }
   }
 
-  async function runVlaStop(alsoStopArm = false, disable = false) {
+  async function runVlaStop(alsoStopArm = false, disable = false, forceExit = false) {
     if (!disable && controllerAction) { setStatusActionNotice("Controller 切换进行中，请等待完成"); return; }
     if (statusActionBusy || statusActionInFlightRef.current) return;
     const actionGeneration = connectionGenerationRef.current;
@@ -1069,7 +1069,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       if (actionGeneration !== connectionGenerationRef.current) return;
       if (!alsoStopArm && !controllerStatusFresh(latestControllers)) throw new Error(latestControllers?.message || "Controller 状态未确认，无法判断 VLA 是否运行");
       if (alsoStopArm) {
-        const stopResult = await armWorkflow.run(disable ? "disable-stop" : "stop", disable);
+        const stopResult = await armWorkflow.run(forceExit ? "force-exit" : disable ? "disable-stop" : "stop", disable);
         if (actionGeneration !== connectionGenerationRef.current) return;
         if (!stopResult.ok) throw new Error(`${stopResult.message}：${stopResult.detail || stopResult.exitCode}`);
       }
@@ -1193,12 +1193,12 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     }
   }
 
-  function handleStatusQuickAction(id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop", trajectoryDrive?: TrajectoryDriveRequest) {
+  function handleStatusQuickAction(id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop" | "force-exit", trajectoryDrive?: TrajectoryDriveRequest) {
     if (id === "teaching") void runStatusRestart("teaching-restart", "teaching");
     else if (id === "teleop") void runStatusRestart("teleop-restart", "teleop");
     else if (id === "trajectory") void runStatusRestart("trajectory-restart", "trajectory", trajectoryDrive);
     else if (id === "vla") void runVlaStart();
-    else void runVlaStop(true, id === "disable-stop");
+    else void runVlaStop(true, id === "disable-stop" || id === "force-exit", id === "force-exit");
   }
 
   useEffect(() => {

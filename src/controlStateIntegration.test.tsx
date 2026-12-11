@@ -50,3 +50,19 @@ it('keeps logs in Terminal and shares one top notice across tabs and shows an un
  await user.click(screen.getByRole('button',{name:'确认 DISABLE 并停止'}));
  expect(action).toHaveBeenCalledExactlyOnceWith('disable-stop');
 });
+
+
+it('offers confirmed recovery while a failed startup still owns shared control', async () => {
+ const user=userEvent.setup(), action=vi.fn();
+ state.manager={snapshot:{manager:'/controller_manager',available:true,controllers:[]},fresh:true,refresh:vi.fn()};
+ state.task={id:7,kind:'arm_mode',phase:'uncertain',message:'remote startup failed'};
+ render(<StatusPage {...props} onQuickAction={action}/>);
+ expect(screen.getByRole('button',{name:'等待状态核验'})).toBeDisabled();
+ expect(screen.getByRole('button',{name:'强制退出并恢复初始状态'})).toBeEnabled();
+ await user.click(screen.getByRole('button',{name:'强制退出并恢复初始状态'}));
+ expect(screen.getByRole('button',{name:'确认强制退出'})).toBeDisabled();
+ await user.click(screen.getByLabelText('机械臂已支撑，可以解除输出'));
+ await user.click(screen.getByRole('button',{name:'确认强制退出'}));
+ expect(action).toHaveBeenCalledExactlyOnceWith('force-exit');
+ state.task=null;
+});

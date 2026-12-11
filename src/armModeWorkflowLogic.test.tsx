@@ -105,3 +105,15 @@ it.each(["MIT", "POS_VEL"] as const)("shows %s profile and only advances on real
   view.rerender(<ArmModeWorkflow workflow={hook.result.current.workflow}/>);
   expect(screen.getByRole("progressbar")).toHaveValue(7);
 });
+
+
+it("shows force exit as shutdown, cleanup and verification without startup", async () => {
+  const view=render(<ArmModeWorkflow workflow={{mode:"force-exit",stage:"safe-stop",message:"等待关闭",failed:false,running:true}}/>);
+  expect(screen.queryByText("启动控制器")).toBeNull();
+  expect(screen.queryByText("启动 MoveIt")).toBeNull();
+  expect(screen.getByText("安全停止").closest("li")).toHaveAttribute("data-state","current");
+  view.rerender(<ArmModeWorkflow workflow={{mode:"force-exit",stage:"verify",message:"核验失败",failed:true,running:false}}/>);
+  expect(screen.getByText("核验反馈").closest("li")).toHaveAttribute("data-state","failed");
+  expect(screen.getByText("完成").closest("li")).toHaveAttribute("data-state","waiting");
+  expect((await readTerminal(0)).entries.some(e=>e.message==="核验失败" && e.level==="error")).toBe(true);
+});

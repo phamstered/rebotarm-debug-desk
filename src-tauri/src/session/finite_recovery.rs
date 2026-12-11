@@ -142,6 +142,12 @@ impl Recovery {
                 recovery_error: true,
             })
     }
+    pub fn recovery_record(&self, id: u64, profile: &Value) -> Result<Record, String> {
+        let store = self.inner.lock().unwrap();
+        let record = store.record.as_ref().filter(|r| store.owner == Some(id)
+            && same_profile(&r.profile, profile)).ok_or("缺少匹配的原控制任务记录；拒绝清空占用")?;
+        Ok(record.clone())
+    }
     pub fn prepare(
         &self,
         tasks: &Tasks,
@@ -377,6 +383,22 @@ mod tests {
     fn ack(seq: u32) -> Value {
         json!({"op":"joint_command_ack","mode":3,"sequence":seq})
     }
+    #[test]
+    fn manual_exit_can_only_query_the_original_owner_and_robot_record() {
+        let path=path(); let recovery=Recovery::default(); let tasks=Tasks::default();
+        recovery.restore(&tasks,Ok(path.clone()));
+        let profile=profile(); let value=serde_json::to_value(&profile).unwrap();
+        tasks.configure_motor(1,&value);
+        let (id,job)=begin(&tasks,true);
+        recovery.prepare(&tasks,id,&profile,job.ticket()).unwrap();
+        assert_eq!(recovery.recovery_record(id,&value).unwrap().ticket,job.ticket());
+        assert!(recovery.recovery_record(id+1,&value).is_err());
+        let mut wrong=value.clone(); wrong["host"]=json!("another.invalid");
+        assert!(recovery.recovery_record(id,&wrong).is_err());
+        assert!(path.exists()); // failed recovery never deletes the journal
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn terminal_cleanup_disable_needs_a_real_disable_ack() {
         assert!(disable_ack(&ack(1)).is_ok());

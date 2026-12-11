@@ -17,6 +17,7 @@ export type ArmProgress = { stage: ArmStage; message: string; failed: boolean };
 export type ArmWorkflow = ArmProgress & { mode: string; profile?: "MIT" | "POS_VEL"; running: boolean };
 
 export function workflowSteps(mode: string) {
+  if (mode === "force-exit") return ARM_STEPS.filter((s) => !["startup", "planner"].includes(s.id));
   if (mode === "moveit") return ARM_STEPS.filter((s) => ["prepare", "planner", "ready"].includes(s.id));
   return ARM_STEPS.filter((s) => (mode === "trajectory" || s.id !== "planner") &&
     (!["stop", "disable-stop"].includes(mode) || !["startup", "verify"].includes(s.id)));
