@@ -5,9 +5,8 @@ import type { TrajectoryDriveStatus } from "./types";
 import "./trajectoryDriveControl.css";
 
 export type TrajectoryDriveRequest = { mode: "MIT" | "POS_VEL"; speedLimit: number };
-export function TrajectoryDriveControl({ actual, profileReady = true, disabledReason, onApply }: {
+export function TrajectoryDriveControl({ actual, disabledReason, onApply }: {
   actual?: TrajectoryDriveStatus;
-  profileReady?: boolean;
   disabledReason?: string;
   onApply(request: TrajectoryDriveRequest): void;
 }) {
@@ -26,9 +25,7 @@ export function TrajectoryDriveControl({ actual, profileReady = true, disabledRe
   useEffect(() => { setConfirmation(null); setSupported(false); }, [actual?.boot_id, actual?.control_epoch, actual?.source_id, actual?.lease_id]);
   const value = Number(speed);
   const valid = speed.trim() !== "" && Number.isFinite(value) && value > 0;
-  const same = profileReady && actual?.fresh && actual.managed && actual.ready && !actual.hold_for_switch && !actual.motion_inhibited &&
-    actual.drive_mode === mode && (mode === "MIT" || Math.abs((actual.motor_speed_limit ?? NaN) - value) < 1e-7);
-  const reason = disabledReason || (actual?.fresh && actual.motion_inhibited ? "控制已中断，请先核验保持并完成恢复" : "") || (mode === "POS_VEL" && !valid ? "请输入有限正数速度上限" : "");
+  const reason = disabledReason || (actual?.motion_inhibited ? "控制已中断，请先核验保持并完成恢复" : "") || (mode === "POS_VEL" && !valid ? "请输入有限正数速度上限" : "");
   useEffect(() => { if (reason) { setConfirmation(null); setSupported(false); } }, [reason]);
   return <div className="trajectory-drive-control" aria-label="Trajectory 驱动设置">
     <div className="trajectory-drive-toolbar">
@@ -36,8 +33,8 @@ export function TrajectoryDriveControl({ actual, profileReady = true, disabledRe
         <option value="MIT">MIT · JTC + 重力补偿</option><option value="POS_VEL">POS_VEL · JTC 位置控制</option>
       </select></label>
       {mode === "POS_VEL" && <label>POS_VEL 速度上限<input aria-label="Trajectory 电机速度上限" type="number" step="any" value={speed} disabled={Boolean(disabledReason)} onChange={event => { edited.current = true; setSpeed(event.target.value); }} /> rad/s</label>}
-      <ActionButton className="primary" title={reason || undefined} disabled={Boolean(reason) || Boolean(same)} onClick={() => { setSupported(false); setConfirmation({ mode, speedLimit: mode === "MIT" ? 0.2 : value }); }}>
-        {same ? "驱动已就绪" : actual?.active ? "应用驱动并重建会话…" : "启动 Trajectory…"}
+      <ActionButton className="primary" title={reason || undefined} disabled={Boolean(reason)} onClick={() => { setSupported(false); setConfirmation({ mode, speedLimit: mode === "MIT" ? 0.2 : value }); }}>
+        启动 / 重建 Trajectory…
       </ActionButton>
     </div>
     <p>{mode === "POS_VEL" ? "POS_VEL profile：JTC + 驱动器位置环，禁止 effort Controller 输出。" : "MIT profile：JTC + gravity_compensation_controller，启动后核验重力补偿 active。"}</p>

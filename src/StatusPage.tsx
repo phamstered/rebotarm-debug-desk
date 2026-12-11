@@ -256,12 +256,6 @@ export function StatusPage({
   const presetEnvironment = activeMode === "teaching" ? Boolean(armMode?.teachingRunning) :
     activeMode === "teleop" ? Boolean(armMode?.teleopRunning && armMode.teleopOwnsRos2Control) :
     activeMode === "trajectory" || activeMode === "vla" ? Boolean(armMode?.trajectoryRunning && armMode.trajectoryOwnsRos2Control) : false;
-  const trajectoryProfileReady = controllerStatusFresh(rosControl) &&
-    Boolean(rosControl?.controllers.some(c => c.name === "arm_trajectory_controller" && c.state === "active")) &&
-    (trajectoryDrive?.drive_mode === "MIT"
-      ? Boolean(rosControl?.controllers.some(c => c.name === "gravity_compensation_controller" && c.state === "active"))
-      : trajectoryDrive?.drive_mode === "POS_VEL" && Boolean(rosControl?.controllers.filter(c => c.state === "active")
-        .every(c => c.name !== "gravity_compensation_controller" && c.name !== "joint4_calibration_controller")));
   const presetConfirmed = presetEnvironment && (activeMode === "trajectory" && trajectoryDrive?.fresh && trajectoryDrive.managed && trajectoryDrive.ready || Boolean(rosControl?.controllers.some(c=>c.name === "gravity_compensation_controller" && c.state === "active")));
   const customCombination = (!managedView || reconciled.state === "ready") && controllerStatusFresh(rosControl) && !presetConfirmed && rosControl!.controllers.some(c=>c.state === "active") && !controlStopped;
   useEffect(() => { }, [activeMode, hardwareStatus?.mode, hardwareStatus?.fault_code]);
@@ -358,7 +352,7 @@ export function StatusPage({
                           onClick={() => setTargetMode(action.id as typeof targetMode)}>{action.label}{controlView && <small aria-hidden="true">{{teleop:"主臂跟随与重力补偿",trajectory:"轨迹执行与 MoveIt 规划",teaching:"手动拖动、阻尼与重力补偿",vla:"策略推理驱动的关节目标"}[action.id as "teleop"|"trajectory"|"teaching"|"vla"]}</small>}</button>
                       ))}
                     </div>
-                    {targetMode === "trajectory" ? <TrajectoryDriveControl key={`${stage}:${profile.host}:${profile.rosDomainId}:${profile.rosSetupScript}`} actual={trajectoryDrive} profileReady={trajectoryProfileReady}
+                    {targetMode === "trajectory" ? <TrajectoryDriveControl key={`${stage}:${profile.host}:${profile.rosDomainId}:${profile.rosSetupScript}`} actual={trajectoryDrive}
                       disabledReason={modeBlock || targetAction.disabledReason || (actionBusy ? "切换中" : activeMode === "teaching" ? "请先支撑并退出示教" : returningSession ? "等待回零完成" : "")}
                       onApply={request => onQuickAction?.("trajectory", request)} /> : <ActionButton type="button" className="status-quick-action primary" title={modeBlock || undefined} disabled={Boolean(modeBlock) || targetAction.disabled || activeMode === "teaching" || returningSession || (modeConfirmed && !modeConflict && !disabledSession && presetConfirmed && activeMode === targetMode)}
                       onClick={() => { if (targetMode === "teaching") { setSupported(false); setConfirmTeaching(true); } else onQuickAction?.(targetMode); }}>{modeBlock ? "等待状态核验" : actionBusy ? "切换中…" : activeMode === "teaching" ? "请先支撑并退出示教" : returningSession ? "等待回零完成" : disabledSession ? "重建控制会话" : presetConfirmed && activeMode === targetMode && modeConfirmed && !modeConflict ? "当前模式已启用" : activeMode ? "切换模式（先回零）" : "启动所选模式"}</ActionButton>}

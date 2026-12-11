@@ -877,3 +877,5 @@ Trajectory 选择两种固定 profile：`trajectory_mit` 启动 JTC 与独立的
 Trajectory 的 POS_VEL 速度上限仅在 POS_VEL profile 显示和校验；MIT 不受该输入草稿影响，切回 POS_VEL 保留草稿。Profile 设置独占一行，模式卡片随说明文字自动增高，窄窗口换行。
 
 控制模式页提供「强制退出并恢复初始状态」：现场确认支撑后，对已明确结束的失败启动请求 DISABLE，先取得新的输出关闭反馈并清理原任务恢复记录，再为 Controller/MoveIt 环境清理建立独立、持久化的任务。全部核验完成才报告恢复成功；若其他任务抢先占用则拒绝提交清理。不会回零、重新使能、清除固件故障或直接删除忙碌标记。原控制步骤仍运行/结果未知、其他运动或回放任务占用时明确拒绝；CAN 故障使关闭核验失败时保留占用并显示原因。恢复成功后由用户重新启动所需 profile。
+
+Trajectory Profile 使用固定的「启动 / 重建 Trajectory…」入口，不再用高频驱动反馈的新鲜度、active/ready 或 Controller 快照切换按钮文案与就绪禁用状态。已就绪的 profile 也可显式重建，仍须现场支撑确认和原生启动预检；共享任务、输入校验及控制中断恢复门槛保留。反馈过期不会自动消除已观测到的 motion_inhibited 阻塞。
