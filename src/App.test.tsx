@@ -851,6 +851,19 @@ describe("App workflow", () => {
     expect(await screen.findByLabelText("ROS Topic Graph")).toBeVisible();
   });
 
+  it("uses Bridge for manual status and reads full management details only on demand", async () => {
+    const user=userEvent.setup();render(<App/>);
+    await user.click(screen.getByRole("button",{name:"连接 Jetson"}));
+    await user.click(await screen.findByRole("button",{name:"控制模式"}));
+    await user.click(screen.getByRole("button",{name:"手动检查状态"}));
+    await waitFor(()=>expect(screen.getByRole("button",{name:"手动检查状态"})).toBeEnabled());
+    expect(doubles.controllers.mock.calls.some(([message])=>message.refresh===true)).toBe(true);
+    expect(doubles.invoke.mock.calls.some(([command])=>command==="controller_manager_snapshot")).toBe(false);
+    await user.click(screen.getByRole("tab",{name:"Controller 管理"}));
+    await user.click(screen.getByRole("button",{name:"刷新"}));
+    await waitFor(()=>expect(doubles.invoke).toHaveBeenCalledWith("controller_manager_snapshot",expect.anything()));
+  });
+
   it("routes read-only Motion to the dedicated Manager and confirms verified switches", async () => {
     const baseInvoke=doubles.invoke.getMockImplementation()!;
     const states:Record<string,string>={joint_state_broadcaster:"active",arm_controller:"inactive"};

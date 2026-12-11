@@ -4,17 +4,63 @@
 use serde_json::{json, Value};
 use std::{
     process::Stdio,
-    sync::{Arc, Mutex, OnceLock},
-    time::{Duration, Instant},
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
-    sync::Mutex as AsyncMutex,
+    sync::{watch, Mutex as AsyncMutex},
 };
 
 const MAX_REPLY: u64 = 1_048_576;
-static POOL: OnceLock<AsyncMutex<Option<Worker>>> = OnceLock::new();
+/// Owned by one native connection runtime; invalidation cancels even queued reads.
+#[derive(Default)]
+pub struct Observer {
+    pool: AsyncMutex<Option<Worker>>,
+    generation: watch::Sender<u64>,
+}
+impl Observer {
+    pub fn ticket(&self) -> watch::Receiver<u64> {
+        self.generation.subscribe()
+    }
+    pub fn reset(&self) {
+        self.generation
+            .send_modify(|value| *value = value.wrapping_add(1));
+        if let Ok(mut slot) = self.pool.try_lock() {
+            slot.take();
+        }
+    }
+    pub async fn snapshot(
+        &self,
+        mut ticket: watch::Receiver<u64>,
+        key: String,
+        command: Command,
+    ) -> Result<Value, String> {
+        if ticket.has_changed().unwrap_or(true) {
+            return Err("Manager 查询连接已变更".into());
+        }
+        let generation = *ticket.borrow();
+        let key = format!("{generation}:{key}");
+        let result = tokio::select! {
+            biased;
+            _ = ticket.changed() => Err("Manager 查询连接已变更".into()),
+            result = tokio::time::timeout(Duration::from_secs(25), query(&self.pool, key.clone(), command)) => {
+                result.map_err(|_| "Manager 只读查询超时；状态待核验，未重发控制操作".to_string())?
+            }
+        };
+        if *ticket.borrow() != generation {
+            // A reset racing with a completed read must also discard its idle worker.
+            if let Ok(mut slot) = self.pool.try_lock() {
+                if slot.as_ref().is_some_and(|worker| worker.key == key) {
+                    slot.take();
+                }
+            }
+            return Err("Manager 查询连接已变更".into());
+        }
+        result
+    }
+}
 
 struct Worker {
     key: String,
@@ -22,7 +68,6 @@ struct Worker {
     input: ChildStdin,
     output: BufReader<ChildStdout>,
     errors: Arc<Mutex<Vec<u8>>>,
-    last_used: Instant,
     sequence: u64,
 }
 impl Worker {
@@ -57,14 +102,11 @@ impl Worker {
             input,
             output,
             errors,
-            last_used: Instant::now(),
             sequence: 0,
         })
     }
     fn usable(&mut self, key: &str) -> bool {
-        self.key == key
-            && self.last_used.elapsed() < Duration::from_secs(20)
-            && matches!(self.child.try_wait(), Ok(None))
+        self.key == key && matches!(self.child.try_wait(), Ok(None))
     }
     async fn read(&mut self) -> Result<Result<Value, String>, String> {
         self.sequence += 1;
@@ -91,7 +133,6 @@ impl Worker {
         if value["id"].as_u64() != Some(self.sequence) {
             return Err("Manager 只读响应编号不匹配".into());
         }
-        self.last_used = Instant::now();
         if let Some(error) = value["error"].as_str() {
             return Ok(Err(error.into()));
         }
@@ -125,15 +166,6 @@ async fn query(
     result
 }
 
-pub(super) async fn snapshot(key: String, command: Command) -> Result<Value, String> {
-    tokio::time::timeout(
-        Duration::from_secs(25),
-        query(POOL.get_or_init(|| AsyncMutex::new(None)), key, command),
-    )
-    .await
-    .map_err(|_| "Manager 只读查询超时；状态待核验，未重发控制操作".to_string())?
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -147,6 +179,81 @@ mod tests {
             ),
         ]);
         c
+    }
+    const PID_REPLY: &str = "print(json.dumps({'id':r['id'],'snapshot':{'pid':os.getpid(),'sequence':r['id']}}),flush=True)";
+
+    #[tokio::test]
+    async fn idle_for_31_seconds_keeps_pid_and_disconnect_replaces_it() {
+        let observer = Observer::default();
+        let a = observer
+            .snapshot(observer.ticket(), "robot".into(), fake(PID_REPLY))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_secs(31)).await;
+        let b = observer
+            .snapshot(observer.ticket(), "robot".into(), fake(PID_REPLY))
+            .await
+            .unwrap();
+        assert_eq!(a["pid"], b["pid"]);
+        assert_eq!(b["sequence"], 2);
+        let old_ticket = observer.ticket();
+        observer.reset();
+        assert!(observer.pool.lock().await.is_none());
+        assert!(observer
+            .snapshot(old_ticket, "robot".into(), fake(PID_REPLY))
+            .await
+            .is_err());
+        let c = observer
+            .snapshot(observer.ticket(), "robot".into(), fake(PID_REPLY))
+            .await
+            .unwrap();
+        assert_ne!(a["pid"], c["pid"]);
+        assert_eq!(c["sequence"], 1);
+    }
+
+    #[tokio::test]
+    async fn disconnect_cancels_inflight_and_queued_reads_before_new_session() {
+        let observer = Arc::new(Observer::default());
+        let running = {
+            let observer = observer.clone();
+            let ticket = observer.ticket();
+            tokio::spawn(async move {
+                observer
+                    .snapshot(ticket, "robot".into(), fake("time.sleep(10)"))
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while observer.pool.try_lock().is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        let queued = {
+            let observer = observer.clone();
+            let ticket = observer.ticket();
+            tokio::spawn(async move {
+                observer
+                    .snapshot(ticket, "robot".into(), fake(PID_REPLY))
+                    .await
+            })
+        };
+        observer.reset();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            assert!(running.await.unwrap().unwrap_err().contains("连接已变更"));
+            assert!(queued.await.unwrap().unwrap_err().contains("连接已变更"));
+        })
+        .await
+        .unwrap();
+        assert!(observer.pool.lock().await.is_none());
+        assert_eq!(
+            observer
+                .snapshot(observer.ticket(), "robot".into(), fake(PID_REPLY))
+                .await
+                .unwrap()["sequence"],
+            1
+        );
     }
     #[tokio::test]
     async fn reuses_process_but_reads_new_values_and_replaces_other_profiles() {

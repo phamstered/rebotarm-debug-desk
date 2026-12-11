@@ -5,8 +5,12 @@ import type { NativeTaskSnapshot, RosControlStatus } from './types';
 /** Physical output, remote transaction and Controller observations are independent.
  * An absent Manager never proves a remote transaction has finished. */
 export function reconcileControlState(manager: ManagerSnapshot | null, fresh: boolean, ros: RosControlStatus | null) {
-  if (!fresh || !manager) return { state: 'unknown', reason: '等待新鲜 Manager 状态', modeKnown: false } as const;
   const bridgeFresh = controllerStatusFresh(ros);
+  // Ordinary mode display uses the persistent Bridge registry; management details
+  // are optional and never authorize a command or release task ownership.
+  if (!fresh || !manager) return bridgeFresh
+    ? { state: 'ready', reason: '', modeKnown: true } as const
+    : { state: 'unknown', reason: '等待新鲜 Controller 状态', modeKnown: false } as const;
   const active = (rows: {name:string;state:string}[]) => rows.filter(c=>c.state==='active').map(c=>c.name).sort().join('\n');
   if (bridgeFresh && (!manager.available || manager.manager !== ros!.manager || active(manager.controllers) !== active(ros!.controllers))) {
     return { state: 'conflict', reason: 'Manager 与 Bridge 的 Controller 状态不一致，等待两侧重新核验', modeKnown: false } as const;

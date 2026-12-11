@@ -373,7 +373,7 @@ pub async fn start(
                 if completed {
                     if mode.starts_with("manager") {
                         if let Some(receipt) = &manager_receipt {
-                            match crate::controller_manager::snapshot(&profile).await {
+                            match crate::controller_manager::snapshot(&hub, &profile).await {
                                 Ok(actual) if crate::controller_manager::verified(&context, &hub.context(), &original, receipt, &actual) => {
                                     if guard.finish(true, "Manager 已核验") {
                                         super::finite_recovery::wait_released(&guard.app, id).await;

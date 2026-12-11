@@ -221,11 +221,36 @@ class QueryTests(unittest.TestCase):
             client.call_async.assert_called_once()
             ros.node.destroy_client.assert_called_once_with(client)
 
+    def test_worker_survives_31_seconds_idle_and_exits_on_eof(self):
+        import subprocess, sys, time, select
+        code = ("import importlib.util,os\n"
+                f"spec=importlib.util.spec_from_file_location('worker',{str(Path(m.__file__))!r})\n"
+                "m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)\n"
+                "class FakeRos:\n def snapshot(self): return {'pid':os.getpid()}\n"
+                "m.observe(FakeRos())\n")
+        with subprocess.Popen([sys.executable,'-u','-c',code],stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True) as worker:
+            try:
+                def read(identifier):
+                    worker.stdin.write(json.dumps({'id':identifier})+'\n');worker.stdin.flush()
+                    self.assertTrue(select.select([worker.stdout],[],[],3)[0], 'No bounded reply')
+                    response=json.loads(worker.stdout.readline())
+                    self.assertEqual(response['id'],identifier)
+                    return response['snapshot']['pid']
+                first=read(1)
+                time.sleep(31)
+                self.assertIsNone(worker.poll(), 'Idle closed the ROS observer')
+                self.assertEqual(read(2),first)
+                worker.stdin.close()
+                self.assertEqual(worker.wait(timeout=3),0)
+            finally:
+                if worker.poll() is None: worker.kill();worker.wait()
+
     def test_cold_start_recheck_is_bounded_and_not_repeated_on_later_queries(self):
         import io
         ros=Obj(snapshot=Mock(side_effect=m.ReadOnlyQueryError('unavailable')))
         stream=io.StringIO('{"id":1}\n{"id":2}\n');output=io.StringIO()
-        with patch.object(m.sys,'stdin',stream),patch.object(m.sys,'stdout',output),patch.object(m.select,'select',return_value=([stream],[],[])):
+        with patch.object(m.sys,'stdin',stream),patch.object(m.sys,'stdout',output):
             m.observe(ros)
         self.assertEqual(ros.snapshot.call_count,3)
         self.assertEqual([json.loads(s) for s in output.getvalue().splitlines()],
@@ -236,14 +261,14 @@ class QueryTests(unittest.TestCase):
         ros=Obj(snapshot=Mock(side_effect=[m.ReadOnlyQueryError('cold'),{'available':True},m.ReadOnlyQueryError('timeout')]))
         stream=io.StringIO('{"id":1}\n{"id":2}\n')
         output=io.StringIO()
-        with patch.object(m.sys,'stdin',stream),patch.object(m.sys,'stdout',output),patch.object(m.select,'select',return_value=([stream],[],[])):
+        with patch.object(m.sys,'stdin',stream),patch.object(m.sys,'stdout',output):
             m.observe(ros)
         self.assertEqual([json.loads(s) for s in output.getvalue().splitlines()],
                          [{'id':1,'snapshot':{'available':True}},{'id':2,'error':'timeout'}])
         self.assertEqual(ros.snapshot.call_count,3)
         for value in [{'id':1,'action':'stop'},{'action':'load'},{'id':True},{'id':-1}]:
             stream=io.StringIO(json.dumps(value)+'\n');ros.snapshot.reset_mock()
-            with patch.object(m.sys,'stdin',stream),patch.object(m.select,'select',return_value=([stream],[],[])):
+            with patch.object(m.sys,'stdin',stream):
                 with self.assertRaises(ValueError):m.observe(ros)
             ros.snapshot.assert_not_called()
 

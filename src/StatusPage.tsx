@@ -159,6 +159,7 @@ export function StatusPage({
   trajectoryDrive,
   onCameraReport,
   onCheckProcesses,
+  onCheckControllers,
   onCardAction,
   onQuickAction,
   onSaveTeachingPose,
@@ -195,6 +196,7 @@ export function StatusPage({
   trajectoryDrive?: TrajectoryDriveStatus;
   onCameraReport?: (message: string, error: boolean) => void;
   onCheckProcesses?: () => Promise<ArmModeStatus>;
+  onCheckControllers?: () => Promise<RosControlStatus>;
   onClearHighlight?: () => void;
   onCardAction?: (action: StatusCardAction, card: StatusCardModel) => void;
   onSaveTeachingPose?: () => void;
@@ -276,7 +278,7 @@ export function StatusPage({
 
   const targetAction = quickActions.find((action) => action.id === targetMode)!;
   const diagnostics = useControlDiagnostics(profile, stage === "connected", cards, onCheckProcesses,
-    managedView ? () => manager.refresh() : undefined);
+    onCheckControllers);
   const content = (
     <main className="status-page">
 

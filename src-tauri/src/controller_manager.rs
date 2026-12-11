@@ -52,13 +52,24 @@ fn command(profile: &ConnectionProfile, request: Value) -> Result<String, String
         ))
     ))
 }
-mod observer;
-pub async fn snapshot(profile: &ConnectionProfile) -> Result<Value, String> {
+pub mod observer;
+pub async fn snapshot(hub: &crate::session::runtime::Runtime, profile: &ConnectionProfile) -> Result<Value, String> {
+    let ticket = hub.controller_observer.ticket();
+    let before = hub.context();
+    let original = serde_json::to_value(profile).map_err(|e| e.to_string())?;
+    if before["connected"] != true || !crate::session::controller_task::same_profile(&original, &before["profile"]) {
+        return Err("Manager 查询需要当前已连接的机器人配置".into());
+    }
     let key = serde_json::to_string(profile).map_err(|e| e.to_string())?;
     let mut command = crate::ssh_base(profile);
     command.arg("-o").arg("BatchMode=yes").arg(crate::ssh_target(profile))
         .arg(command_for_observer(profile)?);
-    observer::snapshot(key, command).await
+    let result = hub.controller_observer.snapshot(ticket, key, command).await;
+    let after = hub.context();
+    if before["epoch"] != after["epoch"] || after["connected"] != true {
+        return Err("Manager 查询连接已变更".into());
+    }
+    result
 }
 fn command_for_observer(profile: &ConnectionProfile) -> Result<String, String> {
     command(profile, json!({"action":"observe"}))
@@ -85,10 +96,11 @@ pub fn verified(
 #[tauri::command]
 pub async fn controller_manager_snapshot<R: tauri::Runtime>(
     window: Webview<R>,
+    hub: State<'_, crate::session::runtime::Runtime>,
     profile: ConnectionProfile,
 ) -> Result<Value, String> {
     crate::session::arm_operation::authorize(window.label())?;
-    snapshot(&profile).await
+    snapshot(&hub, &profile).await
 }
 #[tauri::command]
 pub async fn controller_manager_manage(
@@ -134,6 +146,7 @@ mod tests {
     #[test]
     fn snapshot_extracts_child_webview_before_authorizing_caller() {
         let app = tauri::test::mock_builder()
+            .manage(crate::session::runtime::Runtime::default())
             .invoke_handler(tauri::generate_handler![controller_manager_snapshot])
             .build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
         let window = tauri::WindowBuilder::new(&app, "main").build().unwrap();
