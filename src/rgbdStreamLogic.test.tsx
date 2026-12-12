@@ -1,5 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import * as terminal from "./terminalLogLogic";
 import { useRgbdStream } from "./rgbdStreamLogic";
 import { defaultProfile, type BridgeEnvelope } from "./types";
 import type { RgbdFrameMeta } from "./rgbdPointCloudLogic";
@@ -81,7 +82,7 @@ it('coalesces complete frame groups and expires the last successful receive time
   expect(hook.result.current[0].cloud).not.toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(1));
   expect(hook.result.current[0].cloud).toBeNull();
-  expect(hook.result.current[0].tfError).toContain('500 ms');
+  expect(hook.result.current[0]).toMatchObject({ stale: true, tfOk: true, tfError: '', waitingReason: expect.stringContaining('过期') });
   emit(); flush();
   expect(hook.result.current[0].tfOk).toBe(true);
   hook.unmount();
@@ -147,7 +148,11 @@ it('subtracts Jetson source age from the 500ms display lease and rejects invalid
   expect(hook.result.current[0].cloud).not.toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(1));
   expect(hook.result.current[0].cloud).toBeNull();
-  for (const age of [-1, NaN, Infinity, 500, 5000]) {
+  for (const age of [500, 5000]) {
+    emit({ frame_age_ms: age }); flush();
+    expect(hook.result.current[0]).toMatchObject({ cloud: null, stale: true, tfOk: true, tfError: '' });
+  }
+  for (const age of [-1, NaN, Infinity]) {
     emit({ frame_age_ms: age }); flush();
     expect(hook.result.current[0].cloud).toBeNull();
     expect(hook.result.current[0].tfOk).toBe(false);
@@ -175,4 +180,73 @@ it('retains the subscription lease when depth expires and clears it on leaving',
  expect(hook.result.current[0].cloud).toBeNull();expect(hook.result.current[0].subscriptionId).toBe(token());
  hook.rerender({active:false,profile:defaultProfile,connection:'a'});
  expect(hook.result.current[0].subscriptionId).toBeUndefined();hook.unmount();
+});
+
+it('expires the displayed cloud while a replacement awaits RAF, including fractional source ages', async () => {
+  const { hook, emit, flush } = setup();
+  emit({ frame_age_ms: 399.25 }); flush();
+  await act(async () => vi.advanceTimersByTimeAsync(100));
+  expect(hook.result.current[0].cloud).not.toBeNull();
+  emit();
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(hook.result.current[0]).toMatchObject({ cloud: null, stale: true, tfError: '' });
+  flush(); expect(hook.result.current[0].cloud?.count).toBe(2);
+  hook.unmount();
+});
+
+it('reports one sustained outage, includes the last pairing failure and timing, and rearms on recovery', async () => {
+  const write = vi.spyOn(terminal, 'terminalPublish').mockImplementation(() => {});
+  const { hook, emit, flush } = setup();
+  emit({frame_age_ms: 450}); flush();
+  await act(async () => vi.advanceTimersByTimeAsync(60));
+  expect(hook.result.current[0].cloud).toBeNull();
+  expect(write).not.toHaveBeenCalled();
+  for (let i = 0; i < 5; i++) {
+    emit({tf_ok:false, tf_error:'RGBD 图像流缺失、配对失败或已过期'});
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+  }
+  expect(hook.result.current[0].tfError).toBe('');
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(write.mock.calls[0][0]).toMatchObject({source:'Camera', level:'warn',message:expect.stringContaining('配对失败')});
+  expect(write.mock.calls[0][0].message).toContain('Bridge 帧龄 450 ms');
+  emit(); flush();
+  expect(write.mock.calls[1][0]).toMatchObject({level:'info',message:expect.stringContaining('恢复')});
+  await act(async () => vi.advanceTimersByTimeAsync(2000));
+  expect(write.mock.calls[2][0]).toMatchObject({level:'warn'});
+  hook.unmount();
+});
+
+it('isolates first-frame timeout and recovery from old subscriptions and explicit errors', async () => {
+  const write = vi.spyOn(terminal, 'terminalPublish').mockImplementation(() => {});
+  const { hook, token, emit, flush } = setup();
+  const first = token();
+  await act(async () => vi.advanceTimersByTimeAsync(1500));
+  hook.rerender({active:true,profile:defaultProfile,connection:'b'});
+  await act(async () => vi.advanceTimersByTimeAsync(600));
+  expect(write).not.toHaveBeenCalled();
+  emit({tf_ok:false, tf_error:'real TF failure'});
+  await act(async () => vi.advanceTimersByTimeAsync(3000));
+  expect(hook.result.current[0].tfError).toBe('real TF failure');
+  expect(write).not.toHaveBeenCalled();
+  hook.rerender({active:true,profile:defaultProfile,connection:'c'});
+  await act(async () => vi.advanceTimersByTimeAsync(2000));
+  expect(write).toHaveBeenCalledTimes(1);
+  emit({subscription_id:first}); flush();
+  expect(write).toHaveBeenCalledTimes(1);
+  hook.rerender({active:false,profile:defaultProfile,connection:'c'});
+  await act(async () => vi.advanceTimersByTimeAsync(4000));
+  expect(write).toHaveBeenCalledTimes(1);
+  hook.unmount();
+});
+
+it('sends the configured preview frame rate and switches object detection explicitly', () => {
+  const {hook, bridge} = setup();
+  expect(bridge.send).toHaveBeenLastCalledWith(expect.objectContaining({op:'subscribe_rgbd',max_fps:30}));
+  expect(bridge.send.mock.lastCall?.[0]).not.toHaveProperty('detect_objects');
+  hook.rerender({active:true,profile:{...defaultProfile,rgbdMaxFps:12},connection:'a'});
+  expect(bridge.send).toHaveBeenLastCalledWith(expect.objectContaining({op:'subscribe_rgbd',max_fps:12}));
+  hook.unmount();
+  const detection = setup(true,true);
+  expect(detection.bridge.send).toHaveBeenLastCalledWith(expect.objectContaining({op:'subscribe_rgbd',max_fps:30,detect_objects:true}));
+  detection.hook.unmount();
 });

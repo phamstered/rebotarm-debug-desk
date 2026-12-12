@@ -17,20 +17,57 @@
 
 namespace easy_debug_bridge {
 
-inline std::optional<std::pair<size_t, size_t>> closest_rgbd_pair(
+inline bool usable_rgbd_stamp(int64_t stamp, int64_t now, int64_t consumed) {
+  if (stamp <= 0 || stamp <= consumed) return false;
+  const auto age = now - stamp;
+  return age >= -50000000LL && age < 500000000LL;
+}
+
+// Among mutually nearest captures choose the newest complete pair. This keeps
+// an exact partner ahead of a cross-frame match while allowing a new pair with
+// slight timestamp skew to supersede an older exact pair.
+inline std::optional<std::pair<size_t, size_t>> latest_rgbd_pair(
     const std::vector<int64_t> &rgb, const std::vector<int64_t> &depth,
+    int64_t now, int64_t consumed_rgb, int64_t consumed_depth,
     int64_t tolerance_ns = 50000000) {
+  const auto nearest = [&](int64_t stamp, const std::vector<int64_t> &other, int64_t consumed) {
+    std::optional<size_t> match;
+    int64_t best_delta = tolerance_ns;
+    for (size_t i = 0; i < other.size(); ++i) {
+      if (!usable_rgbd_stamp(other[i], now, consumed)) continue;
+      const auto delta = std::abs(stamp - other[i]);
+      if (delta > best_delta || (match && delta == best_delta && other[i] <= other[*match])) continue;
+      match = i;
+      best_delta = delta;
+    }
+    return match;
+  };
   std::optional<std::pair<size_t, size_t>> best;
-  int64_t difference = tolerance_ns + 1, newest = 0;
-  for (size_t r = 0; r < rgb.size(); ++r) for (size_t d = 0; d < depth.size(); ++d) {
-    if (rgb[r] <= 0 || depth[d] <= 0) continue;
-    const auto delta = rgb[r] > depth[d] ? rgb[r] - depth[d] : depth[d] - rgb[r];
-    const auto stamp = std::max(rgb[r], depth[d]);
-    if (delta <= tolerance_ns && (delta < difference || (delta == difference && stamp > newest))) {
-      best = {r, d}; difference = delta; newest = stamp;
+  int64_t newest = 0;
+  for (size_t r = 0; r < rgb.size(); ++r) {
+    if (!usable_rgbd_stamp(rgb[r], now, consumed_rgb)) continue;
+    const auto d = nearest(rgb[r], depth, consumed_depth);
+    if (!d || nearest(depth[*d], rgb, consumed_rgb) != r) continue;
+    const auto stamp = std::min(rgb[r], depth[*d]);
+    if (stamp > newest) {
+      best = {r, *d};
+      newest = stamp;
     }
   }
   return best;
+}
+
+// Preserve the minimum interval without rounding every slot up to a multiple
+// of the worker's 10ms TF/clock poll. A new complete input can also wake it.
+inline std::chrono::steady_clock::duration rgbd_preview_wait(
+    std::chrono::steady_clock::time_point last_claim, std::chrono::steady_clock::time_point now,
+    double max_fps, bool waiting_for_tf) {
+  using Clock = std::chrono::steady_clock;
+  constexpr auto poll = std::chrono::milliseconds(10);
+  if (waiting_for_tf || last_claim.time_since_epoch().count() == 0) return poll;
+  const auto remaining = std::chrono::duration<double>(1.0 / max_fps) - (now - last_claim);
+  if (remaining.count() <= 0 || remaining >= poll) return poll;
+  return std::chrono::ceil<Clock::duration>(remaining);
 }
 
 inline bool should_report_rgbd_tf_failure(
@@ -40,8 +77,9 @@ inline bool should_report_rgbd_tf_failure(
   return last_success.time_since_epoch().count() == 0 || now - last_success >= grace;
 }
 
-inline std::vector<uint8_t> binary_rgbd_frame(const std::string &metadata, const std::vector<uint8_t> &payload) {
-  return binary_payload_frame(metadata, payload, 'D');
+inline std::vector<uint8_t> binary_rgbd_frame(const std::string &metadata, const std::vector<uint8_t> &rgb,
+                                              const std::vector<uint8_t> &depth) {
+  return binary_payload_frame(metadata, rgb, 'D', depth);
 }
 
 inline int bytes_per_pixel(const std::string &encoding) {

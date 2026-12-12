@@ -361,7 +361,7 @@ Desk Robot View 通过独立的 `subscribe_rgbd` / `unsubscribe_rgbd` 请求彩�
   "target_frame": "base_link",
   "max_width": 320,
   "max_height": 240,
-  "max_fps": 12
+  "max_fps": 30
 }
 ```
 
@@ -385,7 +385,7 @@ RGB、对齐 Depth 和 CameraInfo 的实时预览订阅均使用 `BEST_EFFORT + 
 
 元数据 `op` 为 `rgbd_frame`，包含 `rgb` / `depth` 图像头（含 `header.stamp`、`encoding`、`step`、`data_offset`）、缩放后的 `camera_info.k`、`source_frame` / `target_frame`、`stamp_diff_ns`、以及图像采集时刻的 `pose`（`target_frame ← source_frame`）。`tf_ok:false` 时可为文本 JSON（无像素），Desk 立即隐藏旧点云并保留错误原因。完整 RGB/Depth/内参/采集时刻 Pose 按动画帧整体取最新组；错误会取消尚未绘制的旧成功组，后续有效完整组可恢复显示。最近有效完整帧到达后使用单调时间隐藏过期点云，最长有效期为 500 ms。成功帧可含 `frame_age_ms`（Jetson 打包时 RGB/Depth 中较老源图像的帧龄）；桌面按 `500 - frame_age_ms` 缩短接收后的显示期限，负值/非有限值及 ≥500 ms 拒绝显示。旧 Bridge 缺少帧龄时保留接收后 500 ms 上限，不能由重新绘制或坏帧延长有效期。这是源处理帧龄与本地接收 TTL 的组合，不包含无法测量的 SSH 网络传输时间，不能宣称端到端硬 500 ms。
 
-Jetson 侧从各最多三帧的队列按时间戳配对 RGB/Depth（默认容差 50ms），优先差值最小且较新的组合，每组只消费一次。接收线程仅更新队列；每会话工作线程以零等待查询采集时刻 TF，最多重试 150ms，成功后预览降采样、缩放内参并发送。源帧达到 500ms 即丢弃，持续缺少有效帧超过 500ms 才报告不可用；真实时钟异常立即报告。RGBD 写入期限取源帧剩余有效期与 250ms 较小值，阻塞超时关闭该客户端连接。深度编码支持 `16UC1`（毫米）与 `32FC1`（米）。
+Jetson 为 RGB 和深度各保留采集时间最新的三帧，选取互为时间最近邻且偏差在 50 ms 内的最新配对，每组只消费一次。新图像到达会唤醒会话工作线程，普通预览按单调时钟限频，缺省上限为 30 fps。工作线程在采集时刻查询 TF，最多重试 150 ms，然后降采样、缩放内参并发送。源帧达到 500 ms 即丢弃，持续缺少有效帧超过 500 ms 才报告不可用，真实时钟异常立即报告。RGBD 写入期限取源帧剩余有效期与 250 ms 较小值，阻塞超时关闭该客户端连接。深度编码支持 `16UC1`（毫米）与 `32FC1`（米）。
 
 ## MoveIt2 保存点位执行
 

@@ -44,6 +44,14 @@ describe("connection profile", () => {
     expect(loadProfile(storage("{"))).toEqual(defaultProfile);
   });
 
+  it("defaults new RGBD previews to 30 fps and keeps saved rate limits", () => {
+    expect(loadProfile(storage(null)).rgbdMaxFps).toBe(30);
+    expect(migrateProfile({ host: "old" }).rgbdMaxFps).toBe(30);
+    for (const saved of [3, 12, 15]) {
+      expect(loadProfile(storage(JSON.stringify({ rgbdMaxFps: saved }))).rgbdMaxFps).toBe(saved);
+    }
+  });
+
   it("migrates legacy ROS setup and joint-state topic values", () => {
     const profile = migrateProfile({
       host: "robot",

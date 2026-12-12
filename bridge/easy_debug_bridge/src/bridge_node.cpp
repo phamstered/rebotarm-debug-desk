@@ -1638,7 +1638,7 @@ class BridgeNode : public rclcpp::Node {
     std::string subscription_id;
     uint32_t max_width = 320;
     uint32_t max_height = 240;
-    double max_fps = 12.0;
+    double max_fps = 30.0;
     bool detect_objects = false;
     easy_debug_bridge::ObjectConfig object_config;
     easy_debug_bridge::ObjectTracker object_tracker;
@@ -1668,6 +1668,8 @@ class BridgeNode : public rclcpp::Node {
     std::deque<sensor_msgs::msg::Image::SharedPtr> rgb_queue, depth_queue;
     sensor_msgs::msg::CameraInfo::SharedPtr latest_info;
     std::optional<Pair> pending;
+    std::condition_variable images_received;
+    uint64_t rgb_revision = 0, depth_revision = 0;
     int64_t consumed_rgb{0}, consumed_depth{0};
     std::chrono::steady_clock::time_point started{std::chrono::steady_clock::now()};
     std::string last_error;
@@ -1677,7 +1679,7 @@ class BridgeNode : public rclcpp::Node {
     std::atomic<bool> active{true};
     std::mutex publish_mutex;
     std::thread worker, tracking_worker;
-    std::chrono::steady_clock::time_point last_sent{};
+    std::chrono::steady_clock::time_point last_claim{};
     std::chrono::steady_clock::time_point last_success{};
     std::mutex mutex;
   };
@@ -1758,6 +1760,7 @@ class BridgeNode : public rclcpp::Node {
     }
     if (previous) {
       previous->active.store(false);
+      previous->images_received.notify_one();
       if (previous->worker.joinable()) previous->worker.join();
       if (previous->tracking_worker.joinable()) previous->tracking_worker.join();
       // Fence any in-flight frame before the unsubscribe/replacement ACK.
@@ -1805,7 +1808,7 @@ class BridgeNode : public rclcpp::Node {
     const std::string target_frame = request.get<std::string>("target_frame", "base_link");
     const int max_width = request.get<int>("max_width", 320);
     const int max_height = request.get<int>("max_height", 240);
-    const double max_fps = request.get<double>("max_fps", 12.0);
+    const double max_fps = request.get<double>("max_fps", 30.0);
     const auto subscription_id = request.get<std::string>("subscription_id", "");
     if (const auto token = request.get_child_optional("subscription_id"); token && !token->empty()) {
       session->send(error_message(request_id, "RGBD subscription_id 必须为字符串")); return;
@@ -1877,8 +1880,19 @@ class BridgeNode : public rclcpp::Node {
       while (rclcpp::ok()) {
         const auto current = weak.lock();
         if (!current || !current->active.load()) break;
+        std::unique_lock<std::mutex> lock(current->mutex);
+        const auto rgb_revision = current->rgb_revision, depth_revision = current->depth_revision;
+        lock.unlock();
         try_emit_rgbd(current);
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        lock.lock();
+        // Wake early once both inputs have advanced. TF may arrive separately,
+        // so retain the bounded retry for the fixed, already claimed capture.
+        const auto wait = easy_debug_bridge::rgbd_preview_wait(current->last_claim,
+            std::chrono::steady_clock::now(), current->max_fps, current->pending.has_value());
+        current->images_received.wait_for(lock, wait, [&] {
+          return !current->active.load() ||
+                 (current->rgb_revision != rgb_revision && current->depth_revision != depth_revision);
+        });
       }
     });
     rgbd->tracking_worker = std::thread([this, weak] {
@@ -1912,10 +1926,16 @@ class BridgeNode : public rclcpp::Node {
       if (session->tracking_depth_history.size() > 6)
         session->tracking_depth_history.pop_front();
     }
-    if (stamp <= (rgb ? session->consumed_rgb : session->consumed_depth)) return;
+    if (!easy_debug_bridge::usable_rgbd_stamp(stamp, now().nanoseconds(),
+                                               rgb ? session->consumed_rgb : session->consumed_depth)) return;
     auto &queue = rgb ? session->rgb_queue : session->depth_queue;
-    queue.push_back(message);
+    const auto next = std::lower_bound(queue.begin(), queue.end(), stamp,
+        [](const auto &frame, int64_t time) { return image_stamp(*frame) < time; });
+    if (next != queue.end() && image_stamp(**next) == stamp) return;
+    queue.insert(next, message);
     if (queue.size() > 3) queue.pop_front();
+    ++(rgb ? session->rgb_revision : session->depth_revision);
+    session->images_received.notify_one();
   }
 
   static std::string image_part_json(const easy_debug_bridge::DownsampledImage &image,
@@ -1994,19 +2014,20 @@ class BridgeNode : public rclcpp::Node {
       std::lock_guard<std::mutex> lock(session->mutex);
       info = session->latest_info;
       const auto min_interval = std::chrono::duration<double>(1.0 / session->max_fps);
-      if (session->last_sent.time_since_epoch().count() != 0 &&
-          (steady - session->last_sent) < min_interval) return;
+      if (session->last_claim.time_since_epoch().count() != 0 &&
+          (steady - session->last_claim) < min_interval) return;
       std::vector<int64_t> rgbs, depths;
       for (const auto &frame : session->rgb_queue) rgbs.push_back(image_stamp(*frame));
       for (const auto &frame : session->depth_queue) depths.push_back(image_stamp(*frame));
-      const auto pair = easy_debug_bridge::closest_rgbd_pair(rgbs, depths, session->stamp_tolerance_ns);
+      const auto pair = easy_debug_bridge::latest_rgbd_pair(rgbs, depths, now().nanoseconds(),
+          session->consumed_rgb, session->consumed_depth, session->stamp_tolerance_ns);
       if (pair && info) {
         rgb = session->rgb_queue[pair->first]; depth = session->depth_queue[pair->second];
         session->consumed_rgb = image_stamp(*rgb); session->consumed_depth = image_stamp(*depth);
         session->rgb_queue.erase(session->rgb_queue.begin(), session->rgb_queue.begin() + pair->first + 1);
         session->depth_queue.erase(session->depth_queue.begin(), session->depth_queue.begin() + pair->second + 1);
         session->pending = RgbdSession::Pair{rgb, depth, info, steady};
-        session->last_sent = steady;
+        session->last_claim = steady;
       }
     }
     if (!session->pending) {
@@ -2081,11 +2102,8 @@ class BridgeNode : public rclcpp::Node {
         rgb->header.stamp.sec, rgb->header.stamp.nanosec,
         depth->header.stamp.sec, depth->header.stamp.nanosec);
 
-    std::vector<uint8_t> payload;
-    payload.reserve(rgb_ds->data.size() + depth_ds->data.size());
-    payload.insert(payload.end(), rgb_ds->data.begin(), rgb_ds->data.end());
-    const size_t depth_offset = payload.size();
-    payload.insert(payload.end(), depth_ds->data.begin(), depth_ds->data.end());
+    const size_t depth_offset = rgb_ds->data.size();
+    const size_t payload_size = depth_offset + depth_ds->data.size();
 
     std::string object_metadata;
     std::vector<easy_debug_bridge::ObjectBox> pick_boxes;
@@ -2134,16 +2152,17 @@ class BridgeNode : public rclcpp::Node {
          << ",\"y\":" << transform.transform.rotation.y
          << ",\"z\":" << transform.transform.rotation.z
          << ",\"w\":" << transform.transform.rotation.w << "}}"
-         << object_metadata << ",\"data_length\":" << payload.size() << "}";
+         << object_metadata << ",\"data_length\":" << payload_size << "}";
 
     const auto left_ns = 500000000LL - (now().nanoseconds() - oldest_stamp);
     if (left_ns <= 0) return;
+    const auto send_deadline = std::chrono::steady_clock::now() + std::chrono::nanoseconds(left_ns);
+    auto frame = easy_debug_bridge::binary_rgbd_frame(meta.str(), rgb_ds->data, depth_ds->data);
     std::lock_guard<std::mutex> publish(session->publish_mutex);
     if (!session->active.load()) return;
     const auto send_sync = clock_snapshot();
     if (!send_sync.healthy() || send_sync.generation != sync.generation) return;
-    if (!ws->send_binary(easy_debug_bridge::binary_rgbd_frame(meta.str(), payload),
-                        std::chrono::steady_clock::now() + std::chrono::nanoseconds(left_ns))) return;
+    if (!ws->send_binary(frame, send_deadline)) return;
     {std::lock_guard<std::mutex> lock(session->mutex);
       session->pick_boxes=std::move(pick_boxes);session->pick_stamp=oldest_stamp;session->pick_generation=sync.generation;session->pick_sequence=session->object_frame_seq;
       session->pick_source_frame=source_frame;session->pick_rgb_stamp=image_stamp(*rgb);session->pick_depth_stamp=image_stamp(*depth);

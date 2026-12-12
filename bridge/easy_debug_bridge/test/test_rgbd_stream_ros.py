@@ -14,6 +14,7 @@ import time
 import rclpy
 from geometry_msgs.msg import TransformStamped
 from rclpy.executors import MultiThreadedExecutor
+from rclpy.time import Time
 from rclpy.utilities import get_rmw_implementation_identifier
 from sensor_msgs.msg import Image, CameraInfo
 from test_clock_sync_ros import ClockRobot, BinaryWebSocket
@@ -26,8 +27,10 @@ class StreamRobot(ClockRobot):
         self.tf_enabled = True
         self.depth_enabled = True
         self.images_enabled = True
+        self.replay_older_pair = False
         self.delayed = collections.deque()
-        self.last_image = 0.
+        self.image_period = .05
+        self.next_image = time.monotonic()
         self.width, self.height = 2, 2
         self.data_size = None
         self.rgb_data = self.depth_data = None
@@ -37,7 +40,7 @@ class StreamRobot(ClockRobot):
         self.camera_enabled = True
         self.tf_future = False
         self.destroy_timer(self.camera_timer)
-        self.camera_timer = self.create_timer(.01, self.publish_camera)
+        self.camera_timer = self.create_timer(.005, self.publish_camera)
 
     def publish_camera(self):
         mono = time.monotonic()
@@ -47,9 +50,9 @@ class StreamRobot(ClockRobot):
             _, tf = self.delayed.popleft()
             if self.tf_enabled:
                 self.dynamic_tf.sendTransform(tf)
-        if mono-self.last_image < .05:
+        if mono < self.next_image:
             return
-        self.last_image = mono
+        self.next_image += (1 + int((mono - self.next_image) / self.image_period)) * self.image_period
         stamp = self.get_clock().now().to_msg()
         tf = TransformStamped()
         tf.header.stamp = stamp
@@ -77,10 +80,20 @@ class StreamRobot(ClockRobot):
         info = CameraInfo()
         info.header.frame_id, info.header.stamp = 'clock_optical', stamp
         info.width, info.height, info.k = w, h, [1.,0.,.5,0.,1.,.5,0.,0.,1.]
+        replay = self.replay_older_pair
+        if replay:
+            depth.header.stamp = Time(nanoseconds=stamp_ns + 2_000_000).to_msg()
         self.info.publish(info)
         self.rgb.publish(rgb)
         if self.depth_enabled:
             self.depth.publish(depth)
+            if replay:
+                # A delayed, exactly synchronized pair follows the newer pair.
+                late = Time(nanoseconds=stamp_ns - 110_000_000).to_msg()
+                rgb.header.stamp = late
+                depth.header.stamp = late
+                self.rgb.publish(rgb)
+                self.depth.publish(depth)
 
 
 def main(binary):
@@ -109,10 +122,11 @@ def main(binary):
             ws = wait_for(connect)
             wait_for(lambda: ws.request('clock_sync_info')['state'] == 'synchronized')
             def subscribe(client, token, width=2, height=2, target_frame='base_link', max_fps=12.):
+                rate = {} if max_fps is None else {'max_fps': max_fps}
                 reply = client.request('subscribe_rgbd', subscription_id=token,
                     rgb_topic='/clock_test/rgb', depth_topic='/clock_test/depth',
                     camera_info_topic='/clock_test/info', target_frame=target_frame,
-                    max_width=width, max_height=height, max_fps=max_fps)
+                    max_width=width, max_height=height, **rate)
                 assert reply['op'] == 'subscribed_rgbd' and reply['subscription_id'] == token, reply
                 return reply
             def drain(client, duration):
@@ -183,6 +197,33 @@ def main(binary):
             assert len(good) >= 6 and not errors, (len(good), errors)
             assert all(m['subscription_id']=='parallel' and m['target_frame']=='clock_mount'
                        and abs(m['pose']['translation']['x']-.1)<1e-6 for m in good)
+            # At 5 fps, several 20 Hz RGB/depth candidates accumulate between
+            # sends. Most selected pairs should be the fresh ones with 2ms skew.
+            robot.replay_older_pair = True
+            subscribe(second, 'late-replay', target_frame='clock_mount', max_fps=5.)
+            drain(second, .5)
+            good, errors = frames(second, 2.)
+            assert len(good) >= 5 and not errors, (len(good), errors)
+            for stream in ('rgb', 'depth'):
+                stamps = [(m[stream]['header']['stamp']['sec'], m[stream]['header']['stamp']['nanosec'])
+                          for m in good]
+                assert stamps == sorted(set(stamps)), (stream, stamps)
+            fresh = sum(abs(m['stamp_diff_ns']) == 2_000_000 for m in good)
+            assert fresh > len(good) // 2, [m['stamp_diff_ns'] for m in good]
+            robot.replay_older_pair = False
+            # A 30 Hz source can use the ordinary default; explicit 12 Hz remains honored.
+            robot.image_period = 1. / 30
+            for fps, supported in ((None, (22, 32)), (12., (8, 14))):
+                subscribe(second, 'preview-rate', target_frame='clock_mount', max_fps=fps)
+                drain(second, .5)
+                good, errors = frames(second, 2.)
+                assert len(good) >= 12 and not errors, (fps, len(good), errors)
+                stamps = [m['rgb']['header']['stamp'] for m in good]
+                ns = [s['sec'] * 10**9 + s['nanosec'] for s in stamps]
+                rate = (len(ns) - 1) * 10**9 / (ns[-1] - ns[0])
+                assert supported[0] < rate < supported[1], (fps, rate)
+            robot.image_period = .05
+            subscribe(second, 'parallel', target_frame='clock_mount', max_fps=8.)
             # Removing one client must retain the source and the other worker.
             ws.request('unsubscribe_rgbd')
             wait_readers(1)
@@ -241,8 +282,8 @@ def main(binary):
             check_unique(good)
             wait_readers(1)
             assert process.poll() is None
-            print('PASS: 80/120ms delayed TF under continuous input; TF/depth outage grace and recovery; '
-                  'unique pairs, independent clients, shared source readers, partial/all-client release, '
+            print('PASS: 80/120ms delayed TF under continuous input; out-of-order RGBD replay; TF/depth outage grace and recovery; '
+                  '30 Hz default preview and explicit 12 Hz profile, unique pairs, independent clients, shared source readers, partial/all-client release, '
                   'unsubscribe/resubscribe tokens, slow-reader isolation')
         except Exception:
             print('Bridge process returncode:', process.poll(), file=sys.stderr)

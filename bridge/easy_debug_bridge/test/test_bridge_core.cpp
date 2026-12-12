@@ -297,17 +297,45 @@ int main() {
     t.resume(120); assert(t.hold_remaining_s == 0 && t.elapsed_s == 5);
   }
   {
-    using easy_debug_bridge::closest_rgbd_pair;
-    // Prefer the synchronized older pair over a 33ms cross-frame match; when
-    // equally close, choose the most recent pair and keep input storage bounded.
-    const auto exact = closest_rgbd_pair({1000000000, 1033000000}, {1000000000});
+    using namespace std::chrono_literals;
+    using easy_debug_bridge::rgbd_preview_wait;
+    const auto start = std::chrono::steady_clock::time_point(1s);
+    // At 15Hz an input arriving 1.67ms early should be processed when due,
+    // independent of the poll phase. A pending TF must keep its retry cadence.
+    const auto wait = rgbd_preview_wait(start, start + 65ms, 15., false);
+    assert(wait >= 1666us && wait <= 1667us);
+    assert(rgbd_preview_wait(start, start + 80ms, 12., false) < 3334us);
+    assert(rgbd_preview_wait(start, start + 30ms, 30., false) < 3334us);
+    assert(rgbd_preview_wait(start, start + 65ms, 15., true) == 10ms);
+  }
+  {
+    using easy_debug_bridge::latest_rgbd_pair;
+    constexpr int64_t now = 1'000'000'000;
+    const auto select = [&](const std::vector<int64_t> &rgb, const std::vector<int64_t> &depth,
+                            int64_t consumed_rgb = 0, int64_t consumed_depth = 0) {
+      return latest_rgbd_pair(rgb, depth, now, consumed_rgb, consumed_depth);
+    };
+    // The RGB-only arrival at +33ms cannot steal the older synchronized depth.
+    const auto exact = select({now, now + 33'000'000}, {now});
     assert(exact && exact->first == 0 && exact->second == 0);
-    const auto newest = closest_rgbd_pair({1000000000, 1033000000}, {1000000000, 1033000000});
+    const auto newest = select({now, now + 33'000'000}, {now, now + 33'000'000});
     assert(newest && newest->first == 1 && newest->second == 1);
-    assert(!closest_rgbd_pair({0, -1}, {1000000000}));
-    assert(!closest_rgbd_pair({1000000000}, {1050000001}));
-    assert(closest_rgbd_pair({1000000000}, {1050000000}));
-    assert(!closest_rgbd_pair({}, {1000000000}));
+    // A new independent pair with jitter supersedes an old exact pair even
+    // when the older samples arrived later.
+    const auto jitter = select({now, now - 98'000'000}, {now - 98'000'000, now + 2'000'000});
+    assert(jitter && jitter->first == 0 && jitter->second == 1);
+    const auto expired = now - 500'000'000;
+    const auto live = select({expired, now}, {expired, now - 1'000'000});
+    assert(live && live->first == 1 && live->second == 1);
+    assert(!select({expired}, {expired + 1}));
+    assert(select({expired + 1}, {expired + 1}));
+    assert(!select({now}, {now}, now, 0));
+    assert(!select({now}, {now}, 0, now));
+    assert(!select({0, -1}, {now}));
+    assert(!select({now}, {now + 50'000'001}));
+    assert(select({now}, {now + 50'000'000}));
+    assert(!select({now - 100'000'000}, {now - 49'999'999}));
+    assert(!select({}, {now}));
   }
   {
     using easy_debug_bridge::ControllerHealthPoll;
@@ -762,8 +790,8 @@ int main() {
 
 
   {
-    const auto frame = easy_debug_bridge::binary_rgbd_frame("{}", {9, 8, 7});
-    assert(frame.size() == 13 && frame[2] == 'D' && frame[10] == 9);
+    const auto frame = easy_debug_bridge::binary_rgbd_frame("{}", {9}, {8, 7});
+    assert(frame == std::vector<uint8_t>({'R', 'C', 'D', '1', 0, 0, 0, 2, '{', '}', 9, 8, 7}));
     assert(easy_debug_bridge::bytes_per_pixel("rgb8") == 3);
     assert(easy_debug_bridge::bytes_per_pixel("16UC1") == 2);
     assert(easy_debug_bridge::bytes_per_pixel("32FC1") == 4);
