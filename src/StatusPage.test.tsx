@@ -442,3 +442,56 @@ it("requires fresh support confirmation for force exit and keeps ordinary stop s
   view.rerender(<StatusPage {...baseProps} stage="disconnected" controlView onQuickAction={onQuickAction}/>);
   expect(screen.getByRole("button", {name:"强制退出并恢复初始状态"})).toBeDisabled();
 });
+
+it("keeps an operator-selected Teleop target while teaching feedback expires and returns", async () => {
+  const user = userEvent.setup();
+  const check = vi.fn().mockResolvedValue({...baseProps.armMode, teachingRunning:true});
+  const props = {...baseProps, controlView:true, onCheckProcesses:check,
+    armMode:{...baseProps.armMode,teachingRunning:true},
+    rosControl:{...baseProps.rosControl,controllers:[{name:"gravity_compensation_controller",state:"active",typeName:"test"}]}};
+  const view = render(<StatusPage {...props}/>);
+  expect(screen.getByRole("button",{name:"拖动示教"})).toHaveAttribute("aria-pressed","true");
+  await user.click(screen.getByRole("button",{name:"Teleop"}));
+  await user.click(screen.getByRole("button",{name:"手动检查状态"}));
+  view.rerender(<StatusPage {...props} armMode={null}/>);
+  expect(screen.getByTestId("current-control-mode")).toHaveTextContent("待确认");
+  view.rerender(<StatusPage {...props}/>);
+  expect(screen.getByTestId("current-control-mode")).toHaveTextContent("拖动示教");
+  expect(screen.getByRole("button",{name:"Teleop"})).toHaveAttribute("aria-pressed","true");
+  view.rerender(<StatusPage {...props} profile={{...props.profile,host:"other-robot"}}/>);
+  expect(screen.getByRole("button",{name:"拖动示教"})).toHaveAttribute("aria-pressed","true");
+});
+
+it.each(["MIT", "POS_VEL"] as const)("labels %s only for matching fresh drive and gravity state", mode => {
+  const props = {...baseProps,controlView:true,armMode:{...baseProps.armMode,trajectoryRunning:true,trajectoryOwnsRos2Control:true}};
+  const status = (gravity:boolean) => ({...baseProps.rosControl,controllers:[
+    {name:"arm_trajectory_controller",state:"active",typeName:"t"},
+    {name:"gravity_compensation_controller",state:gravity?"active":"inactive",typeName:"g"}]});
+  const actual = {...drive,drive_mode:mode};
+  const view = render(<StatusPage {...props} trajectoryDrive={actual} rosControl={status(mode==="MIT")}/>);
+  const current = screen.getByTestId("current-control-mode");
+  expect(current).toHaveTextContent(`Trajectory · ${mode}`);
+  view.rerender(<StatusPage {...props} trajectoryDrive={actual} rosControl={status(mode!=="MIT")}/>);
+  expect(current).toHaveTextContent("驱动与重力补偿配置不一致");
+  view.rerender(<StatusPage {...props} trajectoryDrive={{...actual,fresh:false}} rosControl={status(true)}/>);
+  expect(current).toHaveTextContent("驱动待核验");
+});
+
+it("reports the management restriction on explicit inspection across telemetry refreshes", async () => {
+  const {ControllerManagerPanel} = await import("./ControllerManagerPanel");
+  const {readTerminal} = await import("./terminalLogLogic");
+  const user = userEvent.setup();
+  const reason = "拖动示教运行中，请在模式预设中支撑并退出示教后再管理 Controller";
+  const cursor = (await readTerminal(0)).latest;
+  const props = {profile:baseProps.profile, connected:true,active:true,presets:<span>预设</span>};
+  const view = render(<ControllerManagerPanel {...props} disabledReason={reason}/>);
+  for (let i = 0; i < 3; i++) {
+    view.rerender(<ControllerManagerPanel {...props} disabledReason=""/>);
+    view.rerender(<ControllerManagerPanel {...props} disabledReason={reason}/>);
+  }
+  const warnings = async () => (await readTerminal(cursor)).entries.filter(e=>e.message===reason);
+  expect(await warnings()).toHaveLength(0);
+  await user.click(screen.getByRole("tab",{name:"Controller 管理"}));
+  expect(await warnings()).toHaveLength(1);
+  expect(screen.getByRole("button",{name:"启动并加载全部"})).toBeDisabled();
+});

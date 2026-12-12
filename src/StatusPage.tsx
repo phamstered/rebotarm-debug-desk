@@ -1,6 +1,6 @@
 import { GeminiCameraCard } from "./GeminiCameraCard";
 import { useControlDiagnostics } from "./controlDiagnosticsLogic";
-import { useStableTrajectoryFeedback } from "./trajectoryDriveDisplayLogic";
+import { trajectoryPresetStatus, useStableTrajectoryFeedback } from "./trajectoryDriveDisplayLogic";
 import { TrajectoryDriveControl, type TrajectoryDriveRequest } from "./TrajectoryDriveControl";
 import { useTerminalMessage } from "./terminalLogLogic";
 import { useControllerManager } from "./controllerManagerLogic";
@@ -258,15 +258,31 @@ export function StatusPage({
   const presetEnvironment = activeMode === "teaching" ? Boolean(armMode?.teachingRunning) :
     activeMode === "teleop" ? Boolean(armMode?.teleopRunning && armMode.teleopOwnsRos2Control) :
     activeMode === "trajectory" || activeMode === "vla" ? Boolean(armMode?.trajectoryRunning && armMode.trajectoryOwnsRos2Control) : false;
-  const presetConfirmed = presetEnvironment && (activeMode === "trajectory" && trajectoryDrive?.fresh && trajectoryDrive.managed && trajectoryDrive.ready || Boolean(rosControl?.controllers.some(c=>c.name === "gravity_compensation_controller" && c.state === "active")));
-  const customCombination = (!managedView || reconciled.state === "ready") && controllerStatusFresh(rosControl) && !presetConfirmed && rosControl!.controllers.some(c=>c.state === "active") && !controlStopped;
-  useEffect(() => { }, [activeMode, hardwareStatus?.mode, hardwareStatus?.fault_code]);
+  const gravityActive = Boolean(rosControl?.controllers.some(c => c.name === "gravity_compensation_controller" && c.state === "active"));
+  const trajectoryStatus = activeMode === "trajectory" && presetEnvironment
+    ? trajectoryPresetStatus(trajectoryDrive, gravityActive) : null;
+  const presetConfirmed = presetEnvironment && (activeMode === "trajectory" ? trajectoryStatus === "ready" : gravityActive);
+  const awaitingProcesses = !armMode && !controlStopped && controllerStatusFresh(rosControl);
+  const customCombination = (!managedView || reconciled.state === "ready") && controllerStatusFresh(rosControl)
+    && !presetConfirmed && !trajectoryStatus && rosControl.controllers.some(c => c.state === "active") && !controlStopped;
   const modeConfirmed = managedView ? reconciled.modeKnown : controllerStatusFresh(rosControl) || controlStopped;
-  const [targetMode, setTargetMode] = useState<"teleop" | "trajectory" | "vla" | "teaching">("teleop");
-  useEffect(() => { if (modeConfirmed && activeMode) setTargetMode(activeMode); }, [activeMode, modeConfirmed]);
+  type TargetMode = NonNullable<typeof activeMode>;
+  const [targetMode, setTargetMode] = useState<TargetMode>("teleop");
+  const userSelected = useRef(false);
+  const connection = JSON.stringify([stage, profile]);
+  useEffect(() => {
+    userSelected.current = false;
+    setTargetMode("teleop");
+  }, [connection]);
+  useEffect(() => {
+    if (!userSelected.current && modeConfirmed && activeMode) setTargetMode(activeMode);
+  }, [activeMode, modeConfirmed, connection]);
   const modeNames = { teleop: "Teleop", trajectory: "Trajectory", vla: "VLA", teaching: "拖动示教" };
   const disabledSession = Boolean(activeMode && hardwareStatus?.mode === 3);
   const returningSession = Boolean(activeMode && hardwareStatus?.mode === 2);
+  const trajectoryDetail = trajectoryStatus === "mismatch" ? " · 驱动与重力补偿配置不一致"
+    : trajectoryStatus === "unverified" && !disabledSession && !returningSession ? " · 驱动待核验"
+    : trajectoryStatus === "ready" ? ` · ${trajectoryDrive?.drive_mode}` : "";
   const modeConflict = !controlStopped && [isArmTeleopControllerActive(rosControl), isArmTrajectoryControllerActive(rosControl), isVlaControllerActive(rosControl)].filter(Boolean).length > 1;
   const quickActions = buildStatusQuickActions({
     sshOk,
@@ -341,7 +357,7 @@ export function StatusPage({
                 <section className="status-mode-strip" aria-label="控制模式启停">
                   <header className="status-mode-current" aria-live="polite">
                     <span>当前模式</span>
-                    <strong data-testid="current-control-mode">{!modeConfirmed ? (managedView && reconciled.state === "conflict" ? "状态不一致 · 待核验" : "待确认") : modeConflict ? "控制器状态冲突" : customCombination ? `自定义组合${disabledSession ? "（输出已关闭）" : returningSession ? "（回零中）" : ""}` : activeMode ? `${modeNames[activeMode]}${disabledSession ? "（输出已关闭）" : returningSession ? "（回零中）" : ""}` : "未启用控制"}</strong>
+                    <strong data-testid="current-control-mode">{!modeConfirmed ? (managedView && reconciled.state === "conflict" ? "状态不一致 · 待核验" : "待确认") : modeConflict ? "控制器状态冲突" : awaitingProcesses ? "待确认" : customCombination ? `自定义组合${disabledSession ? "（输出已关闭）" : returningSession ? "（回零中）" : ""}` : activeMode ? `${modeNames[activeMode]}${disabledSession ? "（输出已关闭）" : returningSession ? "（回零中）" : ""}${trajectoryDetail}` : "未启用控制"}</strong>
 
                   </header>
                   <div className="status-mode-selection">
@@ -351,7 +367,7 @@ export function StatusPage({
                         <button key={action.id} type="button" className={`status-quick-action${targetMode === action.id ? " active" : ""}`}
                           disabled={action.disabled} aria-pressed={targetMode === action.id}
                           title={action.disabledReason || action.label}
-                          onClick={() => setTargetMode(action.id as typeof targetMode)}>{action.label}{controlView && <small aria-hidden="true">{{teleop:"主臂跟随与重力补偿",trajectory:"轨迹执行与 MoveIt 规划",teaching:"手动拖动、阻尼与重力补偿",vla:"策略推理驱动的关节目标"}[action.id as "teleop"|"trajectory"|"teaching"|"vla"]}</small>}</button>
+                          onClick={() => { userSelected.current = true; setTargetMode(action.id as TargetMode); }}>{action.label}{controlView && <small aria-hidden="true">{{teleop:"主臂跟随与重力补偿",trajectory:"轨迹执行与 MoveIt 规划",teaching:"手动拖动、阻尼与重力补偿",vla:"策略推理驱动的关节目标"}[action.id as "teleop"|"trajectory"|"teaching"|"vla"]}</small>}</button>
                       ))}
                     </div>
                     {targetMode === "trajectory" ? <TrajectoryDriveControl key={`${stage}:${profile.host}:${profile.rosDomainId}:${profile.rosSetupScript}`} actual={trajectoryDrive}

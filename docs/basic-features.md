@@ -881,3 +881,5 @@ Trajectory 的 POS_VEL 速度上限仅在 POS_VEL profile 显示和校验；MIT 
 Trajectory Profile 使用固定的「启动 / 重建 Trajectory…」入口，不再用高频驱动反馈的新鲜度、active/ready 或 Controller 快照切换按钮文案与就绪禁用状态。已就绪的 profile 也可显式重建，仍须现场支撑确认和原生启动预检；共享任务、输入校验及控制中断恢复门槛保留。反馈过期不会自动消除已观测到的 motion_inhibited 阻塞。
 
 控制模式的“手动检查状态”只通过已有 Bridge Controller registry 获取 Controller 列表并记录到底部 Terminal，不再触发 SSH 完整管理快照；模式显示可使用新鲜 Bridge 观测。Controller 管理页的“刷新”及修改操作后核验才读取完整管理快照（接口、硬件、归属与指纹）。完整快照保持单次 25 秒本机超时；共享任务占用、实际驱动核验和原生运动准入不变。
+
+控制模式页把实测模式和用户选择的目标独立显示。首次查看可跟随实测模式，一旦选择目标，本次连接内的手动检查或反馈过期恢复都保留该选择。Trajectory 显示核验的驱动 profile：MIT 要求重力补偿 active，POS_VEL 要求重力补偿未激活；驱动读回过期显示待核验，组合冲突标明原因。打开 Controller 管理或手动刷新时，Terminal 报告当前的管理限制。控制进程查询从上次开始时刻计算十秒间隔，保留十五秒新鲜度门槛和串行读取。

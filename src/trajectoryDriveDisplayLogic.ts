@@ -29,3 +29,11 @@ export function trajectoryDriveFeedback(actual?: TrajectoryDriveStatus) {
   if (actual.hold_for_switch) return "切换保持中";
   return actual.ready ? "驱动已就绪" : "驱动未就绪";
 }
+
+/** Controller mode display only. Command admission separately verifies the native receipt. */
+export function trajectoryPresetStatus(actual: TrajectoryDriveStatus | undefined, gravityActive: boolean) {
+  if (!actual?.discovered || !actual.managed || !actual.fresh) return "unverified";
+  if (actual.drive_mode !== "MIT" && actual.drive_mode !== "POS_VEL") return "unverified";
+  if (gravityActive !== (actual.drive_mode === "MIT")) return "mismatch";
+  return actual.active && actual.ready && !actual.motion_inhibited && !actual.hold_for_switch ? "ready" : "unverified";
+}
