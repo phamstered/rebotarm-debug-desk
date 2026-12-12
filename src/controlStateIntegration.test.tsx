@@ -20,6 +20,10 @@ it('never offers rebuilding Teleop while Manager observations conflict or a task
  view.rerender(<StatusPage {...props}/>);
  expect(screen.getByRole('button',{name:'等待状态核验'})).toBeDisabled();
  state.task=null;view.rerender(<StatusPage {...props}/>);
+ expect(screen.getByRole('button',{name:'等待控制进程状态'})).toBeDisabled();
+ view.rerender(<StatusPage {...props} armMode={{mode:'teleop',teleopRunning:true,teleopOwnsRos2Control:true,
+   teachingRunning:false,trajectoryRunning:false,trajectoryOwnsRos2Control:false,realsenseRunning:false,
+   teleopPid:100,trajectoryPid:0,realsensePid:0,message:''}}/>);
  expect(screen.getByRole('button',{name:'重建控制会话'})).toBeEnabled();
 });
 
