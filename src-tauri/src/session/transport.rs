@@ -69,6 +69,37 @@ fn message_frame(message: Message) -> Result<Option<WireFrame>, String> {
     }
 }
 
+// Other clients' topic subscriptions and running tasks can broadcast before our
+// hello reply. These frames belong to no established local session.
+fn before_hello_broadcast(frame: &WireFrame) -> bool {
+    let body = &frame.metadata;
+    if frame.binary || body.get("request_id").is_some() {
+        return false;
+    }
+    let task = body["command_id"].as_str().is_some_and(|id| !id.is_empty());
+    match frame.op() {
+        "topic_message" => {
+            body["topic"]
+                .as_str()
+                .is_some_and(super::subscriptions::valid_topic)
+                && !body["data"].is_null()
+        }
+        "motor_control_status" => {
+            body["motor_control"]["supported"].is_boolean()
+                && body["motor_control"]["fresh"].is_boolean()
+        }
+        "joint4_task_state" => {
+            task && body["terminal"].is_boolean() && body["task_phase"].is_string()
+        }
+        "gravity_id_feedback" => task && body["phase"].is_u64(),
+        "gravity_id_result" => task && body["terminal"] == true && body["success"].is_boolean(),
+        "gravity_id_status" => {
+            task && body["status"] == "awaiting_stop" && body["terminal"] == false
+        }
+        _ => false,
+    }
+}
+
 impl Transport {
     /// The caller supplies the actual SSH-forwarded port from SessionState. Never
     /// accepts a frontend URL, remote hostname, credentials or arbitrary endpoint.
@@ -103,10 +134,12 @@ impl Transport {
                     .ok_or("Bridge 在 hello 前断开")?
                     .map_err(|e| e.to_string())?;
                 if let Some(frame) = message_frame(message)? {
-                    if frame.op() != "hello" {
-                        return Err("Bridge 首帧不是 hello".into());
+                    if frame.op() == "hello" && frame.metadata.get("request_id").is_none() {
+                        return Ok::<_, String>(frame);
                     }
-                    return Ok::<_, String>(frame);
+                    if !before_hello_broadcast(&frame) {
+                        return Err(format!("等待 Bridge hello 时收到意外消息：{}", frame.op()));
+                    }
                 }
             }
         })
@@ -374,6 +407,153 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn hello_skips_early_broadcasts_without_forwarding_or_replaying_them() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(tcp).await.unwrap();
+            let topic =
+                |seq| json!({"op":"topic_message","topic":"/stm32/status","data":{"seq":seq}});
+            for seq in 0..53 {
+                socket
+                    .send(Message::Text(topic(seq).to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(
+                socket.next().await.unwrap().unwrap().into_text().unwrap(),
+                r#"{"op":"hello"}"#
+            );
+            for value in [
+                json!({"op":"motor_control_status","motor_control":{"supported":true,"fresh":true}}),
+                json!({"op":"joint4_task_state","command_id":"old","terminal":false,"task_phase":"running"}),
+                json!({"op":"gravity_id_status","command_id":"old","terminal":false,"status":"awaiting_stop"}),
+                json!({"op":"gravity_id_feedback","command_id":"old","phase":1}),
+                json!({"op":"gravity_id_result","command_id":"old","terminal":true,"success":true}),
+                json!({"op":"hello","bridge_version":"0.1.0","bridge_build_id":"this-connection"}),
+                topic(54),
+            ] {
+                socket
+                    .send(Message::Text(value.to_string().into()))
+                    .await
+                    .unwrap();
+            }
+            let _ = socket.next().await;
+        });
+        let (send, mut events) = mpsc::unbounded_channel();
+        let transport = Transport::connect(
+            port,
+            42,
+            Arc::new(move |event| {
+                send.send(event).unwrap();
+            }),
+            Arc::new(|_| {}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            transport.hello.metadata["bridge_build_id"],
+            "this-connection"
+        );
+        let first = tokio::time::timeout(Duration::from_secs(1), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.metadata["data"]["seq"], 54);
+        assert!(events.try_recv().is_err());
+        transport.close();
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn handshake_rejects_errors_unknown_messages_and_unsolicited_replies() {
+        for input in [
+            Message::Text(
+                json!({"op":"error","message":"hello rejected"})
+                    .to_string()
+                    .into(),
+            ),
+            Message::Text(
+                json!({"op":"topic_message","request_id":"foreign","topic":"/valid","data":42})
+                    .to_string()
+                    .into(),
+            ),
+            Message::Text(
+                json!({"op":"topic_message","topic":"invalid","data":42})
+                    .to_string()
+                    .into(),
+            ),
+            Message::Text(
+                json!({"op":"topic_message","topic":"/valid"})
+                    .to_string()
+                    .into(),
+            ),
+            Message::Text(json!({"op":"motor_control_status"}).to_string().into()),
+            Message::Text(
+                json!({"op":"topics","request_id":"foreign"})
+                    .to_string()
+                    .into(),
+            ),
+            Message::Text(
+                json!({"op":"hello","request_id":"foreign"})
+                    .to_string()
+                    .into(),
+            ),
+            Message::Text("invalid-json".into()),
+            Message::Binary(vec![1, 2].into()),
+            Message::Close(None),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut socket = accept_async(tcp).await.unwrap();
+                socket.next().await.unwrap().unwrap();
+                socket.send(input).await.unwrap();
+                let _ = socket.send(Message::Text(r#"{"op":"hello"}"#.into())).await;
+            });
+            let result = Transport::connect(
+                port,
+                1,
+                Arc::new(|_| panic!("early event forwarded")),
+                Arc::new(|_| {}),
+            )
+            .await;
+            assert!(result.is_err());
+            server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn continuous_broadcasts_do_not_extend_the_hello_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut socket = accept_async(tcp).await.unwrap();
+            socket.next().await.unwrap().unwrap();
+            let telemetry = r#"{"op":"topic_message","topic":"/status","data":{}}"#;
+            while socket.send(Message::Text(telemetry.into())).await.is_ok() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        let connect = Transport::connect(
+            port,
+            1,
+            Arc::new(|_| panic!("early event forwarded")),
+            Arc::new(|_| {}),
+        );
+        let error = tokio::time::timeout(Duration::from_secs(10), connect)
+            .await
+            .unwrap()
+            .err()
+            .unwrap();
+        assert_eq!(error, "Bridge hello 超时");
+        server.await.unwrap();
     }
 
     #[tokio::test]
