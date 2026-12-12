@@ -44,6 +44,9 @@ def target_capability(status, drive, mask, speed):
 
 def check_current(io, status):
     runtime = io.runtime()
+    if runtime.get('active') is True and runtime.get('managed') is False and runtime.get('motion_inhibited') is False:
+        raise RuntimeError('当前驱动未受管，无法在线切换 Trajectory。若正在运行 Teleop，请先使用“回零并退出控制”，完成后再启动 Trajectory。'
+                           '若回零失败，请先支撑机械臂和夹爪，再展开“直接关闭输出…”并确认。')
     mode, mask, speed = runtime.get('drive_mode'), runtime.get('joint_mask'), runtime.get('motor_speed_limit')
     if mode not in ('MIT', 'POS_VEL') or type(mask) is not int or not 0 < mask <= 127:
         raise RuntimeError('running controller has no valid managed drive identity; stop it explicitly first')

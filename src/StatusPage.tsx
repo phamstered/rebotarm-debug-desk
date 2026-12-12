@@ -380,7 +380,7 @@ export function StatusPage({
                       ))}
                     </div>
                     {targetMode === "trajectory" ? <TrajectoryDriveControl key={`${stage}:${profile.host}:${profile.rosDomainId}:${profile.rosSetupScript}`} actual={trajectoryDrive}
-                      disabledReason={startReason}
+                      disabledReason={startReason} requiresTeleopExit={armMode?.teleopRunning === true && !teachingRunning && !controlStopped}
                       onApply={request => onQuickAction?.("trajectory", request)} /> : <ActionButton type="button" className="status-quick-action primary" title={startReason || undefined} disabled={Boolean(startReason) || targetAction.disabled || (modeConfirmed && !modeConflict && !disabledSession && presetConfirmed && activeMode === targetMode)}
                       onClick={() => { if (targetMode === "teaching") { setSupported(false); setConfirmTeaching(true); } else onQuickAction?.(targetMode); }}>{modeBlock ? "等待状态核验" : actionBusy ? "切换中…" : teachingRunning ? "请先支撑并退出示教" : nativeDesktop() && !armMode ? "等待控制进程状态" : hardwareStatus?.mode === 2 ? "等待回零完成" : disabledSession ? "重建控制会话" : presetConfirmed && activeMode === targetMode && modeConfirmed && !modeConflict ? "当前模式已启用" : activeMode ? "切换模式（先回零）" : "启动所选模式"}</ActionButton>}
 

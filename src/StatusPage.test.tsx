@@ -522,3 +522,66 @@ it.each([["Trajectory","启动 / 重建 Trajectory…","Trajectory 驱动切换�
     expect(screen.queryByRole("dialog",{name:dialog})).not.toBeInTheDocument();
     expect(action).not.toHaveBeenCalled();
 });
+
+it.each(["MIT", "POS_VEL"])("requires normal Teleop exit before applying the selected %s profile", async mode => {
+  const user = userEvent.setup(), action = vi.fn();
+  const props = {
+    ...baseProps, controlView: true, onQuickAction: action,
+    armMode: { ...baseProps.armMode, teleopRunning: true, teleopOwnsRos2Control: true, teleopPid: 99 },
+    trajectoryDrive: { ...drive, managed: false, ready: false, boot_id: "0", control_epoch: 0 },
+  };
+  const view = render(<StatusPage {...props}/>);
+  await user.click(screen.getByRole("button", { name: "Trajectory" }));
+  await user.selectOptions(screen.getByLabelText("Trajectory 驱动模式"), mode);
+  expect(screen.getByText(`请点击下方「回零并退出控制」。若回零失败，请先支撑机械臂和夹爪，再展开「直接关闭输出…」并确认。退出完成后，在此启动 Trajectory ${mode}。`)).toBeVisible();
+  view.rerender(<StatusPage {...props} trajectoryDrive={{...props.trajectoryDrive, motion_inhibited: true}}/>);
+  expect(screen.queryByText(/请点击下方「回零并退出控制」/)).not.toBeInTheDocument();
+  expect(screen.getByRole("button", {name: "启动 / 重建 Trajectory…"})).toHaveAttribute("title", "控制已中断，请先核验保持并完成恢复");
+  view.rerender(<StatusPage {...props} rosControl={{...props.rosControl, fresh: false}}
+    trajectoryDrive={undefined}/>);
+  expect(screen.getByRole("button", {name: "启动 / 重建 Trajectory…"})).toBeDisabled();
+  expect(action).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("button", {name: "回零并退出控制"}));
+  expect(action).toHaveBeenCalledExactlyOnceWith("stop");
+
+  view.rerender(<StatusPage {...props} armMode={baseProps.armMode}
+    hardwareStatus={{...baseProps.hardwareStatus, mode: 3}}
+    workflow={{mode: "stop", stage: "ready", message: "stopped", failed: false, running: false}}/>);
+  expect(screen.getByLabelText("Trajectory 驱动模式")).toHaveValue(mode);
+  expect(action).toHaveBeenCalledTimes(1);
+  await user.click(screen.getByRole("button", {name: "启动 / 重建 Trajectory…"}));
+  expect(screen.getByRole("button", {name: "确认切换驱动"})).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", {name: /已支撑机械臂和夹爪/}));
+  await user.click(screen.getByRole("button", {name: "确认切换驱动"}));
+  expect(action.mock.calls).toEqual([["stop"], ["trajectory", {mode, speedLimit: 0.2}]]);
+});
+
+it("offers support-confirmed output release after a failed Teleop return", async () => {
+  const user = userEvent.setup(), action = vi.fn();
+  render(<StatusPage {...baseProps} controlView onQuickAction={action}
+    armMode={{...baseProps.armMode, teleopRunning: true}}
+    workflow={{mode: "stop", stage: "safe-stop", message: "return timed out", failed: true, running: false}}/>);
+  await user.click(screen.getByRole("button", {name: "Trajectory"}));
+  expect(screen.getByText(/若回零失败，请先支撑机械臂和夹爪/)).toBeVisible();
+  expect(screen.getByRole("button", {name: "启动 / 重建 Trajectory…"})).toBeDisabled();
+  await user.click(screen.getByText("直接关闭输出…"));
+  await user.click(screen.getByRole("button", {name: "直接解除电机输出"}));
+  const confirm = screen.getByRole("button", {name: "确认 DISABLE 并停止"});
+  expect(confirm).toBeDisabled();
+  expect(action).not.toHaveBeenCalled();
+  await user.click(screen.getByRole("checkbox", {name: "机械臂已支撑，可以解除输出"}));
+  await user.click(confirm);
+  expect(action).toHaveBeenCalledExactlyOnceWith("disable-stop");
+});
+
+it("revokes an open Trajectory confirmation when the Teleop launch is discovered", async () => {
+  const user = userEvent.setup(), action = vi.fn();
+  const props = {...baseProps, controlView: true, onQuickAction: action};
+  const view = render(<StatusPage {...props}/>);
+  await user.click(screen.getByRole("button", {name: "Trajectory"}));
+  await user.click(screen.getByRole("button", {name: "启动 / 重建 Trajectory…"}));
+  await user.click(screen.getByRole("checkbox", {name: /已支撑机械臂和夹爪/}));
+  view.rerender(<StatusPage {...props} armMode={{...props.armMode, teleopRunning: true}}/>);
+  expect(screen.queryByRole("dialog", {name: "Trajectory 驱动切换确认"})).not.toBeInTheDocument();
+  expect(action).not.toHaveBeenCalled();
+});

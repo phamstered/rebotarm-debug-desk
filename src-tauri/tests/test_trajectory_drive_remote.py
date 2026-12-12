@@ -77,6 +77,23 @@ class Tests(unittest.TestCase):
                 remote.transition(io, 'preflight', 'POS_VEL', 127, .2)
             self.assertNotIn('disable', io.events)
 
+    def test_active_unmanaged_plugin_requires_normal_exit_before_mit_or_pos_vel(self):
+        for target in ('MIT', 'POS_VEL'):
+            for phase in ('preflight', 'prepare'):
+                io = IO()
+                io.current.update(managed=False, boot_id='0', control_epoch=0, lease_id=0)
+                with self.assertRaisesRegex(RuntimeError, '回零并退出控制'):
+                    remote.transition(io, phase, target, 127, .2)
+                self.assertEqual(io.events, [])
+
+    def test_inhibited_or_unconfirmed_managed_drive_keeps_the_hold_diagnostic(self):
+        for update in [dict(ready=False), dict(motion_inhibited=True, managed=False)]:
+            io = IO()
+            io.current.update(**update)
+            with self.assertRaisesRegex(RuntimeError, 'preserve HOLD'):
+                remote.transition(io, 'prepare', 'MIT', 127, .2)
+            self.assertEqual(io.events, [])
+
     def test_guard_errors_preserve_phase_and_underlying_reason(self):
         io = remote.RosIO.__new__(remote.RosIO)
         failure = SimpleNamespace(returncode=1, stdout='', stderr='fresh global DISABLE proof required')
