@@ -2035,7 +2035,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
             if (nativeDesktop()) return observationValue<ArmModeStatus>(await sharedObservations.refresh("arm", true));
             const value = await invoke<ArmModeStatus>("probe_arm_mode", {profile}); setArmMode(value); return value;
           }}
-          renderControl={(presets, manager, stateReason) => <main className="status-page"><header className="status-page-header native-window-header"><div><h1>控制模式</h1><span>Controller Manager · 模式预设与按需启停</span></div><NativePageActions /></header><ControllerManagerPanel manager={manager} profile={profile} connected={stage === "connected"} active={appPage === "control" && windowVisible} disabledReason={stateReason || controllerDisabledReason || (armMode?.teachingRunning ? "拖动示教运行中，请在模式预设中支撑并退出示教后再管理 Controller" : "")} presets={presets}/></main>}
+          renderControl={(presets, manager, stateReason) => <main className="status-page"><header className="status-page-header native-window-header"><div><h1>控制模式</h1><span>Controller Manager · 模式预设与按需启停</span></div><NativePageActions /></header><ControllerManagerPanel manager={manager} profile={profile} connected={stage === "connected"} active={appPage === "control" && windowVisible} disabledReason={stateReason || controllerDisabledReason || (armMode?.teachingRunning ? "拖动示教运行中，请在模式预设中支撑并退出示教后再管理 Controller" : nativeDesktop() && !armMode ? "等待新鲜控制进程状态后再管理 Controller" : "")} presets={presets}/></main>}
           clockSync={clockSync}
           workflow={armWorkflow.workflow}
           trajectoryDrive={positionMotion.trajectoryDrive}

@@ -1,6 +1,6 @@
 import { GeminiCameraCard } from "./GeminiCameraCard";
 import { useControlDiagnostics } from "./controlDiagnosticsLogic";
-import { useStableTrajectoryFeedback } from "./trajectoryDriveDisplayLogic";
+import { trajectoryPresetStatus, useStableTrajectoryFeedback } from "./trajectoryDriveDisplayLogic";
 import { TrajectoryDriveControl, type TrajectoryDriveRequest } from "./TrajectoryDriveControl";
 import { useTerminalMessage } from "./terminalLogLogic";
 import { useControllerManager } from "./controllerManagerLogic";
@@ -258,15 +258,31 @@ export function StatusPage({
   const presetEnvironment = activeMode === "teaching" ? Boolean(armMode?.teachingRunning) :
     activeMode === "teleop" ? Boolean(armMode?.teleopRunning && armMode.teleopOwnsRos2Control) :
     activeMode === "trajectory" || activeMode === "vla" ? Boolean(armMode?.trajectoryRunning && armMode.trajectoryOwnsRos2Control) : false;
-  const presetConfirmed = presetEnvironment && (activeMode === "trajectory" && trajectoryDrive?.fresh && trajectoryDrive.managed && trajectoryDrive.ready || Boolean(rosControl?.controllers.some(c=>c.name === "gravity_compensation_controller" && c.state === "active")));
-  const customCombination = (!managedView || reconciled.state === "ready") && controllerStatusFresh(rosControl) && !presetConfirmed && rosControl!.controllers.some(c=>c.state === "active") && !controlStopped;
-  useEffect(() => { }, [activeMode, hardwareStatus?.mode, hardwareStatus?.fault_code]);
+  const gravityActive = Boolean(rosControl?.controllers.some(c => c.name === "gravity_compensation_controller" && c.state === "active"));
+  const trajectoryStatus = activeMode === "trajectory" && presetEnvironment
+    ? trajectoryPresetStatus(trajectoryDrive, gravityActive) : null;
+  const presetConfirmed = presetEnvironment && (activeMode === "trajectory" ? trajectoryStatus === "ready" : gravityActive);
+  const awaitingProcesses = !armMode && !controlStopped && controllerStatusFresh(rosControl);
+  const customCombination = (!managedView || reconciled.state === "ready") && controllerStatusFresh(rosControl)
+    && !presetConfirmed && !trajectoryStatus && rosControl.controllers.some(c => c.state === "active") && !controlStopped;
   const modeConfirmed = managedView ? reconciled.modeKnown : controllerStatusFresh(rosControl) || controlStopped;
-  const [targetMode, setTargetMode] = useState<"teleop" | "trajectory" | "vla" | "teaching">("teleop");
-  useEffect(() => { if (modeConfirmed && activeMode) setTargetMode(activeMode); }, [activeMode, modeConfirmed]);
+  type TargetMode = NonNullable<typeof activeMode>;
+  const [targetMode, setTargetMode] = useState<TargetMode>("teleop");
+  const userSelected = useRef(false);
+  const connection = JSON.stringify([stage, profile]);
+  useEffect(() => {
+    userSelected.current = false;
+    setTargetMode("teleop");
+  }, [connection]);
+  useEffect(() => {
+    if (!userSelected.current && modeConfirmed && activeMode) setTargetMode(activeMode);
+  }, [activeMode, modeConfirmed, connection]);
   const modeNames = { teleop: "Teleop", trajectory: "Trajectory", vla: "VLA", teaching: "拖动示教" };
   const disabledSession = Boolean(activeMode && hardwareStatus?.mode === 3);
   const returningSession = Boolean(activeMode && hardwareStatus?.mode === 2);
+  const trajectoryDetail = trajectoryStatus === "mismatch" ? " · 驱动与重力补偿配置不一致"
+    : trajectoryStatus === "unverified" && !disabledSession && !returningSession ? " · 驱动待核验"
+    : trajectoryStatus === "ready" ? ` · ${trajectoryDrive?.drive_mode}` : "";
   const modeConflict = !controlStopped && [isArmTeleopControllerActive(rosControl), isArmTrajectoryControllerActive(rosControl), isVlaControllerActive(rosControl)].filter(Boolean).length > 1;
   const quickActions = buildStatusQuickActions({
     sshOk,
@@ -277,6 +293,15 @@ export function StatusPage({
   });
 
   const targetAction = quickActions.find((action) => action.id === targetMode)!;
+  // Teaching ownership is a process observation, independent of the Controller
+  // list used to label the current mode. An expired list cannot authorize a switch.
+  const teachingRunning = armMode?.teachingRunning === true;
+  const startReason = modeBlock || targetAction.disabledReason || (actionBusy ? "切换中" :
+    teachingRunning ? "请先支撑并退出示教" : nativeDesktop() && !armMode ? "等待控制进程状态" :
+    hardwareStatus?.mode === 2 ? "等待回零完成" : "");
+  useEffect(() => {
+    if (startReason && confirmTeaching) { setConfirmTeaching(false); setSupported(false); }
+  }, [startReason, confirmTeaching]);
   const diagnostics = useControlDiagnostics(profile, stage === "connected", cards, onCheckProcesses,
     onCheckControllers);
   const content = (
@@ -341,7 +366,7 @@ export function StatusPage({
                 <section className="status-mode-strip" aria-label="控制模式启停">
                   <header className="status-mode-current" aria-live="polite">
                     <span>当前模式</span>
-                    <strong data-testid="current-control-mode">{!modeConfirmed ? (managedView && reconciled.state === "conflict" ? "状态不一致 · 待核验" : "待确认") : modeConflict ? "控制器状态冲突" : customCombination ? `自定义组合${disabledSession ? "（输出已关闭）" : returningSession ? "（回零中）" : ""}` : activeMode ? `${modeNames[activeMode]}${disabledSession ? "（输出已关闭）" : returningSession ? "（回零中）" : ""}` : "未启用控制"}</strong>
+                    <strong data-testid="current-control-mode">{!modeConfirmed ? (managedView && reconciled.state === "conflict" ? "状态不一致 · 待核验" : "待确认") : modeConflict ? "控制器状态冲突" : awaitingProcesses ? "待确认" : customCombination ? `自定义组合${disabledSession ? "（输出已关闭）" : returningSession ? "（回零中）" : ""}` : activeMode ? `${modeNames[activeMode]}${disabledSession ? "（输出已关闭）" : returningSession ? "（回零中）" : ""}${trajectoryDetail}` : "未启用控制"}</strong>
 
                   </header>
                   <div className="status-mode-selection">
@@ -351,13 +376,13 @@ export function StatusPage({
                         <button key={action.id} type="button" className={`status-quick-action${targetMode === action.id ? " active" : ""}`}
                           disabled={action.disabled} aria-pressed={targetMode === action.id}
                           title={action.disabledReason || action.label}
-                          onClick={() => setTargetMode(action.id as typeof targetMode)}>{action.label}{controlView && <small aria-hidden="true">{{teleop:"主臂跟随与重力补偿",trajectory:"轨迹执行与 MoveIt 规划",teaching:"手动拖动、阻尼与重力补偿",vla:"策略推理驱动的关节目标"}[action.id as "teleop"|"trajectory"|"teaching"|"vla"]}</small>}</button>
+                          onClick={() => { userSelected.current = true; setTargetMode(action.id as TargetMode); }}>{action.label}{controlView && <small aria-hidden="true">{{teleop:"主臂跟随与重力补偿",trajectory:"轨迹执行与 MoveIt 规划",teaching:"手动拖动、阻尼与重力补偿",vla:"策略推理驱动的关节目标"}[action.id as "teleop"|"trajectory"|"teaching"|"vla"]}</small>}</button>
                       ))}
                     </div>
                     {targetMode === "trajectory" ? <TrajectoryDriveControl key={`${stage}:${profile.host}:${profile.rosDomainId}:${profile.rosSetupScript}`} actual={trajectoryDrive}
-                      disabledReason={modeBlock || targetAction.disabledReason || (actionBusy ? "切换中" : activeMode === "teaching" ? "请先支撑并退出示教" : returningSession ? "等待回零完成" : "")}
-                      onApply={request => onQuickAction?.("trajectory", request)} /> : <ActionButton type="button" className="status-quick-action primary" title={modeBlock || undefined} disabled={Boolean(modeBlock) || targetAction.disabled || activeMode === "teaching" || returningSession || (modeConfirmed && !modeConflict && !disabledSession && presetConfirmed && activeMode === targetMode)}
-                      onClick={() => { if (targetMode === "teaching") { setSupported(false); setConfirmTeaching(true); } else onQuickAction?.(targetMode); }}>{modeBlock ? "等待状态核验" : actionBusy ? "切换中…" : activeMode === "teaching" ? "请先支撑并退出示教" : returningSession ? "等待回零完成" : disabledSession ? "重建控制会话" : presetConfirmed && activeMode === targetMode && modeConfirmed && !modeConflict ? "当前模式已启用" : activeMode ? "切换模式（先回零）" : "启动所选模式"}</ActionButton>}
+                      disabledReason={startReason}
+                      onApply={request => onQuickAction?.("trajectory", request)} /> : <ActionButton type="button" className="status-quick-action primary" title={startReason || undefined} disabled={Boolean(startReason) || targetAction.disabled || (modeConfirmed && !modeConflict && !disabledSession && presetConfirmed && activeMode === targetMode)}
+                      onClick={() => { if (targetMode === "teaching") { setSupported(false); setConfirmTeaching(true); } else onQuickAction?.(targetMode); }}>{modeBlock ? "等待状态核验" : actionBusy ? "切换中…" : teachingRunning ? "请先支撑并退出示教" : nativeDesktop() && !armMode ? "等待控制进程状态" : hardwareStatus?.mode === 2 ? "等待回零完成" : disabledSession ? "重建控制会话" : presetConfirmed && activeMode === targetMode && modeConfirmed && !modeConflict ? "当前模式已启用" : activeMode ? "切换模式（先回零）" : "启动所选模式"}</ActionButton>}
 
                   </div>
                   <div className="status-mode-stops">
@@ -424,7 +449,7 @@ export function StatusPage({
         <header className="toolbar-modal-title"><strong>进入拖动示教</strong></header>
         <div className="toolbar-modal-content"><p>先按原模式安全停止，再启用六轴零位置刚度、阻尼与重力补偿。机械臂可能因模型误差或负载变化漂移；夹爪释放主动保持，可用手拨动；请托住夹爪中的物体。</p>
           <label className="safety-check"><input type="checkbox" checked={supported} onChange={(e) => setSupported(e.target.checked)} />已支撑机械臂与物体，运动区域安全，允许切换为柔顺模式</label></div>
-        <footer className="toolbar-modal-actions"><ActionButton onClick={() => setConfirmTeaching(false)}>取消</ActionButton><ActionButton disabled={!supported || Boolean(actionBusy) || Boolean(modeBlock)} onClick={() => { setConfirmTeaching(false); onQuickAction?.("teaching"); }}>确认进入拖动示教</ActionButton></footer>
+        <footer className="toolbar-modal-actions"><ActionButton onClick={() => setConfirmTeaching(false)}>取消</ActionButton><ActionButton disabled={!supported || Boolean(startReason) || targetAction.disabled} onClick={() => { setConfirmTeaching(false); onQuickAction?.("teaching"); }}>确认进入拖动示教</ActionButton></footer>
       </section></div>}
       {confirmDisable && <div className="modal-backdrop">
         <section className="toolbar-modal" role="dialog" aria-modal="true" aria-label="解除电机输出确认">

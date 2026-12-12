@@ -57,6 +57,16 @@ impl Source {
             _ => 1000,
         })
     }
+    fn next_delay(self, topics_ms: u64, elapsed: Duration) -> Duration {
+        let period = self.period(topics_ms);
+        // Arm observation age already includes SSH probe time. Schedule start-to-start
+        // so a normal probe does not consume that budget twice between observations.
+        if self == Self::Arm {
+            period.saturating_sub(elapsed).max(Duration::from_secs(1))
+        } else {
+            period
+        }
+    }
     fn timeout(self) -> Duration {
         Duration::from_millis(match self {
             Self::Controllers => 5500,
@@ -294,6 +304,7 @@ impl Observations {
             tokio::spawn(async move {
                 let mut cancel = session.cancel.subscribe();
                 loop {
+                    let started = Instant::now();
                     if session.refresh(source, false, false).await.is_err() {
                         break;
                     }
@@ -319,7 +330,7 @@ impl Observations {
                     }
                     tokio::select! { biased;
                         _ = cancel.wait_for(|value| *value) => break,
-                        _ = tokio::time::sleep(source.period(session.topics_ms.load(Ordering::Relaxed))) => {},
+                        _ = tokio::time::sleep(source.next_delay(session.topics_ms.load(Ordering::Relaxed), started.elapsed())) => {},
                     }
                 }
             });
@@ -458,6 +469,14 @@ mod tests {
     use super::*;
     use tokio::sync::{mpsc, oneshot};
 
+    #[test]
+    fn arm_probe_latency_fits_existing_freshness_deadline() {
+        let probe = Duration::from_millis(2700);
+        let delay = Source::Arm.next_delay(0, probe);
+        assert_eq!(probe + delay, Duration::from_secs(10));
+        assert!((probe + delay + probe).as_millis() < Source::Arm.ttl(0) as u128);
+        assert_eq!(Source::Arm.next_delay(0, Duration::from_secs(12)), Duration::from_secs(1));
+    }
     async fn settle() {
         for _ in 0..20 {
             tokio::task::yield_now().await;

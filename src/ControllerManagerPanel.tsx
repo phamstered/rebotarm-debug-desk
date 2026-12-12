@@ -1,5 +1,5 @@
 import { ControlPageGuidance } from "./ControlPageGuidance";
-import { useTerminalMessage } from "./terminalLogLogic";
+import { terminalPublish, useTerminalMessage } from "./terminalLogLogic";
 import { controlTaskReason } from "./controlStateLogic";
 import { useEffect, useState, type ReactNode } from "react";
 import { activationPlan, useControllerManager, type ManagerRequest } from "./controllerManagerLogic";
@@ -22,7 +22,9 @@ function ManagerPanel({profile,connected,disabledReason,presets,manager}:Props &
  const nativeBlock=nativeTask.error || (!nativeTask.loaded ? "正在核验共享任务状态" : controlTaskReason(nativeTask.task));
  const blockReason=disabledReason || nativeBlock;
  const {snapshot,fresh,busy,refreshing}=manager;
- useTerminalMessage("Controller", blockReason, "warn");
+ function reportRestriction() {
+   if (blockReason) terminalPublish({source:"Controller", level:"warn", message:blockReason});
+ }
  const [tab,setTab]=useState<"presets"|"controllers">("presets");
  const [search,setSearch]=useState(""),[selected,setSelected]=useState<string[]>([]);
  const [confirmation,setConfirmation]=useState<ManagerRequest|null>(null),[supported,setSupported]=useState(false),[planError,setPlanError]=useState("");
@@ -41,9 +43,9 @@ function ManagerPanel({profile,connected,disabledReason,presets,manager}:Props &
   <section hidden={tab!=="controllers"} className="manager-summary" aria-label="Controller Manager">
    <div><div className="manager-summary-labels"><span className="manager-eyebrow">CONTROLLER MANAGER</span><span className="manager-sync" role="status">{busy?"操作中":snapshot?"最近检查":"尚未检查"}</span></div><h2>{snapshot?(snapshot.available?"Manager 在线（检查时）":"Manager 未启动（检查时）"):"Manager 尚未检查"}</h2><p>{snapshot?.manager??"/controller_manager"} · {snapshot?.updateRate??"—"} Hz · {snapshot?.owned?"应用管理的进程":"外部或尚未启动"}</p></div>
    <div className="manager-counts"><strong>{snapshot ? rows.filter(r=>r.state!=="unloaded").length : "—"}<small>已加载 / {rows.length}</small></strong><strong>{snapshot ? rows.filter(r=>r.state==="active").length : "—"}<small>已激活</small></strong></div>
-   <div className="manager-actions"><ActionButton title={startReason||undefined} disabled={blocked||!fresh} onClick={()=>ask({action:snapshot?.available?"load":"start"})}>{snapshot?.available?"补加载 / 重试未配置项":"启动并加载全部"}</ActionButton><ActionButton disabled={refreshing||busy||!connected} onClick={()=>void manager.refresh()}>{refreshing?"刷新中…":"刷新"}</ActionButton><ActionButton title={stopReason||undefined} disabled={Boolean(stopReason)||busy} onClick={()=>ask({action:"stop"})}>停止 Manager</ActionButton></div>
+   <div className="manager-actions"><ActionButton title={startReason||undefined} disabled={blocked||!fresh} onClick={()=>ask({action:snapshot?.available?"load":"start"})}>{snapshot?.available?"补加载 / 重试未配置项":"启动并加载全部"}</ActionButton><ActionButton disabled={refreshing||busy||!connected} onClick={()=>{reportRestriction();void manager.refresh();}}>{refreshing?"刷新中…":"刷新"}</ActionButton><ActionButton title={stopReason||undefined} disabled={Boolean(stopReason)||busy} onClick={()=>ask({action:"stop"})}>停止 Manager</ActionButton></div>
   </section>
-  <ControlPageGuidance><div className="manager-tabs" role="tablist" aria-label="控制管理"><button role="tab" aria-selected={tab==="presets"} onClick={()=>setTab("presets")}>模式预设</button><button role="tab" aria-selected={tab==="controllers"} onClick={()=>setTab("controllers")}>Controller 管理</button></div></ControlPageGuidance>
+  <ControlPageGuidance><div className="manager-tabs" role="tablist" aria-label="控制管理"><button role="tab" aria-selected={tab==="presets"} onClick={()=>setTab("presets")}>模式预设</button><button role="tab" aria-selected={tab==="controllers"} onClick={()=>{setTab("controllers");reportRestriction();}}>Controller 管理</button></div></ControlPageGuidance>
 
   <section hidden={tab!=="presets"} role="tabpanel" aria-label="模式预设">{presets}</section>
   <section hidden={tab!=="controllers"} role="tabpanel" aria-label="Controller 管理">
