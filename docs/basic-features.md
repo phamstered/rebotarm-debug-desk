@@ -49,6 +49,7 @@ Motor 的 POS_VEL「执行目标并保持」由 Bridge 在 ROS 侧每 20 ms 续�
 - 首页展示上次连接一行摘要（耗时或失败步骤/原因）。成功 SSH 的主机记入最近主机一键回填。
 - `ROS_DOMAIN_ID` 与默认或上次成功值不一致时，状态条给出轻量提示。
 - **默认**连接成功进入 Status；顶部工具条提供「断开并重连…」、Bridge 版本徽章（不匹配点开既有升级提示）、Fault 芯片（跳转 Status Hardware 高亮）。设置可关闭「连接成功后打开 Status」。
+- 桌面新建或重连 Bridge 时会在八秒内等待 hello。其他客户端已订阅的 Topic、主动电机反馈和任务广播可能先到；握手期间直接丢弃这些数据。新会话的状态和日志只接收握手完成后的事件。
 - Bridge 订阅默认 JointState Topic 后，收到首帧即视为 ROS 就绪（冒烟）；此前 Monitor / Motor 导航禁用。HardwareStatus 首帧点亮对应状态灯。
 - 首选本地端口被占用时自动选择空闲端口，并在界面显示实际转发端口。
 - 断开连接时关闭 WebSocket、SSH 隧道；电机命令流运行时先请求 DISABLE。断开按钮保持明显；无自动重连。

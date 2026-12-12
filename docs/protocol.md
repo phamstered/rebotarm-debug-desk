@@ -10,13 +10,15 @@ Messages are UTF-8 JSON WebSocket text frames.
 {"op":"hello"}
 ```
 
-Hello response (sent immediately after the request):
+Hello response:
 
 ```json
 {"op":"hello","bridge_version":"0.1.0","bridge_build_id":"dc8f3b4c126c","ros_distro":"humble","controllers_info_supported":true}
 ```
 
 `bridge_version` comes from `bridge/easy_debug_bridge/package.xml`. `bridge_build_id` is a short content hash of the Bridge package sources (generated into `bridge_build_id.hpp` / `src/bridgeVersion.ts` by `npm run generate:bridge-build-id`). Older Bridges may omit `bridge_build_id`.
+
+The native desktop waits up to eight seconds for the hello reply. Bridge can send ordinary subscribed topic broadcasts, motor telemetry and Joint4/gravity task events before handling hello. The desktop discards these unsolicited text events during the handshake. Other application frames, including request replies and errors, fail the handshake. Only frames received after hello enter the new session.
 
 ```json
 {"op":"topics","request_id":"uuid"}
