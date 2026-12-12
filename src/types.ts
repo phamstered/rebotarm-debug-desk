@@ -463,7 +463,7 @@ export const defaultProfile: ConnectionProfile = {
   rgbdTargetFrame: "base_link",
   rgbdMaxWidth: 320,
   rgbdMaxHeight: 240,
-  rgbdMaxFps: 12,
+  rgbdMaxFps: 30,
   rgbdEnabled: true,
 };
 

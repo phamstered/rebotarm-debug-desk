@@ -1,5 +1,5 @@
 import { parseObjectDetection } from "./objectDetectionLogic";
-import type { ObjectDetectionFrame } from "./types";
+import { defaultProfile, type ObjectDetectionFrame } from "./types";
 import { applyPoint, type Mat4, type Quat, type Vec3, urdfToScenePoint } from "./kinematicsLogic";
 
 /** RGBD binary frame magic: RCD1 */
@@ -80,6 +80,7 @@ export type RgbdSessionState = {
   stale: boolean;
   tfOk: boolean;
   tfError: string;
+  waitingReason?: string;
   visible: boolean;
   fps: number;
   lastFrameAt: number;
@@ -98,7 +99,7 @@ export const DEFAULT_RGBD_TOPICS = {
   targetFrame: "base_link",
   maxWidth: 320,
   maxHeight: 240,
-  maxFps: 12,
+  maxFps: defaultProfile.rgbdMaxFps,
 } as const;
 
 const DEPTH_MM_SCALE = 0.001;

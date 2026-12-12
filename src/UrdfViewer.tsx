@@ -203,7 +203,7 @@ export function UrdfViewer({
   rgbdColorMode?: RgbdColorMode;
   rgbdNearM?: number;
   rgbdFarM?: number;
-  rgbdStatus?: Pick<RgbdSessionState, "stale" | "tfOk" | "tfError" | "fps" | "enabled"> & { stampDiffNs?: number; pointCount?: number } | null;
+  rgbdStatus?: Pick<RgbdSessionState, "stale" | "tfOk" | "tfError" | "waitingReason" | "fps" | "enabled"> & { stampDiffNs?: number; pointCount?: number } | null;
   onRgbdVisibleChange?(visible: boolean): void;
   onRgbdPointSizeChange?(size: number): void;
   onRgbdColorModeChange?(mode: RgbdColorMode): void;
@@ -501,7 +501,7 @@ export function UrdfViewer({
               <details className="error"><summary>RGBD 暂不可用，查看错误详情</summary><div style={{ overflowWrap: "anywhere" }}>{rgbdStatus.tfError}</div></details>
             )}
             {!rgbdStatus?.pointCount && !rgbdStatus?.tfError && (
-              <div className="viewer-overlay-row">等待 RGBD 帧；检查相机 Topic 和对齐深度</div>
+              <div className="viewer-overlay-row">{rgbdStatus?.waitingReason || "等待 RGBD 帧；检查相机 Topic 和对齐深度"}</div>
             )}
           </div>
         )}>

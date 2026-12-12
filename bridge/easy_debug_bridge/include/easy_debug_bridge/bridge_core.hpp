@@ -31,11 +31,12 @@ inline std::string base64_encode(const std::vector<uint8_t> &data) {
 }
 
 inline std::vector<uint8_t> binary_payload_frame(
-    const std::string &metadata_json, const std::vector<uint8_t> &pixels, char kind) {
+    const std::string &metadata_json, const std::vector<uint8_t> &pixels, char kind,
+    const std::vector<uint8_t> &tail = {}) {
   if (metadata_json.size() > UINT32_MAX) return {};
   const uint32_t metadata_size = static_cast<uint32_t>(metadata_json.size());
   std::vector<uint8_t> frame;
-  frame.reserve(8 + metadata_json.size() + pixels.size());
+  frame.reserve(8 + metadata_json.size() + pixels.size() + tail.size());
   frame.insert(frame.end(), {'R', 'C', static_cast<uint8_t>(kind), '1'});
   frame.push_back(static_cast<uint8_t>((metadata_size >> 24) & 0xff));
   frame.push_back(static_cast<uint8_t>((metadata_size >> 16) & 0xff));
@@ -43,6 +44,7 @@ inline std::vector<uint8_t> binary_payload_frame(
   frame.push_back(static_cast<uint8_t>(metadata_size & 0xff));
   frame.insert(frame.end(), metadata_json.begin(), metadata_json.end());
   frame.insert(frame.end(), pixels.begin(), pixels.end());
+  frame.insert(frame.end(), tail.begin(), tail.end());
   return frame;
 }
 
