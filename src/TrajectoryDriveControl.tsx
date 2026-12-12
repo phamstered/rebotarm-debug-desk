@@ -5,9 +5,10 @@ import type { TrajectoryDriveStatus } from "./types";
 import "./trajectoryDriveControl.css";
 
 export type TrajectoryDriveRequest = { mode: "MIT" | "POS_VEL"; speedLimit: number };
-export function TrajectoryDriveControl({ actual, disabledReason, onApply }: {
+export function TrajectoryDriveControl({ actual, disabledReason, requiresTeleopExit, onApply }: {
   actual?: TrajectoryDriveStatus;
   disabledReason?: string;
+  requiresTeleopExit?: boolean;
   onApply(request: TrajectoryDriveRequest): void;
 }) {
   const [mode, setMode] = useState<TrajectoryDriveRequest["mode"]>("MIT");
@@ -25,7 +26,8 @@ export function TrajectoryDriveControl({ actual, disabledReason, onApply }: {
   useEffect(() => { setConfirmation(null); setSupported(false); }, [actual?.boot_id, actual?.control_epoch, actual?.source_id, actual?.lease_id]);
   const value = Number(speed);
   const valid = speed.trim() !== "" && Number.isFinite(value) && value > 0;
-  const reason = disabledReason || (actual?.motion_inhibited ? "控制已中断，请先核验保持并完成恢复" : "") || (mode === "POS_VEL" && !valid ? "请输入有限正数速度上限" : "");
+  const reason = disabledReason || (actual?.motion_inhibited ? "控制已中断，请先核验保持并完成恢复" : "")
+    || (requiresTeleopExit ? "请先回零并退出 Teleop" : "") || (mode === "POS_VEL" && !valid ? "请输入有限正数速度上限" : "");
   useEffect(() => { if (reason) { setConfirmation(null); setSupported(false); } }, [reason]);
   return <div className="trajectory-drive-control" aria-label="Trajectory 驱动设置">
     <div className="trajectory-drive-toolbar">
@@ -37,6 +39,7 @@ export function TrajectoryDriveControl({ actual, disabledReason, onApply }: {
         启动 / 重建 Trajectory…
       </ActionButton>
     </div>
+    {requiresTeleopExit && !actual?.motion_inhibited && <p>请点击下方「回零并退出控制」。若回零失败，请先支撑机械臂和夹爪，再展开「直接关闭输出…」并确认。退出完成后，在此启动 Trajectory {mode}。</p>}
     <p>{mode === "POS_VEL" ? "POS_VEL profile：JTC + 驱动器位置环，禁止 effort Controller 输出。" : "MIT profile：JTC + gravity_compensation_controller，启动后核验重力补偿 active。"}</p>
     {confirmation && <div className="modal-backdrop"><section className="toolbar-modal" role="dialog" aria-modal="true" aria-label="Trajectory 驱动切换确认">
       <header className="toolbar-modal-title"><strong>切换为 {confirmation.mode}</strong></header>
