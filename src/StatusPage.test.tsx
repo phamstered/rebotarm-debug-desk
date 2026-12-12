@@ -495,3 +495,30 @@ it("reports the management restriction on explicit inspection across telemetry r
   expect(await warnings()).toHaveLength(1);
   expect(screen.getByRole("button",{name:"启动并加载全部"})).toBeDisabled();
 });
+
+it("keeps teaching ownership blocking starts when Controller feedback expires", async () => {
+  const user = userEvent.setup();
+  const props = {...baseProps,controlView:true,onQuickAction:vi.fn(),armMode:{...baseProps.armMode,teachingRunning:true}};
+  const view = render(<StatusPage {...props}/>);
+  for (const target of ["Trajectory","Teleop","拖动示教","VLA"]) {
+    await user.click(screen.getByRole("button",{name:target}));
+    view.rerender(<StatusPage {...props} rosControl={{...props.rosControl,fresh:false}}/>);
+    const name = target === "Trajectory" ? "启动 / 重建 Trajectory…" : "请先支撑并退出示教";
+    expect(screen.getByRole("button",{name})).toBeDisabled();
+    view.rerender(<StatusPage {...props}/>);
+  }
+  expect(props.onQuickAction).not.toHaveBeenCalled();
+});
+
+it.each([["Trajectory","启动 / 重建 Trajectory…","Trajectory 驱动切换确认"],["拖动示教","启动所选模式","拖动示教确认"]])(
+  "revokes an open %s confirmation when teaching is observed even with a stale Controller list", async (target,start,dialog) => {
+    const user = userEvent.setup(), action = vi.fn();
+    const props = {...baseProps,controlView:true,onQuickAction:action};
+    const view = render(<StatusPage {...props}/>);
+    await user.click(screen.getByRole("button",{name:target}));
+    await user.click(screen.getByRole("button",{name:start}));
+    expect(screen.getByRole("dialog",{name:dialog})).toBeVisible();
+    view.rerender(<StatusPage {...props} armMode={{...props.armMode,teachingRunning:true}} rosControl={{...props.rosControl,fresh:false}}/>);
+    expect(screen.queryByRole("dialog",{name:dialog})).not.toBeInTheDocument();
+    expect(action).not.toHaveBeenCalled();
+});

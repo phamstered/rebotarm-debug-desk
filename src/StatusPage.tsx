@@ -293,6 +293,15 @@ export function StatusPage({
   });
 
   const targetAction = quickActions.find((action) => action.id === targetMode)!;
+  // Teaching ownership is a process observation, independent of the Controller
+  // list used to label the current mode. An expired list cannot authorize a switch.
+  const teachingRunning = armMode?.teachingRunning === true;
+  const startReason = modeBlock || targetAction.disabledReason || (actionBusy ? "切换中" :
+    teachingRunning ? "请先支撑并退出示教" : nativeDesktop() && !armMode ? "等待控制进程状态" :
+    hardwareStatus?.mode === 2 ? "等待回零完成" : "");
+  useEffect(() => {
+    if (startReason && confirmTeaching) { setConfirmTeaching(false); setSupported(false); }
+  }, [startReason, confirmTeaching]);
   const diagnostics = useControlDiagnostics(profile, stage === "connected", cards, onCheckProcesses,
     onCheckControllers);
   const content = (
@@ -371,9 +380,9 @@ export function StatusPage({
                       ))}
                     </div>
                     {targetMode === "trajectory" ? <TrajectoryDriveControl key={`${stage}:${profile.host}:${profile.rosDomainId}:${profile.rosSetupScript}`} actual={trajectoryDrive}
-                      disabledReason={modeBlock || targetAction.disabledReason || (actionBusy ? "切换中" : activeMode === "teaching" ? "请先支撑并退出示教" : returningSession ? "等待回零完成" : "")}
-                      onApply={request => onQuickAction?.("trajectory", request)} /> : <ActionButton type="button" className="status-quick-action primary" title={modeBlock || undefined} disabled={Boolean(modeBlock) || targetAction.disabled || activeMode === "teaching" || returningSession || (modeConfirmed && !modeConflict && !disabledSession && presetConfirmed && activeMode === targetMode)}
-                      onClick={() => { if (targetMode === "teaching") { setSupported(false); setConfirmTeaching(true); } else onQuickAction?.(targetMode); }}>{modeBlock ? "等待状态核验" : actionBusy ? "切换中…" : activeMode === "teaching" ? "请先支撑并退出示教" : returningSession ? "等待回零完成" : disabledSession ? "重建控制会话" : presetConfirmed && activeMode === targetMode && modeConfirmed && !modeConflict ? "当前模式已启用" : activeMode ? "切换模式（先回零）" : "启动所选模式"}</ActionButton>}
+                      disabledReason={startReason}
+                      onApply={request => onQuickAction?.("trajectory", request)} /> : <ActionButton type="button" className="status-quick-action primary" title={startReason || undefined} disabled={Boolean(startReason) || targetAction.disabled || (modeConfirmed && !modeConflict && !disabledSession && presetConfirmed && activeMode === targetMode)}
+                      onClick={() => { if (targetMode === "teaching") { setSupported(false); setConfirmTeaching(true); } else onQuickAction?.(targetMode); }}>{modeBlock ? "等待状态核验" : actionBusy ? "切换中…" : teachingRunning ? "请先支撑并退出示教" : nativeDesktop() && !armMode ? "等待控制进程状态" : hardwareStatus?.mode === 2 ? "等待回零完成" : disabledSession ? "重建控制会话" : presetConfirmed && activeMode === targetMode && modeConfirmed && !modeConflict ? "当前模式已启用" : activeMode ? "切换模式（先回零）" : "启动所选模式"}</ActionButton>}
 
                   </div>
                   <div className="status-mode-stops">
@@ -440,7 +449,7 @@ export function StatusPage({
         <header className="toolbar-modal-title"><strong>进入拖动示教</strong></header>
         <div className="toolbar-modal-content"><p>先按原模式安全停止，再启用六轴零位置刚度、阻尼与重力补偿。机械臂可能因模型误差或负载变化漂移；夹爪释放主动保持，可用手拨动；请托住夹爪中的物体。</p>
           <label className="safety-check"><input type="checkbox" checked={supported} onChange={(e) => setSupported(e.target.checked)} />已支撑机械臂与物体，运动区域安全，允许切换为柔顺模式</label></div>
-        <footer className="toolbar-modal-actions"><ActionButton onClick={() => setConfirmTeaching(false)}>取消</ActionButton><ActionButton disabled={!supported || Boolean(actionBusy) || Boolean(modeBlock)} onClick={() => { setConfirmTeaching(false); onQuickAction?.("teaching"); }}>确认进入拖动示教</ActionButton></footer>
+        <footer className="toolbar-modal-actions"><ActionButton onClick={() => setConfirmTeaching(false)}>取消</ActionButton><ActionButton disabled={!supported || Boolean(startReason) || targetAction.disabled} onClick={() => { setConfirmTeaching(false); onQuickAction?.("teaching"); }}>确认进入拖动示教</ActionButton></footer>
       </section></div>}
       {confirmDisable && <div className="modal-backdrop">
         <section className="toolbar-modal" role="dialog" aria-modal="true" aria-label="解除电机输出确认">
