@@ -1,3 +1,4 @@
+import { useBridgeRecovery } from "./bridgeRecoveryLogic";
 import { terminalPublish } from "./terminalLogLogic";
 import {useOperationNotice} from "./useOperationNotice";
 import { Terminal } from "./Terminal";
@@ -875,10 +876,10 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           controllersInfoSupported: message.controllers_info_supported,
         });
       }
-      if (message.op === "disconnected") {
+      if (message.op === "disconnected" && !nativeDesktop()) {
         setFailedStep("bridge");
         setBridgeUp(false);
-        setError(formatConnectError("Bridge WebSocket 已断开", "bridge"));
+        setError(message.message || "Bridge WebSocket 意外关闭");
         setStage("failed");
       }
     });
@@ -1289,6 +1290,15 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       setBridgeVersionCheck(versionCheck);
       if (nativeMain && versionCheck.status === "mismatch") setVersionDialogOpen(true);
   }
+  const recovery = useBridgeRecovery({
+    bridge, main: nativeMain, connected: stage === "connected", profile, port: effectiveLocalPort,
+    reset: () => { clearConnectionData(); setStage("bridge"); setError(""); },
+    restored: (active, hello, topics) => {
+      acceptSharedSession(active, hello, topics);
+      setProfile(profile); // Keep the preferred port for subsequent manual connections.
+    },
+    failed: reason => { setFailedStep("bridge"); setError(reason); setStage("failed"); },
+  });
   const mainRecovery = useNativeMainRecovery({
     enabled: nativeMain, bridge, reset: clearConnectionData, connected: acceptSharedSession,
   });
@@ -1900,6 +1910,9 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
               <ActionButton type="button" className="ghost" disabled={connectBusy} onClick={() => void openOfflineMotion("groups")}>管理动作组</ActionButton>
             </div>
           </div>
+          {recovery.recovering && <div role="status">正在恢复 Bridge 连接…
+            <ActionButton type="button" onClick={() => { recovery.cancel(); void disconnect(); }}>取消重连</ActionButton>
+          </div>}
           {mainRecovery.pending && <p role="status">正在恢复共享会话…</p>}
           {mainRecovery.error && <div role="alert">{mainRecovery.error}<ActionButton type="button" onClick={mainRecovery.retry}>重试恢复共享会话</ActionButton></div>}
           {openingOffline && <p role="status">正在同步离线配置…</p>}

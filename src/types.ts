@@ -233,6 +233,8 @@ export type MotionArrivalError = {
 };
 
 export type BridgeEnvelope = {
+  split_preview?: boolean;
+  ready?: boolean;
   motor_control?: MotorControlCapabilities;
   motor_control_supported?: boolean;
   control_mode?: MotorDriveMode;

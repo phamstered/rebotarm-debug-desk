@@ -50,6 +50,24 @@ describe("BridgeClient", () => {
     expect(socket.binaryType).toBe("arraybuffer");
   });
 
+  it("isolates a failed consumer while other listeners continue receiving telemetry", async () => {
+    const bridge = new BridgeClient();
+    const connected = bridge.connect(defaultProfile);
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+    socket.message({ op: "hello" });
+    await connected;
+    bridge.onMessage(() => { throw new Error("bad view"); });
+    const healthy = vi.fn();
+    bridge.onMessage(healthy);
+    socket.message({ op: "topic_message", topic: "/camera" });
+    socket.message({ op: "topic_message", topic: "/status" });
+    expect(healthy).toHaveBeenCalledTimes(2);
+    expect(healthy).toHaveBeenLastCalledWith(expect.objectContaining({ topic: "/status" }));
+    expect(socket.readyState).toBe(FakeWebSocket.OPEN);
+    bridge.close();
+  });
+
   it("decodes a binary image envelope without Base64 copying", async () => {
     const metadata = new TextEncoder().encode(JSON.stringify({
       op: "topic_message",

@@ -23,11 +23,11 @@ from test_gripper_motion_ros import MockRobot, WebSocket, wait_for, GRIPPER
 
 
 class BinaryWebSocket(WebSocket):
-    def __init__(self, port):
+    def __init__(self, port, path="/"):
         self.rgbd = []
         self.targets = []
         self.tf_errors = []
-        super().__init__(port)
+        super().__init__(port, path)
 
     def receive(self):
         payload, opcode = b'', None

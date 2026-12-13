@@ -1,6 +1,7 @@
 import type { BridgeEnvelope, ConnectionProfile, NodeDetails, RosGraph, TopicDetails, TopicInfo, NativeMonitorConfig, MonitorHistoryPage } from "./types";
 
 export type BridgeHello = {
+  split_preview?: boolean;
   motor_control_supported?: boolean;
   controllers_info_supported?: boolean;
   rgbd_subscription_id_supported?: boolean;
@@ -19,6 +20,7 @@ type Listener = (message: BridgeEnvelope) => void;
 
 export { decodeBridgeEnvelope } from "./bridgeWireLogic";
 import { decodeBridgeEnvelope } from "./bridgeWireLogic";
+import { terminalPublish } from "./terminalLogLogic";
 import { NativeBridgeTransport } from "./nativeBridgeLogic";
 
 export class BridgeClient {
@@ -26,7 +28,7 @@ export class BridgeClient {
   private native: NativeBridgeTransport | null = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
     ? new NativeBridgeTransport(message => {
       if (message.op === "disconnected") this.resources.clear();
-      this.listeners.forEach(listener => listener(message));
+      this.deliver(message);
     }) : null;
   private socket: WebSocket | null = null;
   // Desktop retains bytes once in Rust; the WebView only coalesces in-flight
@@ -37,6 +39,23 @@ export class BridgeClient {
     string,
     { resolve(message: BridgeEnvelope): void; reject(error: Error): void }
   >();
+
+  private lastListenerError = new WeakMap<Listener, number>();
+
+  private deliver(message: BridgeEnvelope) {
+    for (const listener of this.listeners) {
+      try {
+        listener(message);
+      } catch (reason) {
+        // A broken view must not interrupt other consumers or close a healthy socket.
+        const now = performance.now();
+        if (now - (this.lastListenerError.get(listener) ?? -Infinity) < 5000) continue;
+        this.lastListenerError.set(listener, now);
+        terminalPublish({ source: "Connection", level: "error",
+          message: `Bridge 页面分发失败（${message.op}），${String(reason)}` });
+      }
+    }
+  }
 
   private rejectPending(error: Error) {
     this.pending.forEach(({ reject }) => reject(error));
@@ -79,7 +98,7 @@ export class BridgeClient {
           else pending.resolve(message);
           this.pending.delete(message.request_id);
         }
-        if (message.op !== "resource") this.listeners.forEach((listener) => listener(message));
+        if (message.op !== "resource") this.deliver(message);
         if (!helloResolved && message.op === "hello") {
           finishHello({
             motor_control_supported: message.motor_control_supported,
@@ -95,7 +114,7 @@ export class BridgeClient {
         this.socket = null;
         this.resources.clear();
         this.rejectPending(new Error("Bridge 连接已断开"));
-        if (opened) this.listeners.forEach((listener) => listener({ op: "disconnected" }));
+        if (opened) this.deliver({ op: "disconnected" });
         if (!helloResolved) {
           window.clearTimeout(timer);
           reject(new Error("Bridge 连接在 hello 完成前断开"));

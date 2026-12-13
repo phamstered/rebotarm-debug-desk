@@ -52,7 +52,9 @@ Motor 的 POS_VEL「执行目标并保持」由 Bridge 在 ROS 侧每 20 ms 续�
 - 桌面新建或重连 Bridge 时会在八秒内等待 hello。其他客户端已订阅的 Topic、主动电机反馈和任务广播可能先到；握手期间直接丢弃这些数据。新会话的状态和日志只接收握手完成后的事件。
 - Bridge 订阅默认 JointState Topic 后，收到首帧即视为 ROS 就绪（冒烟）；此前 Monitor / Motor 导航禁用。HardwareStatus 首帧点亮对应状态灯。
 - 首选本地端口被占用时自动选择空闲端口，并在界面显示实际转发端口。
-- 断开连接时关闭 WebSocket、SSH 隧道；电机命令流运行时先请求 DISABLE。断开按钮保持明显；无自动重连。
+- 断开连接时关闭 WebSocket、SSH 隧道；电机命令流运行时先请求 DISABLE。手动断开会终止自动恢复。
+- 安装版与支持独立预览的 Bridge 连接时，图像、RGBD 和跟踪预览使用同一 SSH 隧道的独立 WebSocket。图像堵塞时丢弃未开始发送的帧，图像连接中断时单独重连，Terminal 的 Camera 日志记录原因和恢复时间。旧版 Bridge 兼容单连接。
+- 主连接意外中断时，主窗口在原转发端口最多尝试 12 次，重新获取 Topic、反馈和当前页面的只读订阅。可以点击“取消重连”。原隧道失效时可手动重新连接 Jetson。自动重连不会重新执行运动或回放请求。Terminal 的 Connection 记录接收、解码或页面分发阶段及原始异常。
 - 断开和重新连接时清空上一会话的 Topic 列表与采样、选中项、URDF、JointState、硬件/Agent/Controller 状态、错误及操作反馈；保留连接配置、最近主机、面板布局等用户偏好。
 - Bridge 关闭时拒绝上一会话尚未完成的请求，并忽略旧 WebSocket 延迟到达的数据帧，避免污染新会话。
 - Jetson Bridge 仅监听 `127.0.0.1`，通过 SSH 隧道访问。

@@ -2,6 +2,7 @@
 """Real Bridge RGBD workers with delayed TF and independent clients; domain 216 only."""
 import array
 import collections
+import json
 import os
 import signal
 import socket
@@ -281,6 +282,51 @@ def main(binary):
             assert len(good) >= 12 and not errors, (len(good), errors)
             check_unique(good)
             wait_readers(1)
+            # Split delivery retains the same control session and subscription even
+            # if a reader stops consuming mid-frame and the watchdog closes it.
+            owner = wait_for(connect)
+            payload = json.dumps({'op': 'hello', 'split_preview': True}).encode()
+            mask = os.urandom(4)
+            owner.socket.sendall(bytes([129, 128 | len(payload)]) + mask +
+                                 bytes(value ^ mask[i % 4] for i, value in enumerate(payload)))
+            hello = owner.receive()
+            while hello['op'] != 'hello':
+                hello = owner.receive()
+            path = '/preview/' + hello['preview_key']
+
+            def attach_preview():
+                client = BinaryWebSocket(port, path)
+                clients.append(client)
+                assert client.receive()['op'] == 'preview_attached'
+                return client
+
+            def rejected(path):
+                client = BinaryWebSocket(port, path)
+                clients.append(client)
+                try:
+                    client.receive()
+                except (RuntimeError, ConnectionResetError):
+                    return
+                raise AssertionError('invalid or already active preview credential accepted')
+
+            rejected('/preview/' + '0' * 36)
+            media = attach_preview()
+            rejected(path)
+            media.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
+            subscribe(owner, 'split', 640, 480, target_frame='clock_mount', max_fps=30.)
+            drain(owner, 2.)
+            assert not owner.rgbd
+            media.socket.close()
+            time.sleep(.2)
+            resumed = attach_preview()
+            frame = resumed.receive()
+            assert frame['op'] == 'rgbd_frame' and frame['subscription_id'] == 'split', frame
+            assert frame['tf_ok'] and frame['rgb']['width'] == 640, frame
+            assert not owner.rgbd and owner.request('unsubscribe_rgbd')['op'] == 'unsubscribed_rgbd'
+            assert owner.request('clock_sync_info')['state'] == 'synchronized'
+            owner.socket.close()
+            time.sleep(.2)
+            rejected(path)
             assert process.poll() is None
             print('PASS: 80/120ms delayed TF under continuous input; out-of-order RGBD replay; TF/depth outage grace and recovery; '
                   '30 Hz default preview and explicit 12 Hz profile, unique pairs, independent clients, shared source readers, partial/all-client release, '
