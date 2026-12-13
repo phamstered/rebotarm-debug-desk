@@ -10,6 +10,7 @@ pub mod resources;
 pub mod runtime;
 pub mod subscriptions;
 pub mod tasks;
+mod preview;
 pub mod transport;
 pub mod windows;
 pub mod wire;

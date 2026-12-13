@@ -90,7 +90,7 @@ describe("page session attachment", () => {
   function setup() {
     let context = { epoch: 1, connected: true, profile: defaultProfile, error: null as string | null };
     mocks.invoke.mockImplementation(async (op: string) => { if (op !== "native_bridge_context") throw new Error(`Unexpected ${op}`); return { ...context }; });
-    const client = { attach: vi.fn().mockResolvedValue({ bridge_build_id: "build" }), close: vi.fn(), listTopics: vi.fn().mockResolvedValue([]) };
+    const client = { onMessage: vi.fn(() => () => {}), attach: vi.fn().mockResolvedValue({ bridge_build_id: "build" }), close: vi.fn(), listTopics: vi.fn().mockResolvedValue([]) };
     const handlers = { reset: vi.fn(), profile: vi.fn(), connected: vi.fn(), disconnected: vi.fn() };
     const options = { page: "handeye" as const, bridge: client as unknown as BridgeClient, ...handlers };
     return { client, handlers, options, context };

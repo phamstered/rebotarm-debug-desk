@@ -343,6 +343,12 @@ Gravity ID status（推送或应答）：
 {"op":"gravity_id_status","status":"executing"}
 ```
 
+## 独立图像连接
+
+原生客户端在主连接发送 `{"op":"hello","split_preview":true}`。支持的 Bridge 返回仅在该控制会话有效的随机 UUID `preview_key`，桌面原生层保留密钥，给 WebView 的 hello 仅标记 `split_preview:true`。缺少密钥时沿用原有单连接协议。客户端通过同一 SSH 转发端口打开 `/preview/<preview_key>`，收到 `{"op":"preview_attached"}` 后接收 RCI1、RCD1、RCT1 和 RGBD 文本错误。同一密钥只允许一个活动读取端，未知、过期或重复绑定会被关闭。读取端发送业务消息也会关闭该连接。
+
+所有订阅、取消、资源请求、视觉目标和任务操作都通过主连接。图像连接关闭后，主连接仍持有订阅。原生客户端从 250 ms 起指数退避，最长间隔 5 秒，主连接结束时终止重试。原生 `preview_link` 事件以 `ready` 和 `message` 通知主窗口。图像写入锁忙或内核待发送量超过 128 KiB 时跳过该帧。开始分片后超时会关闭图像连接。主连接和图像连接之间没有跨连接到达顺序保证，RGBD 按订阅令牌隔离迟到帧。
+
 ## RGBD 点云预览（RCD1）
 
 Desk Robot View 通过独立的 `subscribe_rgbd` / `unsubscribe_rgbd` 请求彩色点云预览流。该路径**不**写入 Image 兴趣集合：取消 RGBD 不会取消 Inspector 对同一 Image Topic 的订阅，反之亦然。

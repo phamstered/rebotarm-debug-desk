@@ -5,6 +5,10 @@
 #include "easy_debug_bridge/motor_control.hpp"
 #include "easy_debug_bridge/motor_control_core.hpp"
 #include <boost/beast/core.hpp>
+#include <boost/beast/http.hpp>
+#include <boost/uuid/random_generator.hpp>
+#include <boost/uuid/uuid_io.hpp>
+#include <sys/ioctl.h>
 #include <boost/beast/websocket.hpp>
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
@@ -296,6 +300,27 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
   void run();
   uint64_t id() const { return id_; }
 
+  std::string enable_preview_channel() {
+    std::lock_guard<std::mutex> lock(preview_mutex_);
+    if (preview_key_.empty())
+      preview_key_ = boost::uuids::to_string(boost::uuids::random_generator()());
+    return preview_key_;
+  }
+
+  bool bind_preview(const std::string &key, const std::shared_ptr<WebSocketSession> &channel) {
+    std::lock_guard<std::mutex> lock(preview_mutex_);
+    if (!open_ || key.empty() || key != preview_key_) return false;
+    if (auto previous = preview_.lock(); previous && previous->open_) return false;
+    preview_ = channel;
+    return true;
+  }
+
+  std::shared_ptr<WebSocketSession> preview_channel() {
+    std::lock_guard<std::mutex> lock(preview_mutex_);
+    // Once negotiated, never let an absent preview reader block the command stream.
+    return preview_key_.empty() ? shared_from_this() : preview_.lock();
+  }
+
   bool send(const std::string &payload) {
     std::lock_guard<std::mutex> lock(write_mutex_);
     if (!open_.load()) return false;
@@ -323,7 +348,17 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
 
   bool send_binary(const std::vector<uint8_t> &payload,
                    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max()) {
-    std::lock_guard<std::mutex> lock(write_mutex_);
+    std::unique_lock<std::mutex> lock(write_mutex_, std::defer_lock);
+    if (preview_only_) {
+      // Drop whole frames before the first WebSocket fragment. Never truncate
+      // a message in place: an in-flight timeout closes only this reader.
+      if (!lock.try_lock()) return false;
+      int queued = 0;
+      if (::ioctl(socket_.next_layer().native_handle(), TIOCOUTQ, &queued) == 0 &&
+          queued > 128 * 1024) return false;
+    } else {
+      lock.lock();
+    }
     if (!open_.load() || std::chrono::steady_clock::now() >= deadline) return false;
     const bool preview = deadline != std::chrono::steady_clock::time_point::max();
     deadline = std::min(deadline, std::chrono::steady_clock::now() +
@@ -354,7 +389,11 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
   }
   bool send_image(const std::string &topic, const std::vector<uint8_t> &payload) {
     std::lock_guard<std::mutex> lock(image_mutex_);
-    return image_topics_.count(topic) && send_binary(payload);
+    if (!image_topics_.count(topic)) return false;
+    const auto channel = preview_channel();
+    if (!channel) return false;
+    if (channel.get() == this) return send_binary(payload);
+    return channel->send_binary(payload, std::chrono::steady_clock::now() + std::chrono::milliseconds(250));
   }
 
  private:
@@ -373,6 +412,10 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
   };
   inline static std::atomic<uint64_t> next_id_{1};
   const uint64_t id_ = next_id_++;
+  std::mutex preview_mutex_;
+  std::string preview_key_;
+  std::weak_ptr<WebSocketSession> preview_;
+  bool preview_only_ = false;
   std::mutex image_mutex_;
   std::set<std::string> image_topics_;
   websocket::stream<tcp::socket> socket_;
@@ -537,6 +580,14 @@ class BridgeNode : public rclcpp::Node {
     sessions_.push_back(session);
   }
 
+  bool bind_preview(const std::string &key, const std::shared_ptr<WebSocketSession> &channel) {
+    std::lock_guard<std::mutex> lock(session_mutex_);
+    for (auto &weak : sessions_) {
+      if (auto owner = weak.lock(); owner && owner->bind_preview(key, channel)) return true;
+    }
+    return false;
+  }
+
   void broadcast(const std::string &payload) {
     std::lock_guard<std::mutex> lock(session_mutex_);
     sessions_.erase(
@@ -641,8 +692,10 @@ class BridgeNode : public rclcpp::Node {
         throw std::runtime_error(admission_error);
       }
       if (op == "hello") {
+        const std::string preview = request.get<bool>("split_preview", false)
+            ? ",\"preview_key\":" + json_quote(session->enable_preview_channel()) : "";
         session->send(std::string("{\"op\":\"hello\",\"bridge_version\":\"") +
-                     EASY_DEBUG_BRIDGE_VERSION + "\",\"bridge_build_id\":\"" +
+                     EASY_DEBUG_BRIDGE_VERSION + "\"" + preview + ",\"bridge_build_id\":\"" +
                      EASY_DEBUG_BRIDGE_BUILD_ID + "\",\"ros_distro\":\"humble\",\"motion_observation_supported\":true,\"gravity_task_supported\":true,\"rgbd_subscription_id_supported\":true,\"controllers_info_supported\":" +
                      (controller_registry_->supported() ? "true" : "false") +
                      ",\"motor_control_supported\":" + (motor_control_->supported() ? "true" : "false") +
@@ -1680,7 +1733,7 @@ class BridgeNode : public rclcpp::Node {
     std::mutex publish_mutex;
     std::thread worker, tracking_worker;
     std::chrono::steady_clock::time_point last_claim{};
-    std::chrono::steady_clock::time_point last_success{};
+    std::chrono::steady_clock::time_point last_valid_pair{};
     std::mutex mutex;
   };
 
@@ -1957,7 +2010,7 @@ class BridgeNode : public rclcpp::Node {
                                const std::string &error,
                                bool is_tf_error, bool immediate = false) {
     const auto steady = std::chrono::steady_clock::now();
-    const auto last_good = session->last_success.time_since_epoch().count() ? session->last_success : session->started;
+    const auto last_good = session->last_valid_pair.time_since_epoch().count() ? session->last_valid_pair : session->started;
     if (!immediate && steady - last_good < std::chrono::milliseconds(500)) return;
     if (!session->last_error.empty() && immediate == session->last_error_immediate &&
         (error == session->last_error || steady - session->last_error_at < std::chrono::seconds(1))) return;
@@ -1976,7 +2029,8 @@ class BridgeNode : public rclcpp::Node {
         << ",\"depth_topic\":" << json_quote(session->depth_topic)
         << ",\"camera_info_topic\":" << json_quote(session->camera_info_topic) << "}";
     std::lock_guard<std::mutex> publish(session->publish_mutex);
-    if (session->active.load() && ws->send(out.str())) {
+    const auto channel = ws->preview_channel();
+    if (session->active.load() && channel && channel->send(out.str())) {
       session->last_error = error; session->last_error_at = steady;
       session->last_error_immediate = immediate;
     }
@@ -2162,7 +2216,12 @@ class BridgeNode : public rclcpp::Node {
     if (!session->active.load()) return;
     const auto send_sync = clock_snapshot();
     if (!send_sync.healthy() || send_sync.generation != sync.generation) return;
-    if (!ws->send_binary(frame, send_deadline)) return;
+    // A slow reader does not invalidate the camera pair. Only successful
+    // delivery below is allowed to replace the selectable pick snapshot.
+    session->last_valid_pair = std::chrono::steady_clock::now();
+    session->last_error.clear();
+    const auto channel = ws->preview_channel();
+    if (!channel || !channel->send_binary(frame, send_deadline)) return;
     {std::lock_guard<std::mutex> lock(session->mutex);
       session->pick_boxes=std::move(pick_boxes);session->pick_stamp=oldest_stamp;session->pick_generation=sync.generation;session->pick_sequence=session->object_frame_seq;
       session->pick_source_frame=source_frame;session->pick_rgb_stamp=image_stamp(*rgb);session->pick_depth_stamp=image_stamp(*depth);
@@ -2176,8 +2235,6 @@ class BridgeNode : public rclcpp::Node {
       seed.source_frame=source_frame;seed.target_frame=session->target_frame;seed.subscription=session->subscription_id;
       seed.camera_to_base=session->pick_transform;seed.stamp_ns=session->pick_rgb_stamp;seed.depth_stamp_ns=session->pick_depth_stamp;seed.generation=sync.generation;
     }
-    session->last_success = std::chrono::steady_clock::now();
-    session->last_error.clear();
   }
 
   void try_emit_rgb_target(const std::shared_ptr<RgbdSession> &s) {
@@ -2334,8 +2391,9 @@ class BridgeNode : public rclcpp::Node {
         ",\"data_length\":" + std::to_string(r.data.size()) +
         "},\"data_length\":" + std::to_string(r.data.size()) + "}";
     std::lock_guard<std::mutex> publish(s->publish_mutex);
-    if (s->active)
-      ws->send_binary(easy_debug_bridge::binary_payload_frame(metadata, r.data, 'T'),
+    const auto channel = ws->preview_channel();
+    if (s->active && channel)
+      channel->send_binary(easy_debug_bridge::binary_payload_frame(metadata, r.data, 'T'),
                       steady + std::chrono::milliseconds(100));
   }
 
@@ -2477,7 +2535,12 @@ class BridgeNode : public rclcpp::Node {
 void WebSocketSession::run() {
   beast::error_code error;
   socket_.set_option(websocket::stream_base::timeout::suggested(beast::role_type::server));
-  socket_.accept(error);
+  beast::flat_buffer handshake;
+  beast::http::request<beast::http::empty_body> request;
+  beast::http::read(socket_.next_layer(), handshake, request, error);
+  if (error || !websocket::is_upgrade(request)) return;
+  preview_only_ = request.target().starts_with("/preview/");
+  socket_.accept(request, error);
   if (error) return;
   // Synchronous Beast writes must not pin an executor worker indefinitely when
   // one preview client stops reading. Other RGBD clients have separate workers.
@@ -2505,14 +2568,37 @@ void WebSocketSession::run() {
       }
     }
   });
-  bridge_->add_session(shared_from_this());
+  if (preview_only_) {
+    // No motor callbacks, topic broadcast membership or command dispatch.
+    // Serialise the ACK ahead of the first preview without taking the owner write lock.
+    std::unique_lock<std::mutex> lock(write_mutex_);
+    const auto key = std::string(request.target().substr(9));
+    if (key.size() != 36 || !bridge_->bind_preview(key, shared_from_this())) {
+      open_.store(false);
+      return;
+    }
+    WriteDeadline lease(*this, std::chrono::steady_clock::now() + std::chrono::seconds(2));
+    socket_.text(true);
+    socket_.write(asio::buffer(std::string(R"({"op":"preview_attached"})")), error);
+    if (error) { open_.store(false); return; }
+  } else {
+    bridge_->add_session(shared_from_this());
+  }
   while (open_.load() && rclcpp::ok()) {
     beast::flat_buffer buffer;
     socket_.read(buffer, error);
-    if (error) break;
+    if (error || preview_only_) break;
     bridge_->handle(shared_from_this(), beast::buffers_to_string(buffer.data()));
   }
   open_.store(false);
+  if (preview_only_) return;
+  {
+    std::lock_guard<std::mutex> lock(preview_mutex_);
+    if (auto channel = preview_.lock()) {
+      channel->open_.store(false);
+      ::shutdown(channel->socket_.next_layer().native_handle(), SHUT_RDWR);
+    }
+  }
   bridge_->remove_session(id());
 }
 

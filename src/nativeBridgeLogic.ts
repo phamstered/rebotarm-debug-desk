@@ -67,18 +67,22 @@ export class NativeBridgeTransport {
   }
 
   private async pump(attachment: NativeAttachment, generation: number) {
+    let phase = "原生接收";
     try {
       while (generation === this.generation) {
+        phase = "原生接收";
         const started = performance.now();
         const bytes = await this.ipc<ArrayBuffer>("native_bridge_next", { attachment });
         if (generation !== this.generation) return;
+        phase = "帧解码";
         const message = decodeNativeFrame(bytes, started);
+        phase = "页面分发";
         if (message) this.emit(message);
       }
     } catch (error) {
       if (generation !== this.generation) return;
       this.close();
-      this.emit({ op: "disconnected", message: String(error) });
+      this.emit({ op: "disconnected", message: `Bridge ${phase}失败，${String(error)}` });
     }
   }
 

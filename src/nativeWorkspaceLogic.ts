@@ -163,10 +163,16 @@ export function useNativePageSession(options: {
         if (pending && !disposed) void refresh();
       }
     };
+    const stopPull = bridge.onMessage(message => {
+      if (message.op !== "disconnected" || disposed) return;
+      epoch = undefined;
+      callbacks.current.disconnected(message.message || "页面 Bridge 已断开");
+      void refresh();
+    });
     void listen("native-session-changed", () => void refresh()).then(stop => {
       if (disposed) stop(); else { unlisten = stop; void refresh(); }
     }).catch(reason => { if (!disposed) callbacks.current.disconnected(String(reason)); });
-    return () => { disposed = true; sequence++; unlisten?.(); bridge.close(); };
+    return () => { disposed = true; sequence++; stopPull(); unlisten?.(); bridge.close(); };
   }, [options.page, options.bridge]);
 }
 

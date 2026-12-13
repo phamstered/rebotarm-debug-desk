@@ -1,4 +1,4 @@
-//! One native upstream WebSocket; no WebView timers or broadcasts on this path.
+//! Native control WebSocket with optional preview channel; no WebView timers or broadcasts on this path.
 use super::command_queue::{CommandQueue, SendPermit};
 use super::wire::{WireFrame, MAX_FRAME_BYTES};
 use futures_util::{SinkExt, StreamExt};
@@ -60,11 +60,12 @@ fn urgent_command(message: &Value) -> bool {
     ) || super::motor_command::disable(message)
 }
 
-fn message_frame(message: Message) -> Result<Option<WireFrame>, String> {
+pub(super) fn message_frame(message: Message) -> Result<Option<WireFrame>, String> {
     match message {
         Message::Text(text) => WireFrame::parse(Arc::from(text.as_bytes()), false).map(Some),
         Message::Binary(bytes) => WireFrame::parse(Arc::from(bytes.as_ref()), true).map(Some),
-        Message::Close(_) => Err("Bridge WebSocket 已断开".into()),
+        Message::Close(Some(frame)) => Err(format!("WebSocket 关闭 {} {}", frame.code, frame.reason)),
+        Message::Close(None) => Err("WebSocket 已关闭，未提供原因".into()),
         _ => Ok(None),
     }
 }
@@ -122,9 +123,9 @@ impl Transport {
         .await
         .map_err(|_| "Bridge WebSocket 连接超时".to_string())?
         .map_err(|e| format!("Bridge WebSocket 连接失败：{e}"))?;
-        let hello = tokio::time::timeout(Duration::from_secs(8), async {
+        let mut hello = tokio::time::timeout(Duration::from_secs(8), async {
             socket
-                .send(Message::Text("{\"op\":\"hello\"}".into()))
+                .send(Message::Text("{\"op\":\"hello\",\"split_preview\":true}".into()))
                 .await
                 .map_err(|e| e.to_string())?;
             loop {
@@ -148,6 +149,15 @@ impl Transport {
         let (normal_tx, mut normal_rx) = mpsc::channel::<Outbound>(64);
         let (urgent_tx, mut urgent_rx) = mpsc::channel::<Outbound>(16);
         let (stop, mut reader_stop) = watch::channel(false);
+        if let Some(key) = hello.metadata.as_object_mut().and_then(|body| body.remove("preview_key")) {
+            let key = key.as_str().filter(|s| {
+                s.len() == 36 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+            }).ok_or("Bridge 图像通道标识无效")?;
+            // Keep the binding credential private to the native socket pair.
+            hello.metadata["split_preview"] = Value::Bool(true);
+            hello.bytes = hello.metadata.to_string().into_bytes().into();
+            tokio::spawn(super::preview::receive(port, key.into(), events.clone(), reader_stop.clone()));
+        }
         let mut writer_stop = reader_stop.clone();
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let writer_pending = pending.clone();
@@ -410,6 +420,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn preview_reconnect_does_not_replay_or_disconnect_control() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let mut control = accept_async(listener.accept().await.unwrap().0).await.unwrap();
+            let hello = control.next().await.unwrap().unwrap();
+            assert!(hello.into_text().unwrap().contains("split_preview"));
+            let key = "11223344-5566-7788-99aa-bbccddeeff00";
+            control.send(Message::Text(json!({"op":"hello","preview_key":key}).to_string().into())).await.unwrap();
+            let mut first = accept_async(listener.accept().await.unwrap().0).await.unwrap();
+            let ack = Message::Text(json!({"op":"preview_attached"}).to_string().into());
+            first.send(ack.clone()).await.unwrap();
+            // A bogus command on the preview socket must never reach the control reader.
+            first.send(Message::Text(json!({"op":"trajectory_command"}).to_string().into())).await.unwrap();
+            let mut second = accept_async(listener.accept().await.unwrap().0).await.unwrap();
+            second.send(ack).await.unwrap();
+            second.send(Message::Text(json!({"op":"rgbd_frame","tf_ok":false}).to_string().into())).await.unwrap();
+            let request = control.next().await.unwrap().unwrap().into_text().unwrap();
+            let request: Value = serde_json::from_str(&request).unwrap();
+            assert_eq!(request["op"], "topics");
+            control.send(Message::Text(request.to_string().into())).await.unwrap();
+            assert!(second.next().await.is_none_or(|msg| msg.is_err() || msg.unwrap().is_close()));
+        });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let transport = Transport::connect(port, 7, Arc::new(move |ev| tx.send(ev).unwrap()),
+            Arc::new(|reason| panic!("unexpected control loss {reason}"))).await.unwrap();
+        assert!(transport.hello.metadata.get("preview_key").is_none());
+        assert!(!String::from_utf8_lossy(&transport.hello.bytes).contains("11223344"));
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let failure = rx.recv().await.unwrap();
+            assert_eq!(failure.op(), "preview_link");
+            assert_eq!(failure.metadata["ready"], false);
+            assert_eq!(rx.recv().await.unwrap().metadata["ready"], true);
+            assert_eq!(rx.recv().await.unwrap().op(), "rgbd_frame");
+            let reply = transport.request(json!({"op":"topics"}), Duration::from_secs(1)).await.unwrap();
+            assert_eq!(reply.op(), "topics");
+            transport.close();
+            server.await.unwrap();
+        }).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn hello_skips_early_broadcasts_without_forwarding_or_replaying_them() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -426,7 +478,7 @@ mod tests {
             }
             assert_eq!(
                 socket.next().await.unwrap().unwrap().into_text().unwrap(),
-                r#"{"op":"hello"}"#
+                r#"{"op":"hello","split_preview":true}"#
             );
             for value in [
                 json!({"op":"motor_control_status","motor_control":{"supported":true,"fresh":true}}),
@@ -565,7 +617,7 @@ mod tests {
             let mut socket = accept_async(tcp).await.unwrap();
             assert_eq!(
                 socket.next().await.unwrap().unwrap().into_text().unwrap(),
-                "{\"op\":\"hello\"}"
+                "{\"op\":\"hello\",\"split_preview\":true}"
             );
             socket
                 .send(Message::Text(

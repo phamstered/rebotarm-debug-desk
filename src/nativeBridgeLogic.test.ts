@@ -112,6 +112,8 @@ describe("native Bridge window adapter", () => {
     const h = harness(); await h.native.connect(18765);
     h.pulls[0].resolve(new ArrayBuffer(3));
     await vi.waitFor(() => expect(h.emitted.some(m => m.op === "disconnected")).toBe(true));
+    expect(h.emitted.at(-1)?.message).toContain("帧解码失败");
+    expect(h.emitted.at(-1)?.message).toContain("帧头不完整");
     expect(h.pulls).toHaveLength(1);
     expect(() => h.native.send({ op: "topics" })).toThrow("尚未连接");
   });

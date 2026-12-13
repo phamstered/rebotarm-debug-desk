@@ -1420,6 +1420,8 @@ fn route(core: &mut Core, frame: WireFrame, at: u64) {
     }
     let recipients = if frame.op() == "topic_message" {
         core.subscriptions.recipients(topic.unwrap_or(""))
+    } else if frame.op() == "preview_link" {
+        core.clients.keys().filter(|window| window.label == "main").cloned().collect()
     } else if matches!(frame.op(), "rgbd_frame" | "visual_target_frame") {
         core.rgbd_owner.iter().cloned().collect()
     } else {
@@ -1441,6 +1443,7 @@ fn enqueue(client: &mut Client, epoch: u64, frame: WireFrame, at: u64, static_to
         "rgbd_frame"
         | "motor_control_status"
         | "visual_target_frame"
+        | "preview_link"
         | "native_position_info_changed"
         | "native_visual_pick_changed" => Some(frame.op().to_string()),
         _ => None,
