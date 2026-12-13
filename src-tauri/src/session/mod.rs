@@ -11,6 +11,7 @@ pub mod runtime;
 pub mod subscriptions;
 pub mod tasks;
 mod preview;
+mod resource_transport;
 pub mod transport;
 pub mod windows;
 pub mod wire;

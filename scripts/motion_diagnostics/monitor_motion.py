@@ -22,11 +22,14 @@ JOINTS = [f"joint{i}" for i in range(1, 7)]
 TERMINAL = (4, 5, 6)
 TOPICS = {
     "command": "/stm32/joint_commands", "joint": "/stm32/joint_states",
+    "command_masked": "/stm32/joint_commands_masked",
+    "command_v2": "/stm32/joint_commands_v2",
     "hardware": "/stm32/status", "controller": "/arm_trajectory_controller/controller_state",
     "plan": "/display_planned_path", "move_status": "/move_action/_action/status",
     "trajectory_status": "/arm_trajectory_controller/follow_joint_trajectory/_action/status",
     "move_feedback": "/move_action/_action/feedback", "log": "/rosout",
 }
+COMMANDS = ("command", "command_masked", "command_v2")
 
 
 def seconds(stamp):
@@ -53,9 +56,11 @@ def percentile(values, fraction):
 
 
 def cadence(times):
-    dt = [(b-a)*1000 for a, b in zip(times, times[1:])]
+    dt = sorted(round((b-a)*1000, 6) for a, b in zip(times, times[1:]))
+    def rank(p):
+        return dt[math.ceil(p*len(dt)/100)-1] if dt else None
     return {"count": len(times), "median_ms": statistics.median(dt) if dt else None,
-            "p99_ms": percentile(dt, .99), "max_ms": max(dt, default=None),
+            "p50_ms": rank(50), "p95_ms": rank(95), "p99_ms": rank(99), "max_ms": max(dt, default=None),
             "gaps_over_20ms": sum(v > 20 for v in dt), "gaps_over_50ms": sum(v > 50 for v in dt),
             "non_increasing": sum(v <= 0 for v in dt)}
 
@@ -162,7 +167,11 @@ class Stats:
         self.command_velocity_max = 0.
         self.moving_reference_samples = 0
         self.command_count = 0
-        self.sequence = {}
+        self.command_streams = {}
+        self.last_writers = []
+        self.return_since = None
+        self.command_anomalies = Counter()
+        self.examples = []
         self.sequence_gaps = self.sequence_backward = 0
         self.sequence_unattributed = 0
         self.sequence_attributed = 0
@@ -172,19 +181,78 @@ class Stats:
         self.max_kp = [0.]*6
         self.max_kd = [0.]*6
 
+    def check_return(self, t):
+        if self.return_since is None:
+            return
+        start, key = self.return_since
+        self.return_since = None
+        gap = round((t-start)*1000, 6)
+        if gap > 100:
+            self.command_anomalies["return_gap"] += 1
+            if len(self.examples) < 20:
+                self.examples.append({"kind": "return_gap", "stream": key, "at_s": start, "gap_ms": gap})
+
+    def command_key(self, kind, gid, data, t):
+        # Separate DDS writers and V2 sessions even when their sequences happen to match.
+        key = kind + ":" + gid
+        attributed = gid not in ("", "unknown", "unavailable") and bool(gid.strip("0"))
+        if kind == "command_v2":
+            identity = [data.get(k) for k in ("boot_id", "control_epoch", "source_id", "lease_id")]
+            key += ":" + ":".join(str(i) for i in identity)
+            attributed = attributed or all(type(i) is int and i > 0 for i in identity)
+        stream = self.command_streams.setdefault(key, {
+            "attributed": attributed, "first": None, "last": None, "missing": 0, "non_forward": 0, "wraps": 0})
+        seq = data.get("sequence")
+        if not attributed or type(seq) is not int or not 0 < seq < 2**32:
+            self.sequence_unattributed += 1
+        else:
+            self.sequence_attributed += 1
+            if stream["first"] is None:
+                stream["first"] = stream["last"] = seq
+            else:
+                delta = (seq-stream["last"]) & 0xffffffff
+                if 0 < delta < 0x80000000:
+                    wrap = int(seq < stream["last"])
+                    stream["wraps"] += wrap
+                    stream["missing"] += delta-1-wrap  # zero is reserved
+                    self.sequence_gaps += delta-1-wrap
+                    stream["last"] = seq
+                else:
+                    stream["non_forward"] += 1
+                    self.sequence_backward += 1
+        self.check_return(t)
+        mode = data.get("mode")
+        if kind != "command_v2" and mode == 2:
+            self.return_since = (t, key)
+        if mode not in (0, 1, 2) or not attributed:
+            self.last_writers.clear()
+        elif self.last_writers and self.last_writers[-1][1] == key:
+            self.last_writers[-1] = (t, key)
+        else:
+            # A -> B -> A within 100 ms is stronger evidence than a publisher
+            # graph snapshot or a single handover. It is still only an observation.
+            if len(self.last_writers) == 2:
+                (start, a), (mid, b) = self.last_writers
+                if a == key and a != b and start <= mid <= t and round(t-start, 9) <= .1:
+                    self.command_anomalies["interleave"] += 1
+                    if len(self.examples) < 20:
+                        self.examples.append({"kind": "interleave", "stream": key, "at_s": start, "other": b})
+            self.last_writers = self.last_writers[-1:] + [(t, key)]
+        return key
+
     def add(self, event):
         kind, t, data = event.get("kind"), event["t"], event.get("data", {})
         if kind not in TOPICS:
             return
-        gid = event.get("publisher_gid", "unknown")
+        gid = str(event.get("publisher_gid") or "unknown")
         # Cadence is per publisher: do not mix independent writers' sequences/times.
-        key = kind + ":" + gid
+        key = self.command_key(kind, gid, data, t) if kind in COMMANDS else kind + ":" + gid
         self.times[key].append(t)
         stamp = data.get("header", {}).get("stamp")
         if stamp and seconds(stamp) != 0:
             self.source_times[key].append(seconds(stamp))
         self.publishers[kind][gid] += 1
-        if kind == "command":
+        if kind in ("command", "command_masked"):
             v = data.get("velocity", [])[:6]
             if len(v) != 6 or not finite(v):
                 self.invalid_vectors += 1
@@ -195,19 +263,6 @@ class Stats:
                 for i, x in enumerate(data.get(field, [])[:6]):
                     if finite([x]):
                         dest[i] = max(dest[i], abs(x))
-            seq = data.get("sequence")
-            attributed = bool(gid) and gid != "unavailable" and gid != "unknown"
-            self.sequence_unattributed += not attributed
-            self.sequence_attributed += attributed
-            if attributed and isinstance(seq, int) and gid in self.sequence:
-                delta = (seq-self.sequence[gid]) & 0xffffffff
-                if 1 < delta < 0x80000000:
-                    # Firmware reserves sequence 0 and skips it on wrap.
-                    self.sequence_gaps += delta-1-int(seq < self.sequence[gid])
-                elif delta == 0 or delta >= 0x80000000:
-                    self.sequence_backward += 1
-            if attributed and isinstance(seq, int):
-                self.sequence[gid] = seq
         elif kind == "controller":
             names = data.get("joint_names", [])
             if len(set(names)) != len(names):
@@ -238,11 +293,14 @@ class Stats:
         return {"receive_cadence": {k: cadence(v) for k, v in self.times.items()},
                 "source_stamp_cadence": {k: cadence(v) for k, v in self.source_times.items()},
                 "publishers": {k: dict(v) for k, v in self.publishers.items()},
+                "command_streams": self.command_streams,
+                "command_anomalies": dict(self.command_anomalies), "command_examples": self.examples,
                 "tracking": {j: {"samples": len(v), "rms_error_rad": math.sqrt(sum(x*x for x in v)/len(v)) if v else None,
                                  "p99_abs_error_rad": percentile(list(map(abs, v)), .99), "max_abs_error_rad": max(map(abs, v), default=None),
                                  "max_desired_velocity": max(map(abs, self.desired_velocity[j]), default=None),
                                  "max_actual_velocity": max(map(abs, self.actual_velocity[j]), default=None)} for j, v in self.errors.items()},
-                "command_samples": self.command_count, "command_max_abs_velocity": self.command_velocity_max,
+                "command_samples": self.command_count + sum(self.publishers.get("command_v2", {}).values()),
+                "command_max_abs_velocity": self.command_velocity_max if self.command_count else None,
                 "moving_reference_samples": self.moving_reference_samples, "max_kp": self.max_kp, "max_kd": self.max_kd,
                 "sequence_missing_observed": self.sequence_gaps if self.sequence_attributed else None,
                 "sequence_non_forward": self.sequence_backward if self.sequence_attributed else None,
@@ -292,32 +350,53 @@ def analyze(directory):
         index = bisect.bisect_right(starts, e["t"])-1
         if index >= 0 and e["t"] <= (windows[index]["end_s"] if windows[index]["end_s"] is not None else last_t):
             stats[index].add(e)
+    overall.check_return(last_t)  # include a trailing interruption only while other events prove recording continued
     summary = {"schema_version": 1, "metadata": meta, "invalid_lines": errors["invalid_lines"],
                "duration_s": last_t, "overall": overall.report(), "trajectories": plans,
                "motions": [{**w, "complete_window": w["end_s"] is not None, "metrics": s.report()} for w, s in zip(windows, stats)]}
     findings = []
     counts = summary["overall"]["publishers"]
-    for kind in ("command", "joint", "hardware", "controller"):
+    if not any(counts.get(k) for k in COMMANDS):
+        findings.append("缺少命令数据，无法判断发送间隔或指令来源。")
+    for kind in ("joint", "hardware", "controller"):
         if not counts.get(kind):
             findings.append(f"缺少 {kind} 数据，相关结论不可用；检查 ROS_DOMAIN_ID、Topic 与 QoS。")
     if not windows:
         findings.append("没有完整捕获开始的 MoveGroup 运动；本报告可能仅覆盖静止或中途启动采集，不能解释运动抖动。")
     for w, stat in zip(windows, stats):
         r = stat.report()
-        if r["moving_reference_samples"] and r["command_samples"] and r["command_max_abs_velocity"] < 1e-8:
+        if (r["moving_reference_samples"] and r["command_samples"] and "command_v2" not in r["publishers"]
+                and r["command_max_abs_velocity"] < 1e-8):
             findings.append(f"运动 {w['goal_id'][:8]}：参考速度非零，但采到的 STM32 目标速度全部为零；检查速度前馈通道。此处为窗口统计，仍需对齐原始时间轴确认。")
     if meta.get("writer_dropped", 0) or meta.get("writer_error") or meta.get("capture_error") or errors["invalid_lines"] or not meta.get("finalized"):
         findings.append("采集不完整/存在丢样或异常行；不能把缺失样本直接解释为控制器断流。")
     if summary["overall"]["sequence_missing_observed"]:
         findings.append("接收侧发现 sequence 跳号；BEST_EFFORT 丢包、采集延迟或发送端均可能导致，不能直接认定 STM32 也丢包。")
     if summary["overall"]["sequence_unattributed_samples"]:
-        findings.append("当前 rclpy 未提供逐帧发布者 GID：未归属指令不计算 sequence 跳号；unavailable 下的间隔可能混有多个发布者，发布端身份/QoS 见 graph 原始事件。")
+        findings.append("缺少有效序号或发布者身份的指令不计算跳号，未归属间隔可能混有多个发布者。请结合 graph 原始事件。")
+    anomalies = summary["overall"]["command_anomalies"]
+    if anomalies.get("return_gap"):
+        findings.append(f"RETURN 后有 {anomalies['return_gap']} 处接收空窗超过 100 ms。不能推断固件已经 HOLD、关闭输出或回零。")
+    if anomalies.get("interleave"):
+        findings.append(f"发现 {anomalies['interleave']} 组不同命令流交错，复核写入源互斥。不能推断 MCU 同时接受了多个来源。")
     findings.append("接收间隔包含 DDS/调度/采集开销；源时间仅做同发布者间隔统计，不跨 MCU 与 Jetson 时钟直接相减。")
     findings.append("TOTG 中间采样点与结点加速度差分不等于逐点停顿或连续 jerk 上界；此报告不自动调整增益/速度。")
     summary["findings"] = findings
     (directory/"summary.json").write_text(json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False)+"\n")
     lines = ["# 运动监控报告", "", f"采集时长：{last_t:.2f} s；运动窗口：{len(windows)}；异常行：{errors['invalid_lines']}", "", "## 观察与边界", ""]
     lines += ["- " + x for x in findings]
+    lines += ["", "## 命令流时序（毫秒）", "", "|命令流|时钟|样本|P50|P95|P99|最大|>50 ms|跳号 / 非递增 / 回绕|",
+              "|---|---|---:|---:|---:|---:|---:|---:|---|"]
+    for key, stream in summary["overall"]["command_streams"].items():
+        seq = " / ".join(str(stream[k]) for k in ("missing", "non_forward", "wraps")) if stream["first"] is not None else "未知"
+        for source, clock in (("receive_cadence", "接收"), ("source_stamp_cadence", "源戳")):
+            c = summary["overall"][source].get(key)
+            if c:
+                values = "|".join(f"{c[k]:.3f}" if c[k] is not None else "—" for k in ("p50_ms", "p95_ms", "p99_ms", "max_ms"))
+                lines.append(f"|{key}|{clock}|{c['count']}|{values}|{c['gaps_over_50ms']}|{seq if clock == '接收' else '—'}|")
+    for item in summary["overall"]["command_examples"]:
+        detail = f"RETURN 后空窗 {item['gap_ms']:.3f} ms" if item["kind"] == "return_gap" else f"交错来源 {item['other']}"
+        lines.append(f"\n- {item['at_s']:.6f} s · {item['stream']} · {detail}")
     lines += ["", "## 规划轨迹", "", "|来源/Goal|点数|时长 s|最大速度 rad/s|内部全关节停点|", "|---|---:|---:|---:|---:|"]
     for p in plans:
         m = p["planned"]
@@ -339,7 +418,7 @@ def capture(args):
     from rosidl_runtime_py.convert import message_to_ordereddict
     from action_msgs.msg import GoalStatusArray
     from control_msgs.msg import JointTrajectoryControllerState
-    from microros_stm32h723_bridge.msg import JointCommand, HardwareStatus
+    from microros_stm32h723_bridge import msg as motor_msgs
     from moveit_msgs.action import MoveGroup
     from moveit_msgs.msg import DisplayTrajectory
     from rcl_interfaces.msg import Log
@@ -407,10 +486,14 @@ def capture(args):
 
     fast = QoSProfile(depth=200, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
     latched = QoSProfile(depth=20, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
-    classes = {"command": JointCommand, "joint": JointState, "hardware": HardwareStatus,
+    classes = {"command": motor_msgs.JointCommand, "joint": JointState, "hardware": motor_msgs.HardwareStatus,
                "controller": JointTrajectoryControllerState, "plan": DisplayTrajectory,
                "move_status": GoalStatusArray, "trajectory_status": GoalStatusArray,
                "move_feedback": MoveGroup.Impl.FeedbackMessage, "log": Log}
+    for kind, name in (("command_masked", "JointCommandMasked"), ("command_v2", "JointCommandV2")):
+        if hasattr(motor_msgs, name):
+            classes[kind] = getattr(motor_msgs, name)
+    meta["command_subscriptions"] = [kind for kind in COMMANDS if kind in classes]
     for kind, cls in classes.items():
         subscriptions.append(node.create_subscription(cls, TOPICS[kind], callback(kind), latched if kind.endswith("status") else fast))
 
@@ -446,7 +529,7 @@ def capture(args):
             f.add_done_callback(done)
 
     print(f"OUTPUT={directory.resolve()}\n只读采集已启动；等待 Topic 发现。Ctrl+C 仅停止采集，不会停止机械臂。", flush=True)
-    print("请等待 samples 中 command/joint/hardware/controller 均有数据后，再执行运动。", flush=True)
+    print("请等待 samples 中当前模式的命令流与 joint/hardware/controller 均有数据后，再执行运动。", flush=True)
     timer = node.create_timer(5, snapshot)
     progress = node.create_timer(5, lambda: print(f"{(time.monotonic_ns()-start)/1e9:.0f}s samples={dict(seen)} dropped={writer.dropped}", flush=True))
     reason = "duration"

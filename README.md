@@ -70,7 +70,7 @@ Controller 列表通过 Bridge 的常驻 ROS 客户端查询，与运动健康�
 
 动作组用时间轴编排已保存位置的姿态快照、过渡时长和停留，支持独立保存、修改和删除。Jetson Bridge 先准备到首姿态，再逐段 MoveIt 规划执行与实际停稳确认，支持段间暂停和整组取消；桌面端不使用定时器派发下一段。名义时间轴不包含准备、规划及停稳的额外耗时。详见 [基本功能](docs/basic-features.md#motion-动作组)。
 
-Motion 的 Robot View 在同一连接内保留已加载场景和 128 MiB 资源缓存，隐藏时暂停渲染并取消未完成加载；资源使用二进制传输（兼容旧 Base64）。安装版通过同一 SSH 隧道的独立 WebSocket 接收图像和 RGBD。图像连接中断时单独恢复，主连接意外断开时只通过原隧道尝试恢复会话和只读订阅。Inspector 隐藏时释放图像订阅。RGBD 仅在 Motion → Robot View、窗口可见且实时显示开启时订阅；切到姿态库或其他页即释放当前客户端兴趣。断开重连后重新获取资源，详见 [架构](docs/architecture.md#urdf-assets)。
+Motion 的 Robot View 在同一连接内保留已加载场景和 128 MiB 资源缓存，隐藏时暂停渲染并取消未完成加载；资源使用二进制传输（兼容旧 Base64）。安装版通过同一 SSH 隧道的独立 WebSocket 接收图像和 RGBD。图像连接中断时单独恢复，主连接意外断开时只通过原隧道尝试恢复会话和只读订阅。Inspector 隐藏时释放自己的订阅。新版本的安装客户端按需为模型资源打开独立连接，与图像、控制通道共用 SSH 隧道。RGBD 仅在 Motion → Robot View、窗口可见且实时显示开启时订阅；切到姿态库或其他页即释放当前客户端兴趣。断开重连后重新获取资源，详见 [架构](docs/architecture.md#urdf-assets)。
 
 行为细节与单元测试矩阵见 [docs/basic-features.md](docs/basic-features.md)；连接补充见 [docs/connect.md](docs/connect.md)。
 
@@ -151,6 +151,8 @@ JointState topic: /stm32/joint_states             # 内置默认，界面不编�
 左臂腕部 RGBD 点云默认订阅 `/cameras/left_arm/wrist/`；一键 RealSense 依赖 ROS 栈中已安装的 `rebotarm_gazebo/left_wrist_camera.launch.py`，由它启用深度对齐、帧同步和连接到机器人模型的相机 TF。更换相机或多相机部署时可在连接配置中修改 RGBD Topic。 RGBD 预览使用独立 ROS Context / DDS participant、接收 executor 与每会话处理线程，按采集时刻等待 TF 并丢弃过期帧；桌面以订阅令牌隔离旧流，停流后最长 500 ms 隐藏旧点云。
 
 ## 验证
+
+运行 `npm run bridge:baseline` 清点 12 类功能入口，生成 HTML 报告。通过实际转发端口可测只读查询和 RGBD 时延。详见[回归基线与测量](docs/bridge-baseline.md)。
 
 功能变更须先跑全量单元测试，再执行桌面端构建：
 

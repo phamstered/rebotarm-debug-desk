@@ -90,6 +90,32 @@ describe("saved MoveIt motion", () => {
     expect(result.current.busy).toBe(false);
     unmount();
   });
+  it("releases only the Motion gripper consumer on model loss and ignores obsolete subscribe failures", async () => {
+    native.enabled = true;
+    let listener: (m: BridgeEnvelope) => void = () => {};
+    let supported = true;
+    let fail!: (reason: Error) => void;
+    const request = vi.fn(async (m: BridgeEnvelope, _timeout?: number, _signal?: AbortSignal, _consumer?: string): Promise<BridgeEnvelope> => {
+      if (m.op === "subscribe" && !fail) return new Promise((_, reject) => { fail = reject; });
+      return {op:m.op, gripper_supported:supported, gripper_joint_name:"gripper_finger_left_joint"};
+    });
+    const bridge = {request, onMessage:(fn: typeof listener) => { listener=fn; return () => {}; }};
+    const hook = renderHook(() => usePositionMotion(bridge, true, "p", "", true));
+    await act(async () => {});
+    const change = async (next: boolean) => act(async () => {
+      supported = next;
+      listener({op:"native_position_info_changed"});
+    });
+    await change(false);
+    await change(true);
+    await act(async () => { fail(new Error("obsolete")); });
+    const events = () => request.mock.calls.filter(([m]) => m.topic === "/robot_feedback/joint_states")
+      .map(([m,,,owner]) => [m.op, owner]);
+    expect(events()).toEqual([["subscribe","motion-gripper"],["unsubscribe","motion-gripper"],["subscribe","motion-gripper"]]);
+    hook.unmount();
+    expect(events().at(-1)).toEqual(["unsubscribe","motion-gripper"]);
+  });
+
   it("expires cached native gripper feedback using its source age", async () => {
     native.enabled = true; vi.useFakeTimers();
     vi.spyOn(performance, "now").mockReturnValue(1000);

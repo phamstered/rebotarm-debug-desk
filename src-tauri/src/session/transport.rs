@@ -1,4 +1,4 @@
-//! Native control WebSocket with optional preview channel; no WebView timers or broadcasts on this path.
+//! Native control WebSocket with optional preview and resource channels; no WebView timers or broadcasts on this path.
 use super::command_queue::{CommandQueue, SendPermit};
 use super::wire::{WireFrame, MAX_FRAME_BYTES};
 use futures_util::{SinkExt, StreamExt};
@@ -20,10 +20,10 @@ type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Response>>>>;
 pub type EventSink = Arc<dyn Fn(WireFrame) + Send + Sync>;
 pub type CloseSink = Arc<dyn Fn(String) + Send + Sync>;
 
-struct Outbound {
-    id: String,
-    text: String,
-    permit: Option<SendPermit>,
+pub(super) struct Outbound {
+    pub(super) id: String,
+    pub(super) text: String,
+    pub(super) permit: Option<SendPermit>,
 }
 
 pub struct Transport {
@@ -35,6 +35,7 @@ pub struct Transport {
     urgent: mpsc::Sender<Outbound>,
     stop: watch::Sender<bool>,
     commands: Arc<CommandQueue>,
+    resources: Option<super::resource_transport::Resources>,
 }
 
 struct PendingGuard {
@@ -125,7 +126,7 @@ impl Transport {
         .map_err(|e| format!("Bridge WebSocket 连接失败：{e}"))?;
         let mut hello = tokio::time::timeout(Duration::from_secs(8), async {
             socket
-                .send(Message::Text("{\"op\":\"hello\",\"split_preview\":true}".into()))
+                .send(Message::Text("{\"op\":\"hello\",\"split_preview\":true,\"split_resources\":true}".into()))
                 .await
                 .map_err(|e| e.to_string())?;
             loop {
@@ -158,6 +159,9 @@ impl Transport {
             hello.bytes = hello.metadata.to_string().into_bytes().into();
             tokio::spawn(super::preview::receive(port, key.into(), events.clone(), reader_stop.clone()));
         }
+        let resources = super::resource_transport::Resources::negotiate(
+            port, &mut hello, reader_stop.clone(),
+        )?;
         let mut writer_stop = reader_stop.clone();
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
         let writer_pending = pending.clone();
@@ -243,6 +247,7 @@ impl Transport {
             urgent: urgent_tx,
             stop,
             commands: Arc::new(CommandQueue::default()),
+            resources,
         })
     }
 
@@ -286,6 +291,7 @@ impl Transport {
         if op == "hello" {
             return Ok(self.hello.clone());
         }
+        let resource = op == "resource";
         // Priority is derived from the command, never a frontend-supplied flag.
         let id = format!(
             "native-{}-{}",
@@ -296,6 +302,11 @@ impl Transport {
         let text = serde_json::to_string(&message).map_err(|e| e.to_string())?;
         if text.len() > 1024 * 1024 {
             return Err("Bridge 请求超过 1 MiB".into());
+        }
+        if resource {
+            if let Some(channel) = &self.resources {
+                return channel.request(Outbound { id, text, permit }, timeout).await;
+            }
         }
         let (sender, receiver) = oneshot::channel();
         {
@@ -478,7 +489,7 @@ mod tests {
             }
             assert_eq!(
                 socket.next().await.unwrap().unwrap().into_text().unwrap(),
-                r#"{"op":"hello","split_preview":true}"#
+                r#"{"op":"hello","split_preview":true,"split_resources":true}"#
             );
             for value in [
                 json!({"op":"motor_control_status","motor_control":{"supported":true,"fresh":true}}),
@@ -617,7 +628,7 @@ mod tests {
             let mut socket = accept_async(tcp).await.unwrap();
             assert_eq!(
                 socket.next().await.unwrap().unwrap().into_text().unwrap(),
-                "{\"op\":\"hello\",\"split_preview\":true}"
+                "{\"op\":\"hello\",\"split_preview\":true,\"split_resources\":true}"
             );
             socket
                 .send(Message::Text(

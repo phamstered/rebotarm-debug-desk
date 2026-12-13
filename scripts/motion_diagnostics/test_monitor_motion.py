@@ -32,6 +32,63 @@ def command(t, seq, gid='p1', v=0.):
 
 
 class MotionTests(unittest.TestCase):
+    def replay(self, events):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)
+            (p/'metadata.json').write_text(json.dumps({'finalized': True, 'synthetic': True}))
+            (p/'events.jsonl').write_text(''.join(json.dumps(e)+'\n' for e in events))
+            result = m.analyze(p)
+            self.assertEqual(m.analyze(p), result)
+            return result['overall'], (p/'summary.md').read_text()
+
+    def test_return_interruption_and_capture_end(self):
+        first, second = command(.1, 1), command(.2, 2)
+        for e in (first, second):
+            e['kind'] = 'command_masked'
+            e['data']['mode'] = 2
+        resumed = command(.71, 3)
+        resumed['kind'] = 'command_masked'
+        for event_after_gap in [resumed, event('hardware', .71, {'mode': 2, 'fault_code': 11})]:
+            overall, report = self.replay([first, second, event_after_gap])
+            self.assertEqual(overall['command_anomalies'], {'return_gap': 1})
+            self.assertEqual(overall['command_examples'][0]['gap_ms'], 510)
+            self.assertIn('不能推断固件已经 HOLD', report)
+        # A 100 ms interval and the end of a trace do not imply an interruption.
+        self.assertEqual(self.replay([first, second])[0]['command_anomalies'], {})
+
+    def test_interleaved_writers_vs_handover_and_disable(self):
+        a = command(.1, 15, 'A')
+        b = command(.11, 400, 'B')
+        c = command(.12, 401, 'B')
+        d = command(.13, 16, 'A')
+        for e in (a, b, c, d):
+            e['data']['mode'] = 1
+        overall, report = self.replay([a, b, c, d])
+        self.assertEqual(overall['command_anomalies'], {'interleave': 1})
+        self.assertEqual(overall['sequence_missing_observed'], 0)
+        self.assertIn('交错来源 command:B', report)
+        self.assertEqual(self.replay([a, b, c])[0]['command_anomalies'], {})
+        c['data']['mode'] = 3
+        self.assertEqual(self.replay([a, b, c, d])[0]['command_anomalies'], {})
+
+    def test_v2_sessions_have_independent_timing_without_false_velocity_or_wrap_gaps(self):
+        def sample(t, seq, lease):
+            return event('command_v2', t, {'boot_id': 9, 'control_epoch': 3, 'source_id': 42,
+                         'lease_id': lease, 'sequence': seq, 'mode': 1, 'velocity_limit': [.2]*7,
+                         'header': {'stamp': stamp(1+t)}}, 'unavailable')
+        events = [sample(i/100, seq, 8) for i, seq in enumerate([0xffffffff, 1, 1, 4])]
+        overall, report = self.replay(events + [sample(.05, 700, 9)])
+        stream = 'command_v2:unavailable:9:3:42:8'
+        self.assertEqual(overall['command_streams'][stream]['wraps'], 1)
+        self.assertEqual(overall['sequence_non_forward'], 1)
+        self.assertEqual(overall['sequence_missing_observed'], 2)
+        self.assertEqual(overall['command_samples'], 5)
+        self.assertIsNone(overall['command_max_abs_velocity'])
+        self.assertIn(stream, report)
+        for cadence in ('receive_cadence', 'source_stamp_cadence'):
+            for key in ('p50_ms', 'p95_ms', 'p99_ms', 'max_ms'):
+                self.assertEqual(overall[cadence][stream][key], 10)
+
     def test_trajectory_fields_and_interior_stops(self):
         tr = {'joint_names': m.JOINTS, 'points': [{'positions': [t]*6, 'velocities': [v]*6, 'accelerations': [a]*6, 'time_from_start': stamp(t)} for t,v,a in [(0,0,.1),(.1,.01,.1),(.2,0,0)]]}
         r = m.trajectory_metrics(tr)

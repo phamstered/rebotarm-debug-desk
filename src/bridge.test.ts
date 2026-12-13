@@ -1,3 +1,5 @@
+import { renderHook } from "@testing-library/react";
+import { useBrowserMonitorSubscriptions } from "./useBrowserMonitorSubscriptions";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { BridgeClient, decodeBridgeEnvelope } from "./bridge";
 import { defaultProfile } from "./types";
@@ -48,6 +50,97 @@ describe("BridgeClient", () => {
       controllers_info_supported: true,
     });
     expect(socket.binaryType).toBe("arraybuffer");
+  });
+
+  it("retains unchanged Monitor topics and ignores an obsolete subscription failure", async () => {
+    const bridge = new BridgeClient();
+    const request = vi.spyOn(bridge, "request").mockResolvedValue({op: "subscribed"});
+    const onError = vi.fn();
+    let fail!: (reason: Error) => void;
+    request.mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+    const { rerender, unmount } = renderHook(
+      (topics: Record<string, string>) => useBrowserMonitorSubscriptions(bridge, topics, onError),
+      { initialProps: { "/a": "A", "/b": "B" } as Record<string, string> },
+    );
+    rerender({"/b": "B", "/c": "C"});
+    expect(request.mock.calls.map(([m]) => [m.op, m.topic])).toEqual([
+      ["subscribe", "/a"], ["subscribe", "/b"], ["unsubscribe", "/a"], ["subscribe", "/c"],
+    ]);
+    fail(new Error("obsolete"));
+    await Promise.resolve();
+    expect(onError).not.toHaveBeenCalledWith(expect.stringContaining("obsolete"));
+    unmount();
+    expect(request.mock.calls.slice(-2).map(([m]) => m)).toEqual([
+      {op: "unsubscribe", topic: "/b"}, {op: "unsubscribe", topic: "/c"},
+    ]);
+  });
+
+  it("keeps browser system and Monitor interests when Inspector releases a shared topic", async () => {
+    const bridge = new BridgeClient();
+    const connected = bridge.connect(defaultProfile);
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+    socket.message({ op: "hello", topic_unsubscribe_supported: true });
+    expect((await connected).topic_unsubscribe_supported).toBe(true);
+    const topic = "/joints";
+    const sub = { op: "subscribe", topic, type: "sensor_msgs/msg/JointState" };
+    const unsub = { op: "unsubscribe", topic };
+    bridge.send(sub);
+    bridge.send(sub, "inspector");
+    bridge.send(sub, "monitor");
+    const before = socket.sent.length;
+    await bridge.request(unsub, 10000, undefined, "inspector");
+    await bridge.request(unsub);
+    expect(socket.sent).toHaveLength(before);
+    const pending = bridge.request(unsub, 10000, undefined, "monitor");
+    const release = JSON.parse(socket.sent[before]);
+    expect(release).toMatchObject(unsub);
+    socket.message({ op: "unsubscribed", topic, request_id: release.request_id });
+    await expect(pending).resolves.toMatchObject({ op: "unsubscribed", topic });
+    bridge.close();
+  });
+
+  it("forgets rejected consumers without revoking a newer subscription", async () => {
+    const bridge = new BridgeClient();
+    const ready = bridge.connect(defaultProfile);
+    const socket = FakeWebSocket.instances[0];
+    socket.open();
+    socket.message({ op: "hello", topic_unsubscribe_supported: true });
+    await ready;
+    const topic = "/shared", sub = {op: "subscribe", topic, type: "std_msgs/msg/String"};
+    const rejected = bridge.request(sub, 10000, undefined, "monitor");
+    const obsolete = bridge.request(sub, 10000, undefined, "inspector");
+    const latest = bridge.request(sub, 10000, undefined, "inspector");
+    const id = (n: number) => JSON.parse(socket.sent[n]).request_id;
+    socket.message({op: "subscribed", topic, request_id: id(3)});
+    socket.message({op: "error", request_id: id(2), message: "old"});
+    socket.message({op: "error", request_id: id(1), message: "invalid"});
+    await expect(rejected).rejects.toThrow("invalid");
+    await expect(obsolete).rejects.toThrow("old");
+    await expect(latest).resolves.toMatchObject({op:"subscribed"});
+    await bridge.request({op: "unsubscribe", topic}, 10000, undefined, "unrelated");
+    expect(socket.sent).toHaveLength(4);
+    const release = bridge.request({op: "unsubscribe", topic}, 10000, undefined, "inspector");
+    expect(socket.sent).toHaveLength(5);
+    socket.message({op:"unsubscribed", topic, request_id:id(4)});
+    await release;
+    bridge.close();
+  });
+
+  it("prevents a late browser socket from taking over a newer session", async () => {
+    const bridge = new BridgeClient();
+    const old = bridge.connect(defaultProfile);
+    const next = bridge.connect(defaultProfile);
+    const [stale, active] = FakeWebSocket.instances;
+    active.open();
+    active.message({op:"hello"});
+    await next;
+    stale.open();
+    await expect(old).rejects.toThrow("已取消");
+    bridge.send({op:"topics"});
+    expect(stale.sent).toHaveLength(0);
+    expect(JSON.parse(active.sent.at(-1)!)).toEqual({op:"topics"});
+    bridge.close();
   });
 
   it("isolates a failed consumer while other listeners continue receiving telemetry", async () => {

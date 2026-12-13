@@ -1057,6 +1057,21 @@ describe("App workflow", () => {
     expect(viewer).toBeVisible();
   });
 
+  it("releases ordinary Inspector interests on selection and visibility changes when negotiated", async () => {
+    doubles.connect.mockResolvedValueOnce({bridge_build_id: EXPECTED_BRIDGE_BUILD_ID, topic_unsubscribe_supported: true, controllers_info_supported: true});
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "连接 Jetson" }));
+    await user.click(await screen.findByRole("button", { name: /^\/stm32\/status/ }));
+    const subscribe = {op: "subscribe", topic: "/stm32/status", type: "microros_stm32h723_bridge/msg/HardwareStatus"};
+    await waitFor(() => expect(doubles.request).toHaveBeenCalledWith(subscribe, 10000, undefined, "inspector"));
+    await user.click(screen.getByRole("button", { name: /^\/stm32\/joint_states/ }));
+    await waitFor(() => expect(doubles.request).toHaveBeenCalledWith({op: "unsubscribe", topic: "/stm32/status"}, 10000, undefined, "inspector"));
+    await user.click(screen.getByRole("button", { name: "收起右侧栏" }));
+    await waitFor(() => expect(doubles.request).toHaveBeenCalledWith({op: "unsubscribe", topic: "/stm32/joint_states"}, 10000, undefined, "inspector"));
+    expect(doubles.send).toHaveBeenCalledWith(subscribe);
+  });
+
   it("leases images only while Inspector data is visible, releases and resubscribes on return", async () => {
     doubles.listTopics.mockResolvedValueOnce([{ name: "/test/image", types: ["sensor_msgs/msg/Image"] }]);
     const user = userEvent.setup();
@@ -1565,6 +1580,23 @@ describe("App workflow", () => {
     await user.click(screen.getByRole("button", { name: /alpha/ }));
     expect(screen.getByLabelText("SSH 主机")).toHaveValue("alpha");
     expect(screen.getByLabelText("SSH 用户名")).toHaveValue("bot");
+  });
+
+  it("owns /clock only through Monitor during playback with ordinary unsubscribe support", async () => {
+    doubles.connect.mockResolvedValueOnce({bridge_build_id: EXPECTED_BRIDGE_BUILD_ID, topic_unsubscribe_supported: true, controllers_info_supported: true});
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "连接 Jetson" }));
+    await screen.findByRole("banner", { name: "已连接工具条" });
+    emitRosReady();
+    await user.click(await screen.findByRole("button", { name: "Monitor" }));
+    await user.click(await screen.findByRole("button", { name: "Bag 回放" }));
+    await user.clear(screen.getByLabelText("Jetson bag 路径"));
+    await user.type(screen.getByLabelText("Jetson bag 路径"), "robot-console-bags/demo");
+    await user.click(screen.getByRole("button", { name: "开始回放" }));
+    await user.click(await screen.findByRole("button", { name: /停止回放/ }));
+    await waitFor(() => expect(doubles.request.mock.calls.filter(([m]) => m.topic === "/clock")
+      .map(([m,,,owner]) => [m.op, owner])).toEqual([["subscribe", "monitor"], ["unsubscribe", "monitor"]]));
   });
 
   it("opens Monitor from navigation with torque template and bag playback controls", async () => {

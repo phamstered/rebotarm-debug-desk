@@ -1,3 +1,4 @@
+#include "easy_debug_bridge/session_outbox.hpp"
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <boost/asio.hpp>
 #include "easy_debug_bridge/controller_registry.hpp"
@@ -299,6 +300,26 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
 
   void run();
   uint64_t id() const { return id_; }
+  bool topic_unsubscribe_enabled{false};  // owned by the serial request reader
+
+  std::string enable_resource_channel() {
+    std::lock_guard<std::mutex> lock(resource_mutex_);
+    if (resource_key_.empty())
+      resource_key_ = boost::uuids::to_string(boost::uuids::random_generator()());
+    return resource_key_;
+  }
+
+  bool bind_resource(const std::string &key, const std::shared_ptr<WebSocketSession> &channel) {
+    std::lock_guard<std::mutex> lock(resource_mutex_);
+    if (!open_ || key.empty() || key != resource_key_) return false;
+    if (auto previous = resource_.lock(); previous && previous->open_) return false;
+    resource_ = channel;
+    return true;
+  }
+
+  bool resource_only() const { return resource_only_; }
+  // Only read on this session's serial request thread.
+  bool resources_detached() const { return !resource_key_.empty(); }
 
   std::string enable_preview_channel() {
     std::lock_guard<std::mutex> lock(preview_mutex_);
@@ -321,29 +342,69 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
     return preview_key_.empty() ? shared_from_this() : preview_.lock();
   }
 
+  using Outbox = easy_debug_bridge::delivery::Outbox;
+  using Clock = easy_debug_bridge::delivery::Clock;
+  using Pixels = easy_debug_bridge::delivery::Pixels;
+
   bool send(const std::string &payload) {
-    std::lock_guard<std::mutex> lock(write_mutex_);
-    if (!open_.load()) return false;
-    WriteDeadline lease(*this, std::chrono::steady_clock::now() + std::chrono::seconds(5));
-    beast::error_code error;
-    socket_.text(true);
-    socket_.write(asio::buffer(payload), error);
-    if (error) { open_.store(false); ::shutdown(socket_.next_layer().native_handle(), SHUT_RDWR); }
-    return !error && open_.load();
+    if (preview_only_ || resource_only_) return send_direct(payload);
+    return enqueue({Clock::now(), payload, {}, {}, {}});
+  }
+
+  bool send_direct(const std::string &payload) {
+    return write_text(payload, Clock::now() + std::chrono::seconds(5), {});
   }
 
   bool send_motor(const std::string &payload, easy_debug_bridge::motor_delivery::Time generated) {
+    return enqueue({generated, payload, {}, {}, generated});
+  }
+
+  void send_topic(const std::string &topic, const std::string &payload) {
+    enqueue({Clock::now(), payload, topic, {}, {}});
+  }
+
+  void discard_topic(const std::string &topic) {
+    std::lock_guard<std::mutex> lock(outbox_mutex_);
+    outbox_.discard(topic);
+  }
+
+  std::string delivery_stats(const std::string &request_id) {
+    auto preview = preview_channel();
+    const uint64_t skipped = preview ? preview->preview_dropped_.load() : 0;
+    std::lock_guard<std::mutex> lock(outbox_mutex_);
+    const auto &stats = outbox_.stats;
+    std::ostringstream out;
+    out << "{\"op\":\"delivery_stats\",\"request_id\":" << json_quote(request_id)
+        << ",\"queue_messages\":" << outbox_.count() << ",\"queue_bytes\":" << outbox_.bytes()
+        << ",\"peak_messages\":" << stats.peak_messages << ",\"peak_bytes\":" << stats.peak_bytes
+        << ",\"sent\":" << stats.sent << ",\"coalesced\":" << stats.coalesced
+        << ",\"dropped\":" << stats.dropped << ",\"max_queue_us\":" << stats.max_queue_us
+        << ",\"max_write_us\":" << stats.max_write_us << ",\"preview_dropped\":" << skipped << "}";
+    return out.str();
+  }
+
+  // RCR1 is still one message. Read only one chunk ahead of the socket, so
+  // neither a slow client nor a large mesh requires a second file-sized buffer.
+  void stream_resource(std::ifstream &file, const std::string &metadata, size_t remaining) {
+    const auto header = easy_debug_bridge::binary_resource_frame(metadata, {});
+    std::array<char, 16384> buffer;
     std::lock_guard<std::mutex> lock(write_mutex_);
-    if (!open_.load()) return false;
-    const auto at = std::chrono::steady_clock::now();
-    const auto aged = easy_debug_bridge::motor_delivery::age_payload(payload, generated, at);
-    if (!aged) return false;
-    WriteDeadline lease(*this, at + std::chrono::milliseconds(250));
+    if (!open_) return;
+    WriteDeadline lease(*this, Clock::now() + std::chrono::seconds(resource_only_ ? 25 : 5));
     beast::error_code error;
-    socket_.text(true);
-    socket_.write(asio::buffer(*aged), error);
-    if (error) { open_.store(false); ::shutdown(socket_.next_layer().native_handle(), SHUT_RDWR); }
-    return !error && open_.load();
+    socket_.binary(true);
+    socket_.write_some(!remaining, asio::buffer(header), error);
+    while (!error && remaining && open_) {
+      const size_t count = std::min(remaining, buffer.size());
+      if (!file.read(buffer.data(), static_cast<std::streamsize>(count))) {
+        // Never follow a partial message with an error envelope.
+        interrupt();
+        return;
+      }
+      remaining -= count;
+      socket_.write_some(!remaining, asio::buffer(buffer.data(), count), error);
+    }
+    if (error) interrupt();
   }
 
   bool send_binary(const std::vector<uint8_t> &payload,
@@ -352,10 +413,10 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
     if (preview_only_) {
       // Drop whole frames before the first WebSocket fragment. Never truncate
       // a message in place: an in-flight timeout closes only this reader.
-      if (!lock.try_lock()) return false;
+      if (!lock.try_lock()) { ++preview_dropped_; return false; }
       int queued = 0;
       if (::ioctl(socket_.next_layer().native_handle(), TIOCOUTQ, &queued) == 0 &&
-          queued > 128 * 1024) return false;
+          queued > 128 * 1024) { ++preview_dropped_; return false; }
     } else {
       lock.lock();
     }
@@ -385,18 +446,92 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
 
   void image_interest(const std::string &topic, bool enabled) {
     std::lock_guard<std::mutex> lock(image_mutex_);
-    if (enabled) image_topics_.insert(topic); else image_topics_.erase(topic);
+    if (enabled) image_topics_.insert(topic);
+    else {
+      image_topics_.erase(topic);
+      if (auto channel = preview_channel()) channel->discard_topic(topic);
+    }
   }
-  bool send_image(const std::string &topic, const std::vector<uint8_t> &payload) {
+  void send_image(const std::string &topic, const Pixels &payload) {
     std::lock_guard<std::mutex> lock(image_mutex_);
-    if (!image_topics_.count(topic)) return false;
-    const auto channel = preview_channel();
-    if (!channel) return false;
-    if (channel.get() == this) return send_binary(payload);
-    return channel->send_binary(payload, std::chrono::steady_clock::now() + std::chrono::milliseconds(250));
+    if (!image_topics_.count(topic)) return;
+    if (auto channel = preview_channel())
+      channel->enqueue({Clock::now(), {}, topic, payload, {}});
   }
 
  private:
+  void interrupt() {
+    if (open_.exchange(false)) ::shutdown(socket_.next_layer().native_handle(), SHUT_RDWR);
+    outbox_cv_.notify_one();
+  }
+
+  bool enqueue(easy_debug_bridge::delivery::Message next) {
+    Outbox::Result result;
+    {
+      std::lock_guard<std::mutex> lock(outbox_mutex_);
+      if (!open_) return false;
+      result = outbox_.push(std::move(next));
+    }
+    if (result == Outbox::Result::overflow) {
+      // A reliable event cannot be overwritten or reported as delivered.
+      // The existing disconnect/reconciliation path now owns this session.
+      interrupt();
+      return false;
+    }
+    if (result == Outbox::Result::skipped) return false;
+    outbox_cv_.notify_one();
+    return true;
+  }
+
+  bool write_text(const std::string &payload, Clock::time_point deadline,
+                  std::optional<Clock::time_point> generated) {
+    std::lock_guard<std::mutex> lock(write_mutex_);
+    const auto now = Clock::now();
+    if (!open_ || now >= deadline) return false;
+    std::optional<std::string> aged;
+    if (generated) {
+      aged = easy_debug_bridge::motor_delivery::age_payload(payload, *generated, now);
+      if (!aged) return false;
+    }
+    WriteDeadline lease(*this, deadline);
+    beast::error_code error;
+    socket_.text(true);
+    socket_.write(asio::buffer(aged ? *aged : payload), error);
+    if (error) interrupt();
+    return !error && open_;
+  }
+
+  // Only this worker drains normal traffic. RGBD tracking workers keep their
+  // synchronous write receipt, so a queued frame can never authorize a pick.
+  void drain() {
+    while (true) {
+      std::unique_lock<std::mutex> lock(outbox_mutex_);
+      outbox_cv_.wait(lock, [this] { return !open_ || outbox_.count(); });
+      if (!open_) return;
+      const auto start = Clock::now();
+      auto next = outbox_.pop(start);
+      lock.unlock();
+      const auto deadline = next.queued + std::chrono::milliseconds(
+          next.motor_generated || !next.topic.empty() ? 250 : 5000);
+      if (start >= deadline && !next.topic.empty()) {
+        lock.lock();
+        ++outbox_.stats.dropped;
+        continue;
+      }
+      const bool sent = next.pixels ? send_binary(*next.pixels, deadline)
+                                    : write_text(next.text, deadline, next.motor_generated);
+      if (!sent && next.topic.empty()) { interrupt(); return; }
+      lock.lock();
+      if (sent) outbox_.sent(start, Clock::now());
+      else ++outbox_.stats.dropped;
+    }
+  }
+
+  std::mutex outbox_mutex_;
+  std::condition_variable outbox_cv_;
+  Outbox outbox_;
+  std::atomic<uint64_t> preview_dropped_{0};
+
   struct WriteDeadline {
     WebSocketSession &owner;
     WriteDeadline(WebSocketSession &session, std::chrono::steady_clock::time_point at) : owner(session) {
@@ -416,6 +551,10 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
   std::string preview_key_;
   std::weak_ptr<WebSocketSession> preview_;
   bool preview_only_ = false;
+  bool resource_only_ = false;
+  std::mutex resource_mutex_;
+  std::string resource_key_;
+  std::weak_ptr<WebSocketSession> resource_;
   std::mutex image_mutex_;
   std::set<std::string> image_topics_;
   websocket::stream<tcp::socket> socket_;
@@ -580,6 +719,14 @@ class BridgeNode : public rclcpp::Node {
     sessions_.push_back(session);
   }
 
+  bool bind_resource(const std::string &key, const std::shared_ptr<WebSocketSession> &channel) {
+    std::lock_guard<std::mutex> lock(session_mutex_);
+    for (auto &weak : sessions_) {
+      if (auto owner = weak.lock(); owner && owner->bind_resource(key, channel)) return true;
+    }
+    return false;
+  }
+
   bool bind_preview(const std::string &key, const std::shared_ptr<WebSocketSession> &channel) {
     std::lock_guard<std::mutex> lock(session_mutex_);
     for (auto &weak : sessions_) {
@@ -589,16 +736,15 @@ class BridgeNode : public rclcpp::Node {
   }
 
   void broadcast(const std::string &payload) {
-    std::lock_guard<std::mutex> lock(session_mutex_);
-    sessions_.erase(
-        std::remove_if(sessions_.begin(), sessions_.end(), [&](auto &weak) {
-          auto session = weak.lock();
-          return !session || !session->send(payload);
-        }),
-        sessions_.end());
+    std::vector<std::shared_ptr<WebSocketSession>> targets;
+    {
+      std::lock_guard<std::mutex> lock(session_mutex_);
+      for (auto &weak : sessions_) if (auto session = weak.lock()) targets.push_back(session);
+    }
+    for (auto &target : targets) target->send(payload);
   }
 
-  void broadcast_image(const std::string &topic, const std::vector<uint8_t> &payload) {
+  void broadcast_image(const std::string &topic, std::vector<uint8_t> payload) {
     std::set<uint64_t> clients;
     { std::lock_guard<std::mutex> lock(subscription_mutex_); clients = image_interests_.clients(topic); }
     std::vector<std::shared_ptr<WebSocketSession>> targets;
@@ -608,7 +754,35 @@ class BridgeNode : public rclcpp::Node {
         if (clients.count(session->id())) targets.push_back(session);
       }
     }
-    for (auto &session : targets) session->send_image(topic, payload);
+    auto shared = std::make_shared<const std::vector<uint8_t>>(std::move(payload));
+    for (auto &session : targets) session->send_image(topic, shared);
+  }
+
+  // One audience per ROS subscription lifetime. Old callbacks cannot reach
+  // readers of a replacement subscription, even when the topic name is reused.
+  struct TopicReaders {
+    std::map<uint64_t, std::weak_ptr<WebSocketSession>> clients;
+    std::string description;
+    bool retain_description{}, reliable{};
+  };
+  using Readers = std::shared_ptr<TopicReaders>;
+
+  void publish_topic(const std::string &topic, const Readers &readers, const std::string &payload) {
+    // Enqueue only. Order enqueue and discard with the same interest lock.
+    std::lock_guard<std::mutex> lock(subscription_mutex_);
+    if (readers->retain_description) readers->description = payload;
+    for (const auto &entry : readers->clients) {
+      if (auto session = entry.second.lock()) {
+        if (readers->reliable) session->send(payload);
+        else session->send_topic(topic, payload);
+      }
+    }
+  }
+
+  void release_subscription(const std::string &topic) {
+    subscriptions_.erase(topic);
+    subscription_types_.erase(topic);
+    image_cleanup_timer_->reset();
   }
 
   void remove_session(uint64_t client) {
@@ -620,9 +794,13 @@ class BridgeNode : public rclcpp::Node {
     position_motion_->disconnected(client);
     {
       std::lock_guard<std::mutex> lock(subscription_mutex_);
-      for (const auto &topic : image_interests_.disconnect(client)) {
-        subscriptions_.erase(topic); subscription_types_.erase(topic);
-        image_cleanup_timer_->reset();
+      for (const auto &topic : image_interests_.disconnect(client)) release_subscription(topic);
+      for (auto it = topic_readers_.begin(); it != topic_readers_.end();) {
+        it->second->clients.erase(client);
+        if (it->second->clients.empty()) {
+          release_subscription(it->first);
+          it = topic_readers_.erase(it);
+        } else ++it;
       }
     }
     clear_rgbd_session(client);
@@ -632,18 +810,24 @@ class BridgeNode : public rclcpp::Node {
     }), sessions_.end());
   }
 
-  void unsubscribe_image(const std::shared_ptr<WebSocketSession> &session, const std::string &topic, const std::string &request_id) {
+  void unsubscribe_topic(const std::shared_ptr<WebSocketSession> &session, const std::string &topic, const std::string &request_id) {
     if (!easy_debug_bridge::is_valid_graph_name(topic)) { session->send(error_message(request_id, "无效的 Topic 名称")); return; }
     {
       std::lock_guard<std::mutex> lock(subscription_mutex_);
-      const auto type = subscription_types_.find(topic);
-      if (type != subscription_types_.end() && type->second != "sensor_msgs/msg/Image") {
-        session->send(error_message(request_id, "unsubscribe 当前仅支持图像 Topic")); return;
-      }
-      session->image_interest(topic, false);
-      if (image_interests_.remove(topic, session->id())) {
-        subscriptions_.erase(topic); subscription_types_.erase(topic);
-        image_cleanup_timer_->reset();
+      const auto it = topic_readers_.find(topic);
+      if (it != topic_readers_.end()) {
+        if (!session->topic_unsubscribe_enabled) {
+          session->send(error_message(request_id, "请先通过 hello 协商普通 Topic 退订能力")); return;
+        }
+        it->second->clients.erase(session->id());
+        session->discard_topic(topic);
+        if (it->second->clients.empty()) {
+          release_subscription(topic);
+          topic_readers_.erase(it);
+        }
+      } else {
+        session->image_interest(topic, false);
+        if (image_interests_.remove(topic, session->id())) release_subscription(topic);
       }
     }
     session->send("{\"op\":\"unsubscribed\",\"request_id\":" + json_quote(request_id) + ",\"topic\":" + json_quote(topic) + "}");
@@ -660,6 +844,19 @@ class BridgeNode : public rclcpp::Node {
     }
     const std::string op = request.get<std::string>("op", "");
     const std::string request_id = request.get<std::string>("request_id", "");
+    // The resource socket never enters actuation admission or the general dispatcher.
+    if (session->resource_only() && (op != "resource" || request_id.empty())) {
+      session->send(error_message(request_id, "资源通道仅接受带 request_id 的 resource 请求"));
+      return;
+    }
+    if (op == "resource") {
+      if (session->resources_detached()) {
+        session->send(error_message(request_id, "已协商独立资源通道，请通过该通道请求资源"));
+        return;
+      }
+      send_resource(session, request.get<std::string>("uri", ""), request_id, request.get<std::string>("encoding", "base64"));
+      return;
+    }
     const auto motor_generation = motor_stop_generation_.load();
     try {
       const bool motor_v2=op=="motor_recover_fault" || op=="motor_set_control_mode" || op=="motor_control_lease" || op=="motor_command_v2";
@@ -692,16 +889,21 @@ class BridgeNode : public rclcpp::Node {
         throw std::runtime_error(admission_error);
       }
       if (op == "hello") {
+        session->topic_unsubscribe_enabled = true;
+        const std::string resources = request.get<bool>("split_resources", false)
+            ? ",\"resource_key\":" + json_quote(session->enable_resource_channel()) : "";
         const std::string preview = request.get<bool>("split_preview", false)
             ? ",\"preview_key\":" + json_quote(session->enable_preview_channel()) : "";
         session->send(std::string("{\"op\":\"hello\",\"bridge_version\":\"") +
-                     EASY_DEBUG_BRIDGE_VERSION + "\"" + preview + ",\"bridge_build_id\":\"" +
-                     EASY_DEBUG_BRIDGE_BUILD_ID + "\",\"ros_distro\":\"humble\",\"motion_observation_supported\":true,\"gravity_task_supported\":true,\"rgbd_subscription_id_supported\":true,\"controllers_info_supported\":" +
+                     EASY_DEBUG_BRIDGE_VERSION + "\"" + preview + resources + ",\"bridge_build_id\":\"" +
+                     EASY_DEBUG_BRIDGE_BUILD_ID + "\",\"ros_distro\":\"humble\",\"delivery_stats_supported\":true,\"motion_observation_supported\":true,\"gravity_task_supported\":true,\"rgbd_subscription_id_supported\":true,\"controllers_info_supported\":" +
                      (controller_registry_->supported() ? "true" : "false") +
-                     ",\"motor_control_supported\":" + (motor_control_->supported() ? "true" : "false") +
+                     ",\"topic_unsubscribe_supported\":true,\"motor_control_supported\":" + (motor_control_->supported() ? "true" : "false") +
                      ",\"joint4_task_supported\":" + (joint4_calibration_->supported() ? "true" : "false") +
                      ",\"trajectory_task_supported\":" + (position_motion_->trajectory_supported() ? "true" : "false") +
                      ",\"rgb_target_tracking_supported\":" + (easy_debug_bridge::rgb_target_supported()?"true":"false") + ",\"visual_pick_supported\":true,\"visual_pick_cancel_id_supported\":true,\"object_detection_supported\":" + (easy_debug_bridge::object_detection_supported() ? "true}" : "false}"));
+      } else if (op == "delivery_stats") {
+        session->send(session->delivery_stats(request_id));
       } else if (op == "controllers_info") {
         const std::weak_ptr<WebSocketSession> weak = session;
         if (const auto field = request.get_child_optional("refresh")) {
@@ -760,13 +962,11 @@ class BridgeNode : public rclcpp::Node {
         subscribe(session, request.get<std::string>("topic", ""),
                   request.get<std::string>("type", ""), request_id);
       } else if (op == "unsubscribe") {
-        unsubscribe_image(session, request.get<std::string>("topic", ""), request_id);
+        unsubscribe_topic(session, request.get<std::string>("topic", ""), request_id);
       } else if (op == "subscribe_rgbd") {
         subscribe_rgbd(session, request, request_id);
       } else if (op == "unsubscribe_rgbd") {
         unsubscribe_rgbd(session, request_id);
-      } else if (op == "resource") {
-        send_resource(session, request.get<std::string>("uri", ""), request_id, request.get<std::string>("encoding", "base64"));
       } else if (motor_v2 || op == "motor_capabilities") {
         const std::weak_ptr<WebSocketSession> weak=session;
         motor_control_->request(session->id(), request, [weak](const std::string &reply, easy_debug_bridge::motor_delivery::Time generated) { if (const auto target=weak.lock()) target->send_motor(reply, generated); },
@@ -977,11 +1177,11 @@ class BridgeNode : public rclcpp::Node {
   }
 
   template <typename Message, typename Encoder>
-  void create_typed_subscription(const std::string &topic, Encoder encoder) {
+  void create_typed_subscription(const std::string &topic, const Readers &readers, Encoder encoder) {
     auto subscription = create_subscription<Message>(
         topic, compatible_qos(topic),
-        [this, topic, encoder](const typename Message::SharedPtr message) {
-          broadcast("{\"op\":\"topic_message\",\"topic\":" + json_quote(topic) +
+        [this, topic, readers, encoder](const typename Message::SharedPtr message) {
+          publish_topic(topic, readers, "{\"op\":\"topic_message\",\"topic\":" + json_quote(topic) +
                     ",\"data\":" + encoder(*message) + "}");
         });
     subscriptions_[topic] = subscription;
@@ -1007,37 +1207,47 @@ class BridgeNode : public rclcpp::Node {
           session->send(error_message(request_id, "该 Topic 已按其他消息类型订阅：" + subscription_types_.at(topic)));
           return;
         }
-        if (type == "sensor_msgs/msg/Image") { image_interests_.add(topic, session->id()); session->image_interest(topic, true); }
+        if (type == "sensor_msgs/msg/Image") {
+          image_interests_.add(topic, session->id());
+          session->image_interest(topic, true);
+        } else {
+          auto &readers = *topic_readers_.at(topic);
+          if (readers.clients.emplace(session->id(), session).second && !readers.description.empty())
+            session->send(readers.description);
+        }
         session->send("{\"op\":\"subscribed\",\"request_id\":" + json_quote(request_id) +
                       ",\"topic\":" + json_quote(topic) + "}");
         return;
       }
+      const auto readers = std::make_shared<TopicReaders>();
+      readers->retain_description = type == "std_msgs/msg/String" && easy_debug_bridge::is_robot_description_topic(topic);
+      readers->reliable = readers->retain_description || type == "microros_stm32h723_bridge/msg/HardwareStatus";
       if (type == "std_msgs/msg/String") {
-        create_typed_subscription<std_msgs::msg::String>(topic,
+        create_typed_subscription<std_msgs::msg::String>(topic, readers,
           [](const auto &m) { return json_quote(m.data); });
       } else if (type == "std_msgs/msg/Float64") {
-        create_typed_subscription<std_msgs::msg::Float64>(topic,
+        create_typed_subscription<std_msgs::msg::Float64>(topic, readers,
           [](const auto &m) { return std::isfinite(m.data) ? std::to_string(m.data) : std::string("null"); });
       } else if (type == "std_msgs/msg/Float32") {
-        create_typed_subscription<std_msgs::msg::Float32>(topic,
+        create_typed_subscription<std_msgs::msg::Float32>(topic, readers,
           [](const auto &m) { return std::isfinite(m.data) ? std::to_string(m.data) : std::string("null"); });
       } else if (type == "std_msgs/msg/Int32") {
-        create_typed_subscription<std_msgs::msg::Int32>(topic,
+        create_typed_subscription<std_msgs::msg::Int32>(topic, readers,
           [](const auto &m) { return std::to_string(m.data); });
       } else if (type == "std_msgs/msg/UInt32") {
-        create_typed_subscription<std_msgs::msg::UInt32>(topic,
+        create_typed_subscription<std_msgs::msg::UInt32>(topic, readers,
           [](const auto &m) { return std::to_string(m.data); });
       } else if (type == "std_msgs/msg/Bool") {
-        create_typed_subscription<std_msgs::msg::Bool>(topic,
+        create_typed_subscription<std_msgs::msg::Bool>(topic, readers,
           [](const auto &m) { return m.data ? std::string("true") : std::string("false"); });
       } else if (type == "std_msgs/msg/Float64MultiArray") {
-        create_typed_subscription<std_msgs::msg::Float64MultiArray>(topic,
+        create_typed_subscription<std_msgs::msg::Float64MultiArray>(topic, readers,
           [](const auto &m) { return "{\"data\":" + number_array(m.data) + "}"; });
       } else if (type == "std_msgs/msg/Float32MultiArray") {
-        create_typed_subscription<std_msgs::msg::Float32MultiArray>(topic,
+        create_typed_subscription<std_msgs::msg::Float32MultiArray>(topic, readers,
           [](const auto &m) { return "{\"data\":" + number_array(m.data) + "}"; });
       } else if (type == "sensor_msgs/msg/JointState") {
-        create_typed_subscription<sensor_msgs::msg::JointState>(topic, [](const auto &m) {
+        create_typed_subscription<sensor_msgs::msg::JointState>(topic, readers, [](const auto &m) {
           return "{\"name\":" + string_array(m.name) + ",\"position\":" + number_array(m.position) +
                  ",\"velocity\":" + number_array(m.velocity) + ",\"effort\":" + number_array(m.effort) + "}";
         });
@@ -1052,7 +1262,7 @@ class BridgeNode : public rclcpp::Node {
         image_interests_.add(topic, session->id());
         session->image_interest(topic, true);
       } else if (type == "microros_stm32h723_bridge/msg/JointCommand") {
-        create_typed_subscription<microros_stm32h723_bridge::msg::JointCommand>(topic, [](const auto &m) {
+        create_typed_subscription<microros_stm32h723_bridge::msg::JointCommand>(topic, readers, [](const auto &m) {
           return "{\"header\":" + header_json(m.header) +
                  ",\"sequence\":" + std::to_string(m.sequence) +
                  ",\"mode\":" + std::to_string(m.mode) +
@@ -1066,7 +1276,7 @@ class BridgeNode : public rclcpp::Node {
 
 #ifdef EASY_DEBUG_HAS_MASKED_MIT
       } else if (type == "microros_stm32h723_bridge/msg/JointCommandMasked") {
-        create_typed_subscription<microros_stm32h723_bridge::msg::JointCommandMasked>(topic, [](const auto &m) {
+        create_typed_subscription<microros_stm32h723_bridge::msg::JointCommandMasked>(topic, readers, [](const auto &m) {
           return "{\"header\":" + header_json(m.header) +
                  ",\"sequence\":" + std::to_string(m.sequence) +
                  ",\"active_joint_mask\":" + std::to_string(m.active_joint_mask) +
@@ -1081,7 +1291,7 @@ class BridgeNode : public rclcpp::Node {
 
 #endif
       } else if (type == "microros_stm32h723_bridge/msg/HardwareStatus") {
-        create_typed_subscription<microros_stm32h723_bridge::msg::HardwareStatus>(topic, [](const auto &m) {
+        create_typed_subscription<microros_stm32h723_bridge::msg::HardwareStatus>(topic, readers, [](const auto &m) {
           return "{\"header\":" + header_json(m.header) +
                  ",\"last_command_sequence\":" + std::to_string(m.last_command_sequence) +
                  ",\"mode\":" + std::to_string(m.mode) +
@@ -1107,7 +1317,7 @@ class BridgeNode : public rclcpp::Node {
           auto serializer = std::make_shared<rclcpp::SerializationBase>(serialization_handle);
           auto subscription = create_generic_subscription(
               topic, type, compatible_qos(topic),
-              [this, topic, library, serialization_library, members, serializer](
+              [this, topic, readers, library, serialization_library, members, serializer](
                   std::shared_ptr<rclcpp::SerializedMessage> serialized) {
                 try {
                   void *storage = ::operator new(members->size_of_);
@@ -1123,7 +1333,7 @@ class BridgeNode : public rclcpp::Node {
                   };
                   std::unique_ptr<void, decltype(cleanup)> message(storage, cleanup);
                   serializer->deserialize_message(serialized.get(), message.get());
-                  broadcast("{\"op\":\"topic_message\",\"topic\":" + json_quote(topic) +
+                  publish_topic(topic, readers, "{\"op\":\"topic_message\",\"topic\":" + json_quote(topic) +
                             ",\"data\":" + easy_debug_bridge::message_to_json(message.get(), *members) + "}");
                 } catch (const std::exception &error) {
                   RCLCPP_ERROR(get_logger(), "Topic %s 解码失败：%s", topic.c_str(), error.what());
@@ -1134,6 +1344,10 @@ class BridgeNode : public rclcpp::Node {
           session->send(error_message(request_id, "无法加载消息类型 " + type + "：" + error.what()));
           return;
         }
+      }
+      if (type != "sensor_msgs/msg/Image") {
+        readers->clients.emplace(session->id(), session);
+        topic_readers_[topic] = readers;
       }
       subscription_types_[topic] = type;
     }
@@ -1175,16 +1389,16 @@ class BridgeNode : public rclcpp::Node {
       }
       const auto size = std::filesystem::file_size(*path);
       if (size > 64 * 1024 * 1024) { session->send(error_message(request_id, "资源超过 64 MiB 上限")); return; }
-      std::vector<uint8_t> bytes(size);
-      if (size && !file.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(size))) {
-        session->send(error_message(request_id, "资源文件读取不完整")); return;
-      }
       const std::string metadata = "{\"op\":\"resource\",\"request_id\":" + json_quote(request_id) +
           ",\"uri\":" + json_quote(uri) + ",\"mime\":" + json_quote(mime_for(*path));
       if (encoding == "binary") {
-        session->send_binary(easy_debug_bridge::binary_resource_frame(metadata + ",\"data_length\":" + std::to_string(bytes.size()) + "}", bytes));
+        session->stream_resource(file, metadata + ",\"data_length\":" + std::to_string(size) + "}", size);
       } else {
-        session->send(metadata + ",\"base64\":" + json_quote(easy_debug_bridge::base64_encode(bytes)) + "}");
+        std::vector<uint8_t> bytes(size);
+        if (size && !file.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(size))) {
+          session->send(error_message(request_id, "资源文件读取不完整")); return;
+        }
+        session->send_direct(metadata + ",\"base64\":" + json_quote(easy_debug_bridge::base64_encode(bytes)) + "}");
       }
     } catch (const std::exception &error) {
       session->send(error_message(request_id, std::string("资源读取失败：") + error.what()));
@@ -2030,7 +2244,7 @@ class BridgeNode : public rclcpp::Node {
         << ",\"camera_info_topic\":" << json_quote(session->camera_info_topic) << "}";
     std::lock_guard<std::mutex> publish(session->publish_mutex);
     const auto channel = ws->preview_channel();
-    if (session->active.load() && channel && channel->send(out.str())) {
+    if (session->active.load() && channel && channel->send_direct(out.str())) {
       session->last_error = error; session->last_error_at = steady;
       session->last_error_immediate = immediate;
     }
@@ -2479,6 +2693,7 @@ class BridgeNode : public rclcpp::Node {
   std::mutex subscription_mutex_;
   rclcpp::TimerBase::SharedPtr image_cleanup_timer_;
   easy_debug_bridge::ImageInterests image_interests_;
+  std::unordered_map<std::string, Readers> topic_readers_;
   std::unordered_map<std::string, rclcpp::SubscriptionBase::SharedPtr> subscriptions_;
   std::unordered_map<std::string, std::string> subscription_types_;
   std::mutex rgbd_mutex_;
@@ -2540,6 +2755,9 @@ void WebSocketSession::run() {
   beast::http::read(socket_.next_layer(), handshake, request, error);
   if (error || !websocket::is_upgrade(request)) return;
   preview_only_ = request.target().starts_with("/preview/");
+  resource_only_ = request.target().starts_with("/resources/");
+  socket_.next_layer().set_option(tcp::no_delay(true), error);
+  if (error) return;
   socket_.accept(request, error);
   if (error) return;
   // Synchronous Beast writes must not pin an executor worker indefinitely when
@@ -2568,6 +2786,25 @@ void WebSocketSession::run() {
       }
     }
   });
+  if (resource_only_) {
+    // One reader per owner, one request at a time. No subscription callbacks or
+    // session-list membership; stalled bulk writes consume only this thread.
+    const auto key = std::string(request.target().substr(11));
+    if (key.size() != 36 || !bridge_->bind_resource(key, shared_from_this()) ||
+        !send_direct(R"({"op":"resource_attached"})")) {
+      open_.store(false);
+      return;
+    }
+    socket_.read_message_max(1024 * 1024);
+    while (open_ && rclcpp::ok()) {
+      beast::flat_buffer buffer;
+      socket_.read(buffer, error);
+      if (error || !open_ || !socket_.got_text()) break;
+      bridge_->handle(shared_from_this(), beast::buffers_to_string(buffer.data()));
+    }
+    open_.store(false);
+    return;
+  }
   if (preview_only_) {
     // No motor callbacks, topic broadcast membership or command dispatch.
     // Serialise the ACK ahead of the first preview without taking the owner write lock.
@@ -2584,13 +2821,24 @@ void WebSocketSession::run() {
   } else {
     bridge_->add_session(shared_from_this());
   }
+  std::thread writer([this] { drain(); });
   while (open_.load() && rclcpp::ok()) {
     beast::flat_buffer buffer;
     socket_.read(buffer, error);
-    if (error || preview_only_) break;
+    if (error || preview_only_ || !open_) break;
     bridge_->handle(shared_from_this(), beast::buffers_to_string(buffer.data()));
   }
-  open_.store(false);
+  {
+    std::lock_guard<std::mutex> lock(outbox_mutex_);
+    open_.store(false);
+  }
+  {
+    std::lock_guard<std::mutex> lock(resource_mutex_);
+    if (auto channel = resource_.lock()) channel->interrupt();
+  }
+  ::shutdown(descriptor, SHUT_RDWR);
+  outbox_cv_.notify_one();
+  writer.join();
   if (preview_only_) return;
   {
     std::lock_guard<std::mutex> lock(preview_mutex_);

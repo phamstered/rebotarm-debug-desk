@@ -79,6 +79,14 @@ if(BUILD_TESTING)
   enable_testing()
   # This test requires the additive v4 interface overlay (see docs/protocol.md).
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME resource_channel_ros
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_resource_channel.py $<TARGET_FILE:bridge_node>)
+  set_tests_properties(resource_channel_ros PROPERTIES
+    ENVIRONMENT "ROS_DOMAIN_ID=197;ROS_LOCALHOST_ONLY=1" TIMEOUT 40)
+  add_test(NAME topic_interests_ros
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_topic_interests_ros.py $<TARGET_FILE:bridge_node>)
+  set_tests_properties(topic_interests_ros PROPERTIES
+    ENVIRONMENT "ROS_DOMAIN_ID=198;ROS_LOCALHOST_ONLY=1" TIMEOUT 45)
   add_test(NAME motor_stop_retry_ros
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_motor_stop_retry_ros.py $<TARGET_FILE:bridge_node>)
   set_tests_properties(motor_stop_retry_ros PROPERTIES
@@ -87,6 +95,9 @@ if(BUILD_TESTING)
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_masked_mit_ros.py $<TARGET_FILE:bridge_node>)
   set_tests_properties(masked_mit_ros PROPERTIES
     ENVIRONMENT "ROS_DOMAIN_ID=228;ROS_LOCALHOST_ONLY=1" TIMEOUT 45)
+  add_executable(test_session_outbox test/test_session_outbox.cpp)
+  target_include_directories(test_session_outbox PRIVATE include)
+  add_test(NAME session_outbox COMMAND test_session_outbox)
   add_executable(test_motor_control_core test/test_motor_control_core.cpp)
   target_include_directories(test_motor_control_core PRIVATE include)
   add_test(NAME motor_control_core COMMAND test_motor_control_core)
@@ -233,6 +244,10 @@ if(BUILD_TESTING)
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_object_detection_ros.py $<TARGET_FILE:bridge_node>)
     set_tests_properties(object_detection_ros PROPERTIES
       ENVIRONMENT "ROS_DOMAIN_ID=215;ROS_LOCALHOST_ONLY=1" RUN_SERIAL TRUE TIMEOUT 90)
+    add_test(NAME delivery_load_ros
+      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_delivery_load_ros.py $<TARGET_FILE:bridge_node>)
+    set_tests_properties(delivery_load_ros PROPERTIES
+      ENVIRONMENT "ROS_DOMAIN_ID=201;ROS_LOCALHOST_ONLY=1" RUN_SERIAL TRUE TIMEOUT 60)
     add_test(NAME rgbd_stream_ros
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_rgbd_stream_ros.py $<TARGET_FILE:bridge_node>)
     set_tests_properties(rgbd_stream_ros PROPERTIES
