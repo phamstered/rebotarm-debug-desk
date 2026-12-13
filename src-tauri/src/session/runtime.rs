@@ -573,6 +573,8 @@ impl Runtime {
                 return Err(error.clone());
             }
             let transport = Arc::new(transport);
+            core.subscriptions = SubscriptionRegistry::new(epoch, 256)
+                .with_topic_unsubscribe(transport.hello.metadata["topic_unsubscribe_supported"] == true);
             core.transport = Some(transport.clone());
             self.observations.start(
                 epoch,
@@ -989,6 +991,12 @@ impl Runtime {
                     .acknowledge(&change, result.is_ok())
                     .map_err(String::from)?,
             );
+            if !change.subscribe && result.is_ok() {
+                // A later subscription may represent a different model or message type.
+                if let Some((old, _)) = core.latest_topics.remove(&change.topic) {
+                    core.cached_bytes -= old.bytes.len();
+                }
+            }
             if let Err(error) = result {
                 errors.push(format!(
                     "{}: {}",
@@ -1721,7 +1729,7 @@ mod tests {
                             socket.send(Message::Text(json!({"op":"topic_message", "topic":message["topic"], "data":"<robot name='fixture'/>"}).to_string().into())).await.unwrap();
                         }
                         match message["op"].as_str().unwrap() {
-                            "hello" => json!({"op":"hello", "motion_observation_supported":true, "gravity_task_supported":true, "trajectory_task_supported":trajectory, "joint4_task_supported":joint4,"visual_pick_cancel_id_supported":pick_cancel}),
+                            "hello" => json!({"op":"hello", "topic_unsubscribe_supported":true, "motion_observation_supported":true, "gravity_task_supported":true, "trajectory_task_supported":trajectory, "joint4_task_supported":joint4,"visual_pick_cancel_id_supported":pick_cancel}),
                             "topics" => json!({"op":"topics", "topics":[], "request_id":message["request_id"]}),
                             "resource" => {
                                 let metadata = serde_json::to_vec(&json!({"op":"resource", "uri":message["uri"], "request_id":message["request_id"], "data_length":3})).unwrap();
@@ -1956,6 +1964,10 @@ mod tests {
                 .count(),
             1
         );
+        assert!(!seen.lock().unwrap().iter().any(|m| m["op"] == "unsubscribe" && m["topic"] == "/joints"));
+        hub.monitor_configure("page-monitor", &reopened, Default::default()).await.unwrap();
+        assert_eq!(seen.lock().unwrap().iter().filter(|m| m["op"] == "unsubscribe" && m["topic"] == "/joints").count(), 1);
+        assert!(!hub.core.lock().unwrap().latest_topics.contains_key("/joints"));
         let old_epoch = reopened.epoch;
         hub.close();
         server.abort();

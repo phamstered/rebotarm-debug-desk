@@ -18,7 +18,7 @@ Hello response:
 
 `bridge_version` comes from `bridge/easy_debug_bridge/package.xml`. `bridge_build_id` is a short content hash of the Bridge package sources (generated into `bridge_build_id.hpp` / `src/bridgeVersion.ts` by `npm run generate:bridge-build-id`). Older Bridges may omit `bridge_build_id`.
 
-The native desktop waits up to eight seconds for the hello reply. Bridge can send ordinary subscribed topic broadcasts, motor telemetry and Joint4/gravity task events before handling hello. The desktop discards these unsolicited text events during the handshake. Other application frames, including request replies and errors, fail the handshake. Only frames received after hello enter the new session.
+The native desktop waits up to eight seconds for the hello reply. Legacy Bridges can broadcast ordinary topics. A Bridge can also send motor telemetry and Joint4/gravity task events before handling hello. The desktop discards these unsolicited text events during the handshake. Other application frames, including request replies and errors, fail the handshake. Only frames received after hello enter the new session.
 
 ```json
 {"op":"topics","request_id":"uuid"}
@@ -48,13 +48,13 @@ The native desktop waits up to eight seconds for the hello reply. Bridge can sen
 {"op":"resource","request_id":"uuid","uri":"package://robot_description/meshes/base.stl"}
 ```
 
-图像订阅使用每连接兴趣集合：重复 `subscribe` 不增加引用计数；只向明确订阅该 Image Topic 的连接发送像素。取消订阅或断开不会影响其他连接，最后一个兴趣消失后释放对应 ROS 订阅。其他消息类型继续沿用共享订阅/广播。
+图像订阅使用每连接兴趣集合：重复 `subscribe` 不增加引用计数；只向明确订阅该 Image Topic 的连接发送像素。取消订阅或断开不会影响其他连接，最后一个兴趣消失后释放对应 ROS 订阅。普通 Topic 同样按连接分发，共享 ROS 订阅。晚加入的 robot_description 读者可收到已缓存的模型。
 
 ```json
 {"op":"unsubscribe","request_id":"uuid","topic":"/camera/color/image_raw"}
 ```
 
-`unsubscribe` 当前仅支持 Image；已订阅的非 Image Topic 返回 error。不存在的 Image 订阅可幂等取消。成功响应为 `{"op":"unsubscribed","request_id":"uuid","topic":"/camera/color/image_raw"}`，其后不会继续向该连接写入该 Topic 图像（ACK 前已排队的帧仍可能先到达）。名称必须是合法绝对 ROS 名称。
+`hello.topic_unsubscribe_supported=true` 表示可以退订普通 Topic。未握手时对已订阅的非 Image Topic 返回 error。缺少该能力时客户端只向上游退订 Image。不存在的订阅可幂等取消。成功响应为 `{"op":"unsubscribed","request_id":"uuid","topic":"/camera/color/image_raw"}`，主连接在 ACK 前清理本连接尚未发送的对应普通 Topic 数据。已发送的图像可能经独立连接迟到，接收端仍按当前兴趣过滤。名称必须是合法绝对 ROS 名称。
 
 资源请求可增加 `"encoding":"binary"`。省略或 `"base64"` 返回原有 JSON，其他编码返回 error。新桌面优先请求二进制，并可解码忽略该参数的旧 Bridge Base64 响应。
 
@@ -281,7 +281,7 @@ Resource:
 | 4–7 | 大端 uint32，UTF-8 JSON 元数据长度 |
 | 8… | 元数据后紧接原始文件字节 |
 
-元数据：`{"op":"resource","request_id":"uuid","uri":"package://robot_description/meshes/base.stl","mime":"model/stl","data_length":1234}`。`data_length` 必须与实际负载长度完全相符；零字节文件合法。客户端按 `request_id` 关联请求，资源响应不参与 Topic 广播。超过 64 MiB、读取不完整和不存在的文件返回带 `request_id` 的 error。取消本地请求会清除等待并忽略迟到响应；当前不会撤销服务器已开始的读取或写入。
+元数据：`{"op":"resource","request_id":"uuid","uri":"package://robot_description/meshes/base.stl","mime":"model/stl","data_length":1234}`。`data_length` 必须与实际负载长度完全相符；零字节文件合法。客户端按 `request_id` 关联请求，资源响应不参与 Topic 广播。超过 64 MiB 和不存在的文件返回带 `request_id` 的 error。二进制读取中途失败时关闭发送该消息的连接，防止拼接不完整帧。
 
 `uri` 仅接受 `package://<package>/<relative-path>`。Bridge 会在跟随资源符号链接前校验相对路径边界，因此兼容 ROS 2 `--symlink-install`，同时拒绝绝对路径、package 根目录和越过 package 目录的 `..` 路径。
 
@@ -343,11 +343,31 @@ Gravity ID status（推送或应答）：
 {"op":"gravity_id_status","status":"executing"}
 ```
 
+## 发送队列与只读统计
+
+`hello.delivery_stats_supported=true` 时可发 `{"op":"delivery_stats","request_id":"uuid"}`。返回同名 op、request_id 及当前连接的以下非负整数。该请求不查询 ROS，不保活控制租约。
+
+| 字段 | 含义 |
+|---|---|
+| queue_messages、queue_bytes | 主连接的排队条数和载荷字节，不含正在发送的消息 |
+| peak_messages、peak_bytes | 两类队列合计的历史峰值 |
+| sent、coalesced、dropped | 该写线程完成发送、覆盖旧值和跳过的条数。独立资源、独立图像和直接同步写入不计入 |
+| max_queue_us、max_write_us | 到出队为止的最长等待和成功写出的最长耗时，单位微秒 |
+| preview_dropped | 当前预览连接因写锁忙或内核积压跳过的二进制帧数。更换预览连接后重新计数 |
+
+每个连接的保序队列最多 128 条、16 MiB，包含应答、任务事件、HardwareStatus 与模型描述。超限关闭本连接。普通遥测与 Image 使用另一队列，最多 64 个 Topic、32 MiB，同一 Topic 只保留最新待发消息，容量不足或已过期则跳过。保序队列连续取出八条后，若有遥测，给它一次机会。普通保序文本写期限 5 秒，电机状态和普通实时数据预算 250 ms，队列等待计入预算。电机状态发送前仍按原规则保守修正 age_ms。队列计数不代表执行成功。
+
+## 独立资源连接
+
+原生端握手发送 `split_resources:true`。支持时 Bridge 返回仅属于该主连接的 UUID `resource_key`，原生层移除密钥并将 `split_resources:true` 传给 WebView。第一次需要读取资源时经同一隧道连接 `/resources/<resource_key>`，等待 `resource_attached`。只允许带 request_id 的 resource 操作，不能通过该连接订阅或控制。主连接协商后拒绝内联 resource。未知、重复、已撤销或错用预览密钥时关闭该连接。
+
+原生队列最多等待 64 个请求，串行读写，握手最长 5 秒。RCR1 使用 16 KiB 文件块和单条分片消息，专用资源写期限 25 秒，旧版内联 5 秒。任务取消或超时后放弃当前资源连接，不重发请求。主连接退出会关闭附属连接。旧 Bridge 缺少密钥和浏览器未请求该能力时沿用内联读取。
+
 ## 独立图像连接
 
 原生客户端在主连接发送 `{"op":"hello","split_preview":true}`。支持的 Bridge 返回仅在该控制会话有效的随机 UUID `preview_key`，桌面原生层保留密钥，给 WebView 的 hello 仅标记 `split_preview:true`。缺少密钥时沿用原有单连接协议。客户端通过同一 SSH 转发端口打开 `/preview/<preview_key>`，收到 `{"op":"preview_attached"}` 后接收 RCI1、RCD1、RCT1 和 RGBD 文本错误。同一密钥只允许一个活动读取端，未知、过期或重复绑定会被关闭。读取端发送业务消息也会关闭该连接。
 
-所有订阅、取消、资源请求、视觉目标和任务操作都通过主连接。图像连接关闭后，主连接仍持有订阅。原生客户端从 250 ms 起指数退避，最长间隔 5 秒，主连接结束时终止重试。原生 `preview_link` 事件以 `ready` 和 `message` 通知主窗口。图像写入锁忙或内核待发送量超过 128 KiB 时跳过该帧。开始分片后超时会关闭图像连接。主连接和图像连接之间没有跨连接到达顺序保证，RGBD 按订阅令牌隔离迟到帧。
+订阅、取消、视觉目标和任务操作通过主连接。资源按协商结果分流。图像连接关闭后，主连接仍持有订阅。原生客户端从 250 ms 起指数退避，最长间隔 5 秒，主连接结束时终止重试。原生 `preview_link` 事件以 `ready` 和 `message` 通知主窗口。图像写入锁忙或内核待发送量超过 128 KiB 时跳过该帧。开始分片后超时会关闭图像连接。主连接和图像连接之间没有跨连接到达顺序保证，RGBD 按订阅令牌隔离迟到帧。
 
 ## RGBD 点云预览（RCD1）
 

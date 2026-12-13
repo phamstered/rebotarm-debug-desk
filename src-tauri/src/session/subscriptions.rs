@@ -35,6 +35,7 @@ pub struct SubscriptionRegistry {
     sequence: u64,
     topics: BTreeMap<String, Topic>,
     limit: usize,
+    topic_unsubscribe: bool,
 }
 
 impl SubscriptionRegistry {
@@ -44,7 +45,13 @@ impl SubscriptionRegistry {
             sequence: 0,
             topics: BTreeMap::new(),
             limit,
+            topic_unsubscribe: false,
         }
+    }
+
+    pub fn with_topic_unsubscribe(mut self, enabled: bool) -> Self {
+        self.topic_unsubscribe = enabled;
+        self
     }
 
     pub fn acquire(
@@ -145,9 +152,12 @@ impl SubscriptionRegistry {
         let mut changes = Vec::new();
         for (topic, entry) in &mut self.topics {
             let desired = !entry.consumers.is_empty();
-            // Current Bridge only supports unsubscribe for Image. Keep other
-            // upstream subscriptions dormant until disconnect; stop fan-out now.
-            if !desired && entry.subscribed && entry.message_type != "sensor_msgs/msg/Image" {
+            // Older Bridges can only release Image subscriptions.
+            if !self.topic_unsubscribe
+                && !desired
+                && entry.subscribed
+                && entry.message_type != "sensor_msgs/msg/Image"
+            {
                 continue;
             }
             if entry.pending.is_none() && !entry.failed && desired != entry.subscribed {
@@ -286,6 +296,22 @@ mod tests {
         assert!(fresh
             .acquire("/second", "sensor_msgs/msg/Image", a)
             .is_err());
+    }
+
+    #[test]
+    fn ordinary_release_waits_for_final_consumer_and_can_change_type_after_ack() {
+        let mut registry = SubscriptionRegistry::new(1, 1).with_topic_unsubscribe(true);
+        let a = consumer("main", "inspector");
+        let b = consumer("main", "control");
+        let sub = registry.acquire("/value", "std_msgs/msg/String", a.clone()).unwrap().remove(0);
+        registry.acknowledge(&sub, true).unwrap();
+        assert!(registry.acquire("/value", "std_msgs/msg/String", b.clone()).unwrap().is_empty());
+        assert!(registry.release("/value", &a).is_empty());
+        let unsub = registry.release("/value", &b).remove(0);
+        assert!(!unsub.subscribe);
+        registry.acknowledge(&unsub, true).unwrap();
+        assert_eq!(registry.message_type("/value"), None);
+        assert!(registry.acquire("/value", "std_msgs/msg/Bool", a).unwrap()[0].subscribe);
     }
 
     #[test]

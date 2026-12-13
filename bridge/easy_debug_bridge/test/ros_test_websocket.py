@@ -20,12 +20,12 @@ def wait_for(check, timeout=15):
 
 class WebSocket:
     """Small RFC6455 text client, using stdlib only for isolated ROS tests."""
-    def __init__(self, port):
+    def __init__(self, port, path="/"):
         self.events = {}
         self.command_id = None
         self.socket = socket.create_connection(('127.0.0.1', port), timeout=3)
         key = base64.b64encode(os.urandom(16)).decode()
-        self.socket.sendall(('GET / HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n'
+        self.socket.sendall((f'GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\n'
                             'Connection: Upgrade\r\nSec-WebSocket-Version: 13\r\n'
                             'Sec-WebSocket-Key: %s\r\n\r\n' % key).encode())
         response = b''

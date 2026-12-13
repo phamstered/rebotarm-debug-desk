@@ -46,7 +46,7 @@ export type PositionMotionControls = {
 const idle: PositionMotionState = { commandId: "", label: "", phase: "idle", message: "" };
 const phases: PositionMotionPhase[] = ["validating", "planning", "executing", "verifying", "waiting", "paused", "canceling", "stopping", "stop_failed", "succeeded", "failed", "canceled"];
 
-export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMessage">, connected: boolean, profileKey: string, localBlock: string): PositionMotionControls {
+export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMessage">, connected: boolean, profileKey: string, localBlock: string, scopedTopics = false): PositionMotionControls {
   const shared = useNativeTaskSnapshot(nativeDesktop() && connected);
   // A different window's environment transition is not a submitted pose goal.
   // Block before creating a local command id or entering uncertain ACK recovery.
@@ -90,7 +90,15 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
     let driveExpiry: number | undefined, gripperExpiry: number | undefined, liveExpiry: number | undefined;
     let livePosition: number | undefined, liveAt = -Infinity;
     let snapshotPosition: number | undefined, snapshotUntil = -Infinity;
-    let subscribedGripper = false;
+    // Capture the negotiated capability with this session. Teaching and
+    // Inspector may independently own this same calibrated feedback topic.
+    const gripperTopic = "/robot_feedback/joint_states";
+    let gripperInterest: symbol | undefined;
+    const releaseGripper = () => {
+      if (!scopedTopics || !gripperInterest) return;
+      gripperInterest = undefined;
+      void bridge.request({ op: "unsubscribe", topic: gripperTopic }, 3000, undefined, "motion-gripper").catch(() => {});
+    };
     const liveFresh = () => livePosition !== undefined && performance.now() - liveAt < 1000;
     const clearLive = () => {
       livePosition = undefined; liveAt = -Infinity;
@@ -147,10 +155,18 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
         }
         snapshotPosition = gripperFresh && typeof reply.gripper_position === "number" && Number.isFinite(reply.gripper_position) ? reply.gripper_position : undefined;
         snapshotUntil = gripperFresh && snapshotPosition !== undefined ? performance.now() + remaining : -Infinity;
-        if (reply.gripper_supported === true && reply.gripper_joint_name === GRIPPER_JOINT_NAME && !subscribedGripper) {
-          subscribedGripper = true;
-          void bridge.request({ op: "subscribe", topic: "/robot_feedback/joint_states", type: "sensor_msgs/msg/JointState" }, 3000, abort.signal).catch(() => {
-            if (generation.current === current && !abort.signal.aborted) subscribedGripper = false;
+        if (reply.gripper_supported !== true || reply.gripper_joint_name !== GRIPPER_JOINT_NAME) {
+          releaseGripper();
+        } else if (!gripperInterest) {
+          const interest = gripperInterest = Symbol();
+          const subscribe = { op: "subscribe", topic: gripperTopic, type: "sensor_msgs/msg/JointState" };
+          const pending = scopedTopics ? bridge.request(subscribe, 3000, abort.signal, "motion-gripper")
+            : bridge.request(subscribe, 3000, abort.signal);
+          void pending.catch(() => {
+            if (generation.current === current && !abort.signal.aborted && gripperInterest === interest) {
+              releaseGripper();
+              gripperInterest = undefined;
+            }
           });
         }
         if (gripperFresh) gripperExpiry = window.setTimeout(() => {
@@ -186,7 +202,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
     const off = bridge.onMessage((message) => {
       if (generation.current !== current || abort.signal.aborted) return;
       if (message.op === "native_position_info_changed") { void poll(); return; }
-      if (message.op === "topic_message" && message.topic === "/robot_feedback/joint_states") {
+      if (message.op === "topic_message" && message.topic === gripperTopic) {
         const g = context.current.info.gripper;
         if (!g.supported) return;
         const data = message.data as { name?: unknown; position?: unknown } | null;
@@ -226,7 +242,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
     });
     void poll();
     const timer = nativeDesktop() ? undefined : window.setInterval(() => void poll(), 100);
-    return () => { generation.current++; abort.abort(); window.clearInterval(timer); if (driveExpiry !== undefined) window.clearTimeout(driveExpiry); if (gripperExpiry !== undefined) window.clearTimeout(gripperExpiry); if (liveExpiry !== undefined) window.clearTimeout(liveExpiry); off(); };
+    return () => { generation.current++; abort.abort(); releaseGripper(); window.clearInterval(timer); if (driveExpiry !== undefined) window.clearTimeout(driveExpiry); if (gripperExpiry !== undefined) window.clearTimeout(gripperExpiry); if (liveExpiry !== undefined) window.clearTimeout(liveExpiry); off(); };
   }, [bridge, connected, profileKey]);
 
   async function execute(position: CustomPosition | "home" | { kind: "joint"; jointName: string; position: number } | { kind: "joints"; targets: Record<string, number>; duration: number } | { kind: "tcp"; pose: TcpPose; duration?: number; gripperPosition?: number } | { kind: "group"; group: MotionGroup }) {

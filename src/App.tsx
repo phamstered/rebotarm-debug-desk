@@ -43,6 +43,7 @@ import { GravityIdentificationPage } from "./GravityIdentificationPage";
 import { MotorPage } from "./MotorPage";
 import { MonitorPage } from "./MonitorPage";
 import { useNativeMonitor } from "./useNativeMonitor";
+import { useBrowserMonitorSubscriptions } from "./useBrowserMonitorSubscriptions";
 import { useMonitorWorkspace, clearMonitorSamples } from "./useMonitorWorkspace";
 import { monitorCaptureConfig, MonitorReplay, applyMonitorReplay } from "./nativeMonitorLogic";
 import { PositionPage } from "./PositionPage";
@@ -421,6 +422,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   const [topics, setTopics] = useState<TopicInfo[]>([]);
   const [topicFilter, setTopicFilter] = useState("");
   const [selected, setSelected] = useState<string>("");
+  const [selectedGraphType, setSelectedGraphType] = useState("");
   const [selectedNode, setSelectedNode] = useState("");
   const [topicSubscribeError, setTopicSubscribeError] = useState("");
   const [messages, setMessages] = useState<Record<string, TopicSample>>({});
@@ -435,6 +437,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   const hardwareStatusRef = useRef<HardwareStatus | null>(null);
   useEffect(() => { hardwareStatusRef.current = hardwareStatus; }, [hardwareStatus]);
   const [bridgeHello, setBridgeHello] = useState<BridgeHelloInfo | null>(null);
+  const scopedTopics = bridgeHello?.topicUnsubscribeSupported === true;
   const [agentStatus, setAgentStatus] = useState<AgentServiceStatus | null>(null);
   const [agentError, setAgentError] = useState("");
   const [usbProbe, setUsbProbe] = useState<UsbProbeStatus | null>(null);
@@ -471,7 +474,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   const [documentVisible, setDocumentVisible] = useState(!document.hidden);
   const windowVisible = pageWindowVisible(documentVisible, hostedPage, workspace.snapshot);
   const [inspectorDataVisible, setInspectorDataVisible] = useState(true);
-  const [imageSubscriptionRevision, setImageSubscriptionRevision] = useState(0);
+  const [inspectorSubscriptionRevision, setInspectorSubscriptionRevision] = useState(0);
   const monitorEditor = useMonitorWorkspace(profile.jointStateTopic, nativeDesktop(), hostedPage === "monitor" || hostedPage === "dashboard");
   const { workspace: monitorWorkspace, change: setMonitorWorkspace, setData: setMonitorData } = monitorEditor;
   const motionErrorSampler = useRef(new MotionErrorSampler());
@@ -540,8 +543,8 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     );
   }, [topicFilter, topics]);
   const selectedTopicType = useMemo(
-    () => topics.find((topic) => topic.name === selected)?.types[0] ?? "",
-    [selected, topics],
+    () => topics.find((topic) => topic.name === selected)?.types[0] ?? selectedGraphType,
+    [selected, topics, selectedGraphType],
   );
   const imageTopicNamesRef = useRef(new Set<string>());
   imageTopicNamesRef.current = new Set(topics.filter((topic) => topic.types[0] === "sensor_msgs/msg/Image").map((topic) => topic.name));
@@ -561,19 +564,26 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     return () => document.removeEventListener("visibilitychange", changed);
   }, []);
   useEffect(() => {
-    if (stage !== "connected" || appPage !== "dashboard" || !windowVisible || !liveUpdates || !panels.inspector || !sidebars.right || !inspectorDataVisible || selectedNode || selectedTopicType !== "sensor_msgs/msg/Image") return;
+    const image = selectedTopicType === "sensor_msgs/msg/Image";
+    if (stage !== "connected" || appPage !== "dashboard" || !windowVisible || !liveUpdates || !panels.inspector || !sidebars.right || !inspectorDataVisible || selectedNode || !selectedTopicType || (!image && !scopedTopics)) return;
     let disposed = false;
     const generation = connectionGenerationRef.current;
-    void bridge.request({ op: "subscribe", topic: selected, type: selectedTopicType }).catch((reason: unknown) => {
+    const subscription = { op: "subscribe", topic: selected, type: selectedTopicType };
+    // An Inspector release must never remove a default status or controller consumer.
+    const pending = image ? bridge.request(subscription) : bridge.request(subscription, 10000, undefined, "inspector");
+    void pending.catch((reason: unknown) => {
       if (!disposed && generation === connectionGenerationRef.current) setTopicSubscribeError(String(reason));
     });
     return () => {
       disposed = true;
-      // A legacy Bridge may not implement unsubscribe; its build-id prompt still offers upgrade.
+      if (!image) {
+        void bridge.request({ op: "unsubscribe", topic: selected }, 10000, undefined, "inspector").catch(() => {});
+        return;
+      }
       void bridge.request({ op: "unsubscribe", topic: selected }).catch(() => {});
       setMessages((current) => { const next = { ...current }; delete next[selected]; return next; });
     };
-  }, [bridge, stage, appPage, windowVisible, liveUpdates, panels.inspector, sidebars.right, inspectorDataVisible, selected, selectedNode, selectedTopicType, imageSubscriptionRevision]);
+  }, [bridge, stage, appPage, windowVisible, liveUpdates, panels.inspector, sidebars.right, inspectorDataVisible, selected, selectedNode, selectedTopicType, inspectorSubscriptionRevision, scopedTopics]);
 
   const [objectsEnabled, setObjectsEnabled] = useState(false);
   const objectsSupported = bridgeHello?.objectDetectionSupported === true && profile.rgbdTargetFrame === "base_link";
@@ -600,11 +610,16 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     setTrajectoryStateError("");
     if (stage !== "connected" || !controllerStateTopic) return;
     let disposed = false;
-    void bridge.request({ op: "subscribe", topic: controllerStateTopic, type: "control_msgs/msg/JointTrajectoryControllerState" }).catch((reason: unknown) => {
+    const request = { op: "subscribe", topic: controllerStateTopic, type: "control_msgs/msg/JointTrajectoryControllerState" };
+    const pending = scopedTopics ? bridge.request(request, 10000, undefined, "controller-state") : bridge.request(request);
+    void pending.catch((reason: unknown) => {
       if (!disposed) setTrajectoryStateError(`无法读取轨迹控制器反馈：${reason instanceof Error ? reason.message : String(reason)}`);
     });
-    return () => { disposed = true; };
-  }, [bridge, stage, controllerStateTopic]);
+    return () => {
+      disposed = true;
+      if (scopedTopics) void bridge.request({ op: "unsubscribe", topic: controllerStateTopic }, 10000, undefined, "controller-state").catch(() => {});
+    };
+  }, [bridge, stage, controllerStateTopic, scopedTopics]);
 
   useEffect(() => {
     motionErrorSampler.current.reset();
@@ -613,13 +628,17 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
 
   useEffect(() => {
     setMotionErrorSubscriptionError("");
-    if (stage !== "connected" || !motionErrorsEnabled || nativeMonitor) return;
+    if (stage !== "connected" || !motionErrorsEnabled || nativeMonitor || scopedTopics) return;
     let disposed = false;
     void bridge.request({ op: "subscribe", topic: ARM_ERROR_CONTROLLER_TOPIC, type: "control_msgs/msg/JointTrajectoryControllerState" })
       .catch((reason: unknown) => { if (!disposed) setMotionErrorSubscriptionError(`控制器反馈订阅失败：${String(reason)}`); });
     // The subscription is shared with Robot View / Inspector until disconnect.
     return () => { disposed = true; };
-  }, [bridge, stage, motionErrorsEnabled, nativeMonitor]);
+  }, [bridge, stage, motionErrorsEnabled, nativeMonitor, scopedTopics]);
+
+  useBrowserMonitorSubscriptions(bridge,
+    !nativeDesktop() && scopedTopics && stage === "connected" ? monitorCapture.config.topics : null,
+    setMotionErrorSubscriptionError);
 
   const sendTrajectory = useCallback(async (request: TrajectorySendRequest) => {
     if (controllers.action) throw new Error("Controller 切换进行中，请等待完成");
@@ -670,7 +689,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   const clockSync = useClockSync(bridge, stage === "connected", JSON.stringify([positionProfileKey, effectiveLocalPort, profile.remotePort, profile.rosDomainId, profile.jointStateTopic]), nativeDesktop() ? sharedObservations : undefined);
   const positionMotion = usePositionMotion(bridge, stage === "connected", positionProfileKey,
     controllerAction ? "Controller 切换进行中，请等待完成" : statusActionBusy ? "控制模式操作进行中，请等待完成" : !liveUpdates ? "实时显示已暂停，请恢复后执行" : controlStreaming || gravitySessionActive ? "其他控制任务正在运行，请先停止" :
-      activeTrajectoryController?.name.replace(/^\//, "") !== "arm_trajectory_controller" ? "请先激活 arm_trajectory_controller 轨迹控制" : "");
+      activeTrajectoryController?.name.replace(/^\//, "") !== "arm_trajectory_controller" ? "请先激活 arm_trajectory_controller 轨迹控制" : "", scopedTopics);
   const controllerDisabledReason = positionMotion.busy ? "运动任务尚未结束，请先取消并确认停止" :
     statusActionBusy ? "控制模式操作进行中，请等待完成" : controlStreaming || gravitySessionActive ? "其他控制任务正在运行，请先停止" :
     !liveUpdates ? "实时显示已暂停，请恢复后操作" : "";
@@ -699,10 +718,12 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   useEffect(() => {
     if (stage !== "connected" || !bridge || !armMode?.teachingRunning) return;
     const abort = new AbortController();
-    void bridge.request({ op: "subscribe", topic: TEACHING_FEEDBACK_TOPIC, type: "sensor_msgs/msg/JointState" }, 3000, abort.signal).catch(() => {});
-    // The connection owns this low-rate feedback subscription, shared with Motion.
-    return () => abort.abort();
-  }, [bridge, stage, armMode?.teachingRunning]);
+    void bridge.request({ op: "subscribe", topic: TEACHING_FEEDBACK_TOPIC, type: "sensor_msgs/msg/JointState" }, 3000, abort.signal, "teaching").catch(() => {});
+    return () => {
+      abort.abort();
+      if (scopedTopics) void bridge.request({op: "unsubscribe", topic: TEACHING_FEEDBACK_TOPIC}, 3000, undefined, "teaching").catch(() => {});
+    };
+  }, [bridge, stage, armMode?.teachingRunning, scopedTopics]);
 
   function openSavePose() {
     if (armMode?.teachingRunning) {
@@ -870,6 +891,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           bridgeVersion: message.bridge_version,
           bridgeBuildId: message.bridge_build_id,
           rosDistro: message.ros_distro,
+          topicUnsubscribeSupported: message.topic_unsubscribe_supported,
           rgbdSubscriptionIdSupported: message.rgbd_subscription_id_supported,
           objectDetectionSupported: message.object_detection_supported,
           visualPickSupported: message.visual_pick_supported,
@@ -1229,6 +1251,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     setTopics([]);
     setTopicFilter("");
     setSelected("");
+    setSelectedGraphType("");
     setSelectedNode("");
     setTopicSubscribeError("");
     setMessages({});
@@ -1276,6 +1299,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       setSshOk(true); setBridgeUp(true); setError("");
       setBridgeHello({ bridgeVersion: hello.bridge_version, bridgeBuildId: hello.bridge_build_id,
         rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
+        topicUnsubscribeSupported: hello.topic_unsubscribe_supported,
         rgbdSubscriptionIdSupported: hello.rgbd_subscription_id_supported,
         objectDetectionSupported: hello.object_detection_supported, visualPickSupported: hello.visual_pick_supported });
       setTopics(discovered);
@@ -1342,7 +1366,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       activeStep = "bridge";
       const hello = await bridge.connect({ ...profile, localPort });
       setBridgeUp(true);
-      setBridgeHello(current => ({...current, bridgeVersion:hello.bridge_version,bridgeBuildId:hello.bridge_build_id,rosDistro:hello.ros_distro,controllersInfoSupported:hello.controllers_info_supported}));
+      setBridgeHello(current => ({...current, bridgeVersion:hello.bridge_version,bridgeBuildId:hello.bridge_build_id,rosDistro:hello.ros_distro,controllersInfoSupported:hello.controllers_info_supported,topicUnsubscribeSupported:hello.topic_unsubscribe_supported}));
       const versionCheck = checkBridgeVersion(hello);
       setBridgeVersionCheck(versionCheck);
       if (versionCheck.status === "mismatch") {
@@ -1410,8 +1434,9 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       void invoke<RosbagStatus>("get_rosbag_status", { profile })
         .then(setRosbagStatus)
         .catch((reason) => setToolbarNotice(`无法读取 rosbag 状态：${reason instanceof Error ? reason.message : String(reason)}`,true));
+      const playbackGeneration = connectionGenerationRef.current;
       void invoke<RosbagPlayStatus>("get_rosbag_play_status", { profile })
-        .then(setRosbagPlayStatus)
+        .then(status => { if (connectionGenerationRef.current === playbackGeneration) setRosbagPlayStatus(status); })
         .catch(() => undefined);
       }
     } catch (reason) {
@@ -1608,7 +1633,8 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       setBagClockMs(null);
       setBagOriginMs(null);
       setBagWallStartedAtMs(status.playing ? performance.now() : null);
-      if (status.playing) {
+      // On capable Bridges Monitor owns /clock for exactly the playback interval.
+      if (status.playing && !scopedTopics) {
         try {
           await bridge.request({
             op: "subscribe",
@@ -1705,6 +1731,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   async function selectTopic(topic: TopicInfo) {
     const generation = connectionGenerationRef.current;
     setSelected(topic.name);
+    setSelectedGraphType(topic.types[0] ?? "");
     setSelectedNode("");
     setFocusController("");
     setTopicSubscribeError("");
@@ -1712,7 +1739,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       setTopicSubscribeError("该 Topic 没有可用消息类型");
       return;
     }
-    if (topic.types[0] === "sensor_msgs/msg/Image") { setImageSubscriptionRevision((current) => current + 1); return; }
+    if (scopedTopics || topic.types[0] === "sensor_msgs/msg/Image") { setInspectorSubscriptionRevision((current) => current + 1); return; }
     try {
       await bridge.request({ op: "subscribe", topic: topic.name, type: topic.types[0] });
     } catch (reason) {

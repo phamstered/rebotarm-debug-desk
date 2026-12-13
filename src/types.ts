@@ -234,6 +234,7 @@ export type MotionArrivalError = {
 
 export type BridgeEnvelope = {
   split_preview?: boolean;
+  split_resources?: boolean;
   ready?: boolean;
   motor_control?: MotorControlCapabilities;
   motor_control_supported?: boolean;
@@ -261,6 +262,19 @@ export type BridgeEnvelope = {
   controllers?: Array<{name:string; type_name:string; state:string; claimed_interfaces?:string[]}>;
   subscription_id?: string;
   frame_age_ms?: number;
+  topic_unsubscribe_supported?: boolean;
+  delivery_stats_supported?: boolean;
+  /** Per-session delivery_stats. Queue sizes exclude in-flight socket writes. */
+  queue_messages?: number;
+  queue_bytes?: number;
+  peak_bytes?: number;
+  peak_messages?: number;
+  sent?: number;
+  coalesced?: number;
+  dropped?: number;
+  max_queue_us?: number;
+  max_write_us?: number;
+  preview_dropped?: number;
   rgbd_subscription_id_supported?: boolean;
   object_detection_supported?: boolean;
   visual_pick_supported?: boolean;

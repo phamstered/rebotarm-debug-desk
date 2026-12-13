@@ -38,7 +38,7 @@ Motor 的 POS_VEL「执行目标并保持」由 Bridge 在 ROS 侧每 20 ms 续�
 ## 1. 连接与会话
 
 - 安装版的 Bridge WebSocket 由 Rust 会话持有，WebView 不再直接建立上游连接。连接代次及窗口身份由原生 IPC 核验，断开使旧请求与在途数据失效。图像仍为二进制；每个消费者只有一个在途拉取，预览队列按流保留最新帧，ACK/任务事件不使用预览覆盖策略。
-- 同一 Topic 的组件订阅可按消费者名称合并，手眼 RGB 与其他观察组件分别持有兴趣；最后一个 Image 消费者释放时才取消上游订阅。普通 Topic 按现有 Bridge 能力保留上游订阅至断连。跨 IPC 的排队与传输耗时计入反馈/图像新鲜度，不把晚收到的旧帧重置为新鲜。
+- 同一 Topic 的组件订阅可按消费者名称合并，手眼 RGB 与其他观察组件分别持有兴趣；新 Bridge 在最后一个消费者离开后取消对应的上游订阅。旧版 Bridge 继续将非图像订阅保留至断连。跨 IPC 的排队与传输耗时计入反馈/图像新鲜度，不把晚收到的旧帧重置为新鲜。
 
 - 首页 / 连接配置主表单只编辑 SSH 主机、用户名、端口、私钥；「高级」（默认折叠）编辑 ROS Domain 与 ROS 环境脚本。URDF / JointState / Command / Status Topic 与 TCP Link 用内置默认，界面不编辑；持久化仍写出这些键，旧 localStorage 字段会继续读入。
 - 连接后可从全局工具栏重新打开连接配置；保存不会中断当前 SSH/Bridge 会话，新值在下次重连时生效。
@@ -49,7 +49,7 @@ Motor 的 POS_VEL「执行目标并保持」由 Bridge 在 ROS 侧每 20 ms 续�
 - 首页展示上次连接一行摘要（耗时或失败步骤/原因）。成功 SSH 的主机记入最近主机一键回填。
 - `ROS_DOMAIN_ID` 与默认或上次成功值不一致时，状态条给出轻量提示。
 - **默认**连接成功进入 Status；顶部工具条提供「断开并重连…」、Bridge 版本徽章（不匹配点开既有升级提示）、Fault 芯片（跳转 Status Hardware 高亮）。设置可关闭「连接成功后打开 Status」。
-- 桌面新建或重连 Bridge 时会在八秒内等待 hello。其他客户端已订阅的 Topic、主动电机反馈和任务广播可能先到；握手期间直接丢弃这些数据。新会话的状态和日志只接收握手完成后的事件。
+- 桌面新建或重连 Bridge 时会在八秒内等待 hello。旧版 Bridge 的 Topic 广播、主动电机反馈和任务广播可能先到；握手期间直接丢弃这些数据。新会话的状态和日志只接收握手完成后的事件。
 - Bridge 订阅默认 JointState Topic 后，收到首帧即视为 ROS 就绪（冒烟）；此前 Monitor / Motor 导航禁用。HardwareStatus 首帧点亮对应状态灯。
 - 首选本地端口被占用时自动选择空闲端口，并在界面显示实际转发端口。
 - 断开连接时关闭 WebSocket、SSH 隧道；电机命令流运行时先请求 DISABLE。手动断开会终止自动恢复。
@@ -167,7 +167,7 @@ Robot View 左臂腕部点云默认使用 `/cameras/left_arm/wrist/` 下的彩�
 - 大型 URDF 网格采用顺序加载，避免多个大型 WebSocket 响应同时排队；单个资源使用 30 秒超时，并在失败提示中显示具体 `package://` URI。
 - 首次访问后保留已加载的 Three.js 场景、相机和 OrbitControls；切换 Topic Graph 或主导航后返回无需重取资源或重建场景。隐藏时停止帧循环并取消未结束的 TCP 拖拽；未完成的加载则取消，返回时重试。资源和纹理全部完成后才显示模型，并显示获取/解析进度。
 - 会话内资源使用 128 MiB LRU 字节缓存，同时请求同 URI 会合并。失败不缓存，超出预算的单文件可使用但不留存；断开/重连会清空缓存，URDF 变化释放旧场景，Blob URL、geometry、material 和 texture 随场景释放。同 URI 文件内容改变后需重连获取新版。
-- 资源优先走 `RCR1` 原始二进制帧，兼容旧 Bridge Base64 响应；单文件上限 64 MiB。切页/断线会取消本地等待及后续资源请求，迟到结果不会挂到新场景；已发送的远端资源读取不会被中止。
+- 资源优先走 `RCR1` 原始二进制帧，兼容旧 Bridge Base64 响应；单文件上限 64 MiB。切页/断线会取消本地等待及后续资源请求，迟到结果不会挂到新场景；独立资源连接会在原生请求超时或会话结束时释放，单个页面取消等待不会打断其他消费者共享的加载。
 - Robot View 的 URDF 错误与轨迹控制器状态使用同一个响应式 heads-up 网格排版，在常规和窄面板下不会互相覆盖。
 - Tauri CSP 同时允许 Three.js 通过 `connect-src blob:` 获取 STL/DAE/OBJ Blob；网格解析失败时显示 Blob 路径和底层错误原因。
 
@@ -196,6 +196,11 @@ Robot View 左臂腕部点云默认使用 `/cameras/left_arm/wrist/` 下的彩�
 当前验证使用隔离 ROS 模拟器与固件主机测试；这不等于电机的速度单位、方向、零速、载荷、在线切换及停止行为已通过台架验收。旧固件断流 500 ms 可锁存 fault 11 并保持 HOLD，不能笼统承诺“500 ms 后自动 DISABLE”；新固件允许 fault 11 下幂等 DISABLE，但不清故障锁。
 
 ## 7. WebSocket 协议
+
+- 普通 Topic 与图像按连接分发。切换或隐藏 Inspector 会释放该视图的订阅，Monitor、控制反馈和其他窗口各自保留所需数据。ROS 内部安全订阅独立存在。
+- 安装版在首次加载模型资源时按需建立单独的资源连接。慢读、资源超限或取消不会占用主连接的发送队列。旧版与浏览器仍支持主连接读取。各通道共用 SSH 带宽。
+- 每个主连接独立排队。拥堵时普通实时数据按 Topic 合并，因此 Monitor 不保证记录每个源样本。控制回执、故障反馈、任务事件与模型描述不覆盖。队列溢出导致受影响连接显式断开，任务仍按原停止与恢复条件核验。
+- [回归基线与只读测量](./bridge-baseline) 提供功能入口清点、HTML 报告、队列统计、时延和隔离并发验证。
 
 - 使用 UTF-8 JSON 文本帧。
 - 支持 hello（含 `bridge_version` / `bridge_build_id` / `ros_distro`）、topics、graph、topic_info、node_info、subscribe、resource、joint_command、trajectory_command 操作。

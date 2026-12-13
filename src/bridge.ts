@@ -2,8 +2,11 @@ import type { BridgeEnvelope, ConnectionProfile, NodeDetails, RosGraph, TopicDet
 
 export type BridgeHello = {
   split_preview?: boolean;
+  split_resources?: boolean;
   motor_control_supported?: boolean;
   controllers_info_supported?: boolean;
+  topic_unsubscribe_supported?: boolean;
+  delivery_stats_supported?: boolean;
   rgbd_subscription_id_supported?: boolean;
   object_detection_supported?: boolean;
   visual_pick_supported?: boolean;
@@ -31,6 +34,8 @@ export class BridgeClient {
       this.deliver(message);
     }) : null;
   private socket: WebSocket | null = null;
+  // Browser-only ownership. Native windows share Rust's SubscriptionRegistry.
+  private browserConsumers = new Map<string, Map<string, string | undefined>>();
   // Desktop retains bytes once in Rust; the WebView only coalesces in-flight
   // loads. Browser fallback owns its own bounded connection cache.
   private resources = new SessionResourceCache(this.native ? 0 : 128 * 1024 * 1024);
@@ -66,6 +71,7 @@ export class BridgeClient {
     return new Promise((resolve, reject) => {
       const socket = new WebSocket(`ws://127.0.0.1:${profile.localPort}`);
       socket.binaryType = "arraybuffer";
+      const generation = this.generation;
       let opened = false;
       let helloResolved = false;
       const timer = window.setTimeout(() => {
@@ -79,6 +85,12 @@ export class BridgeClient {
         resolve(hello);
       };
       socket.onopen = () => {
+        if (generation !== this.generation) {
+          window.clearTimeout(timer);
+          socket.close();
+          reject(new Error("Bridge 连接已取消"));
+          return;
+        }
         opened = true;
         this.socket = socket;
         this.send({ op: "hello" });
@@ -101,6 +113,8 @@ export class BridgeClient {
         if (message.op !== "resource") this.deliver(message);
         if (!helloResolved && message.op === "hello") {
           finishHello({
+            topic_unsubscribe_supported: message.topic_unsubscribe_supported,
+            delivery_stats_supported: message.delivery_stats_supported,
             motor_control_supported: message.motor_control_supported,
             controllers_info_supported: message.controllers_info_supported,
             bridge_version: message.bridge_version,
@@ -112,6 +126,7 @@ export class BridgeClient {
       socket.onclose = () => {
         if (this.socket !== socket) return;
         this.socket = null;
+        this.browserConsumers.clear();
         this.resources.clear();
         this.rejectPending(new Error("Bridge 连接已断开"));
         if (opened) this.deliver({ op: "disconnected" });
@@ -145,6 +160,7 @@ export class BridgeClient {
   close() {
     this.generation++;
     this.native?.close();
+    this.browserConsumers.clear();
     this.resources.clear();
     const socket = this.socket;
     this.socket = null;
@@ -175,17 +191,28 @@ export class BridgeClient {
     return this.native.monitorHistory(after);
   }
 
-  send(message: BridgeEnvelope) {
-    if (this.native) { this.native.send(message); return; }
+  send(message: BridgeEnvelope, consumer = "default") {
+    if (this.native) { this.native.send(message, consumer); return; }
     if (this.socket?.readyState !== WebSocket.OPEN) {
       throw new Error("Bridge 尚未连接");
     }
     this.socket.send(JSON.stringify(message));
+    if (message.op === "subscribe" && message.topic) {
+      const owners = this.browserConsumers.get(message.topic) ?? new Map<string, string | undefined>();
+      owners.set(consumer, message.request_id);
+      this.browserConsumers.set(message.topic, owners);
+    }
   }
 
   request(message: BridgeEnvelope, timeoutMs = 10000, signal?: AbortSignal, consumer = "default"): Promise<BridgeEnvelope> {
     if (this.native) return this.native.request(message, timeoutMs, signal, consumer);
     if (signal?.aborted) return Promise.reject(loadAborted());
+    if (message.op === "unsubscribe" && message.topic) {
+      const owners = this.browserConsumers.get(message.topic);
+      owners?.delete(consumer);
+      if (owners?.size) return Promise.resolve({ op: "unsubscribed", topic: message.topic });
+      this.browserConsumers.delete(message.topic);
+    }
     const requestId = crypto.randomUUID();
     return new Promise((resolve, reject) => {
       const cleanup = () => {
@@ -196,10 +223,22 @@ export class BridgeClient {
       const timer = window.setTimeout(() => { cleanup(); reject(new Error(`${message.op} 请求超时`)); }, timeoutMs);
       this.pending.set(requestId, {
         resolve: (response) => { cleanup(); resolve(response); },
-        reject: (error) => { cleanup(); reject(error); },
+        reject: (error) => {
+          // A rejected subscription is not an owner. An older rejection must
+          // never remove a consumer that already subscribed again.
+          if (message.op === "subscribe" && message.topic) {
+            const owners = this.browserConsumers.get(message.topic);
+            if (owners?.get(consumer) === requestId) {
+              owners.delete(consumer);
+              if (!owners.size) this.browserConsumers.delete(message.topic);
+            }
+          }
+          cleanup();
+          reject(error);
+        },
       });
       signal?.addEventListener("abort", abort, { once: true });
-      try { this.send({ ...message, request_id: requestId }); }
+      try { this.send({ ...message, request_id: requestId }, consumer); }
       catch (reason) { cleanup(); reject(reason); }
     });
   }

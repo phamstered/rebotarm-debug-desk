@@ -55,7 +55,7 @@ inline std::vector<uint8_t> binary_resource_frame(const std::string &metadata, c
   return binary_payload_frame(metadata, bytes, 'R');
 }
 
-// Guarded by BridgeNode's subscription mutex. Only image delivery is session-scoped.
+// Guarded by BridgeNode's subscription mutex. Tracks binary Image clients independently of ordinary topics.
 class ImageInterests {
  public:
   void add(const std::string &topic, uint64_t client) { topics_[topic].insert(client); }
