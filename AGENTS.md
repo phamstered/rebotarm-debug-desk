@@ -2,6 +2,10 @@
 
 本文件适用于整个仓库。**Rebotarm Debug Desk**（仓库 [`phamstered/rebotarm-debug-desk`](https://github.com/phamstered/rebotarm-debug-desk)）是运行在 macOS 的 Tauri/Rust + React/Three.js 上位机；ROS 2 Humble Bridge 运行在 Jetson/Ubuntu 22.04。Mac 不直接加入 DDS，桌面端通过 SSH 隧道访问 Jetson 上只监听 `127.0.0.1` 的 WebSocket Bridge。开始修改前先读相关的 `README.md`、`docs/architecture.md`、`docs/protocol.md` 和 `docs/basic-features.md`。用户文档站点（VitePress / GitHub Pages）：[https://phamstered.github.io/rebotarm-debug-desk/](https://phamstered.github.io/rebotarm-debug-desk/)。本地预览：`npm run docs:dev`；构建：`npm run docs:build`。
 
+## 强制规则：文档必须随代码更新
+
+**以代码为准（Code wins）。** 每次修改代码都必须核对所有受影响的文档，并在同一次变更中同步更新。发现文档与当前实现不一致时，必须核实代码行为并修正文档，禁止仅为迁就过时文档而修改正确的代码。涉及跨仓接口时，必须同步核对并更新上位机、ROS 2 控制栈和 STM32 固件仓库中受影响的文档。文档与实现未对齐，任务不得视为完成。
+
 ## 1. 变更范围与代码位置
 
 - 前端页面和会话编排在 `src/App.tsx`；可复用的输入、布局、图、URDF、运动学、轨迹及图像处理逻辑放在对应的 `src/*Logic.ts`，避免继续堆积到页面组件中。
