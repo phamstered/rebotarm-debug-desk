@@ -1,4 +1,5 @@
 import { parseObjectDetection } from "./objectDetectionLogic";
+import type { RosImageMessage } from "./imageTopicLogic";
 import { defaultProfile, type ObjectDetectionFrame } from "./types";
 import { applyPoint, type Mat4, type Quat, type Vec3, urdfToScenePoint } from "./kinematicsLogic";
 
@@ -60,6 +61,8 @@ export type RgbdFrameMeta = {
 
 export type ColoredPointCloud = {
   subscriptionId?: string;
+  /** Original color plane of this pair, independent of depth and point filters. */
+  rgbPreview?: RosImageMessage;
   objects?: ObjectDetectionFrame;
   /** Positions in URDF / base_link meters (Z-up). */
   positions: Float32Array;
@@ -325,6 +328,7 @@ export function buildColoredPointCloud(
   }
 
   return {
+    rgbPreview: { ...rgb, data_bytes: rgbBytes },
     positions: positions.subarray(0, count * 3),
     colors: colors.subarray(0, count * 3),
     depths: depths.subarray(0, count),

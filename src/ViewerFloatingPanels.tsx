@@ -8,9 +8,9 @@ import { boundViewerPanel, defaultViewerPanel, FLOATING_HEADER_HEIGHT, loadViewe
 const titles = { status: "运动控制", rgbd: "时钟同步 / RGBD", controls: "TCP / 关节操作" };
 const labels = { status: "运动状态面板", rgbd: "RGBD 面板", controls: "Robot View 操作面板" };
 
-export function ViewerFloatingPanels({ error, leading, children, rgbd, revealControls = 0 }: {
+export function ViewerFloatingPanels({ error, leading, children, rgbd, rgbPreview, revealControls = 0 }: {
   revealControls?: number;
-  error: string; leading?: ReactNode; children: ReactNode; rgbd?: ReactNode;
+  error: string; leading?: ReactNode; children: ReactNode; rgbd?: ReactNode; rgbPreview?: ReactNode;
 }) {
   const layout = useMotionLayout();
   const [docked,setDocked]=useWorkspacePreference<boolean>("viewer-docked",layout?.compact??false);
@@ -44,7 +44,8 @@ export function ViewerFloatingPanels({ error, leading, children, rgbd, revealCon
   useEffect(() => { try { localStorage.setItem(VIEWER_FLOATING_KEY, JSON.stringify(saved)); } catch { /* Use in-memory layout. */ } }, [saved]);
   useEffect(() => { if (!active) cleanup.current?.(); return () => cleanup.current?.(); }, [active, bounds.width, bounds.height]);
   const panel = (id: ViewerPanelId) => {
-    const value=boundViewerPanel(saved[id] ?? {...defaultViewerPanel(id,bounds),collapsed:!!layout?.compact&&id!=='controls'},bounds);
+    const folded = !!layout?.compact && (id === "status" || (id === "rgbd" && !rgbPreview));
+    const value = boundViewerPanel(saved[id] ?? { ...defaultViewerPanel(id, bounds), collapsed: folded }, bounds);
     return docked && id==='controls' ? {...value,x:Math.max(0,bounds.width-value.width),y:0,height:bounds.height} : value;
   };
   useEffect(()=>{
@@ -117,7 +118,8 @@ export function ViewerFloatingPanels({ error, leading, children, rgbd, revealCon
           </header>
           <div className="viewer-floating-body" hidden={state.collapsed}>
             {id === "status" ? <>{leading}{error && <div className="viewer-error" role="alert">{error}</div>}</>
-              : id === "rgbd" ? rgbd : <div className="viewer-overlay" aria-live="polite">{children}</div>}
+              : id === "rgbd" ? <div className="viewer-rgbd-panel">{rgbPreview}{rgbd}</div>
+              : <div className="viewer-overlay" aria-live="polite">{children}</div>}
           </div>
           {!state.collapsed && <button type="button" className="viewer-floating-resize" aria-label={`调整${titles[id]}浮窗大小`}
             title="拖动调整大小；方向键微调" onPointerDown={event => start(event, id, true)}

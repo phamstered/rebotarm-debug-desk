@@ -4,6 +4,7 @@ import { Group } from "three";
 import userEvent from "@testing-library/user-event";
 import rebotarmUrdf from "./testFixtures/rebotarm-kinematics.urdf?raw";
 import type { PositionMotionControls } from "./positionMotionLogic";
+import type { ColoredPointCloud } from "./rgbdPointCloudLogic";
 import type { URDFRobot } from "urdf-loader";
 import type { BridgeClient } from "./bridge";
 const doubles = vi.hoisted(() => ({ hydrate: vi.fn(), load: vi.fn(), dispose: vi.fn(), assetsDispose: vi.fn(), children: null as any }));
@@ -18,6 +19,61 @@ const robot = () => Object.assign(new Group(), { setJointValue: vi.fn() }) as un
 
 describe("Robot View lifecycle", () => {
   beforeEach(() => { vi.clearAllMocks(); doubles.hydrate.mockResolvedValue({ dispose: doubles.assetsDispose }); doubles.load.mockResolvedValue(robot()); });
+  it("updates the wrist RGB canvas without requiring a selection, points or a second subscription", async ({ onTestFinished }) => {
+    const putImageData = vi.fn();
+    const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ putImageData, clearRect: vi.fn() } as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal("ImageData", class {
+      constructor(public data: Uint8ClampedArray, public width: number, public height: number) {}
+    });
+    onTestFinished(() => { context.mockRestore(); vi.unstubAllGlobals(); });
+    const bridge = { send: vi.fn(), request: vi.fn(), onMessage: vi.fn(() => vi.fn()) };
+    const frame = (red: number): ColoredPointCloud => ({
+      subscriptionId: "current", positions: new Float32Array(), colors: new Float32Array(), depths: new Float32Array(), count: 0,
+      sourceFrame: "camera", targetFrame: "base_link", stampDiffNs: 0,
+      rgbPreview: { width: 1, height: 2, step: 4, encoding: "bgr8",
+        data_bytes: new Uint8Array([1, 2, red, 0, 4, 5, 6, 0]) },
+    });
+    const status = { enabled: true, stale: false, tfOk: true, tfError: "", fps: 30, pointCount: 0 };
+    const viewer = (cloud: ColoredPointCloud | null, rgbdStatus?: typeof status, active = true) => (
+      <MotionLayoutProvider active>
+        <UrdfViewer {...props} bridge={bridge as unknown as BridgeClient} active={active}
+          rgbdSubscriptionId="current" rgbdVisible={false} objectsEnabled={false} rgbdCloud={cloud} rgbdStatus={rgbdStatus} />
+      </MotionLayoutProvider>
+    );
+    const label = "腕部相机实时 RGB";
+    const first = frame(3);
+    const view = render(viewer(first));
+    await waitFor(() => expect(screen.getByLabelText(label)).toBeVisible());
+    expect(screen.getByLabelText("RGBD 面板")).toContainElement(screen.getByLabelText(label));
+    const pixels = () => Array.from((putImageData.mock.lastCall?.[0] as ImageData).data);
+    expect(pixels()).toEqual([3, 2, 1, 255, 6, 5, 4, 255]);
+    const second = frame(9);
+    view.rerender(viewer(second, status));
+    await waitFor(() => expect(pixels()).toEqual([9, 2, 1, 255, 6, 5, 4, 255]));
+    const truncated = { ...second, rgbPreview: { ...second.rgbPreview!, data_bytes: new Uint8Array(3) } };
+    for (const unavailable of [
+      viewer(truncated, status),
+      viewer(second, { ...status, stale: true }),
+      viewer(second, { ...status, tfOk: false, tfError: "TF unavailable" }),
+      viewer({ ...second, subscriptionId: "previous" }, status),
+      viewer(second, status, false),
+      viewer(null, status),
+      viewer(second, { ...status, enabled: false }),
+    ]) {
+      view.rerender(unavailable);
+      const canvas = screen.queryByLabelText(label);
+      expect(canvas === null || canvas.hidden).toBe(true);
+      view.rerender(viewer(first, status));
+      await waitFor(() => expect(screen.getByLabelText(label)).toBeVisible());
+      expect(pixels()).toEqual([3, 2, 1, 255, 6, 5, 4, 255]);
+    }
+    view.unmount();
+    expect(bridge.send).not.toHaveBeenCalled();
+    expect(bridge.request).not.toHaveBeenCalled();
+    expect(bridge.onMessage).not.toHaveBeenCalled();
+    expect(props.onSendTrajectory).not.toHaveBeenCalled();
+  });
   it("places capture last in TCP operations and keeps it separate from motion confirmation", async () => {
     const user = userEvent.setup(), save = vi.fn();
     const view = render(<MotionLayoutProvider active><UrdfViewer {...props} onSavePose={save} /></MotionLayoutProvider>);
