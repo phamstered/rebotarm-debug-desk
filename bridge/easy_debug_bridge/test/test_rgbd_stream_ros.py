@@ -28,6 +28,8 @@ class StreamRobot(ClockRobot):
         self.tf_enabled = True
         self.depth_enabled = True
         self.images_enabled = True
+        self.image_lag_ns = 0
+        self.last_image_ns = 0
         self.replay_older_pair = False
         self.delayed = collections.deque()
         self.image_period = .05
@@ -65,6 +67,13 @@ class StreamRobot(ClockRobot):
             self.delayed.append((mono+self.tf_delay, tf))
         if not self.images_enabled:
             return
+        # Delay only camera timestamps. Keep TF advancing, and wait for the
+        # delayed stream to catch up before emitting another capture.
+        stamp_ns -= self.image_lag_ns
+        if stamp_ns <= self.last_image_ns:
+            return
+        self.last_image_ns = stamp_ns
+        stamp = Time(nanoseconds=stamp_ns).to_msg()
         w, h = self.width, self.height
         if self.data_size != (w, h):
             self.rgb_data = array.array('B', [255, 0, 0])*(w*h)
@@ -312,6 +321,38 @@ def main(binary):
             rejected('/preview/' + '0' * 36)
             media = attach_preview()
             rejected(path)
+
+            # Keep the split preview attached across a burst with only 35 ms
+            # of source lifetime left. Static TF and tiny frames isolate the
+            # admission check from transform delays and socket backpressure.
+            robot.width, robot.height = 2, 2
+            subscribe(owner, 'deadline', target_frame='clock_mount', max_fps=30.)
+
+            def fresh_preview(since_ns):
+                message = media.receive()
+                assert message['op'] == 'rgbd_frame' and message['subscription_id'] == 'deadline', message
+                if not message['tf_ok']:
+                    return False  # The pause while camera timestamps catch up may report a gap.
+                assert message['frame_age_ms'] <= 450., message
+                stamp = message['rgb']['header']['stamp']
+                return stamp['sec'] * 10**9 + stamp['nanosec'] >= since_ns
+
+            wait_for(lambda: fresh_preview(0), timeout=4)
+            before = owner.request('delivery_stats')['preview_dropped']
+            robot.image_lag_ns = 465_000_000
+
+            def skipped_pairs():
+                assert owner.request('clock_sync_info')['state'] == 'synchronized'
+                return owner.request('delivery_stats')['preview_dropped'] >= before + 3
+
+            wait_for(skipped_pairs, timeout=4)
+            resume_ns = robot.get_clock().now().nanoseconds
+            robot.image_lag_ns = 0
+            wait_for(lambda: fresh_preview(resume_ns), timeout=4)
+            assert owner.request('unsubscribe_rgbd')['op'] == 'unsubscribed_rgbd'
+            assert not owner.rgbd and not owner.tf_errors
+
+            robot.width, robot.height = 640, 480
             media.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
             subscribe(owner, 'split', 640, 480, target_frame='clock_mount', max_fps=30.)
             drain(owner, 2.)
@@ -330,7 +371,7 @@ def main(binary):
             assert process.poll() is None
             print('PASS: 80/120ms delayed TF under continuous input; out-of-order RGBD replay; TF/depth outage grace and recovery; '
                   '30 Hz default preview and explicit 12 Hz profile, unique pairs, independent clients, shared source readers, partial/all-client release, '
-                  'unsubscribe/resubscribe tokens, slow-reader isolation')
+                  'unsubscribe/resubscribe tokens, near-expiry drops on a live preview, slow-reader isolation')
         except Exception:
             print('Bridge process returncode:', process.poll(), file=sys.stderr)
             log.seek(0)

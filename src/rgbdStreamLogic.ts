@@ -18,8 +18,12 @@ function waitForFrame(state: RgbdSessionState, reason: string): RgbdSessionState
   return { ...state, cloud: null, stale: true, tfError: "", waitingReason: reason };
 }
 
+function cloudDeadline(state: RgbdSessionState): number {
+  return state.expiresAt ?? state.lastFrameAt + RGBD_FRAME_TTL_MS;
+}
+
 export function expireRgbdSession(state: RgbdSessionState, nowMs: number): RgbdSessionState {
-  if (!state.cloud || nowMs < (state.expiresAt ?? state.lastFrameAt + RGBD_FRAME_TTL_MS)) return state;
+  if (!state.cloud || nowMs < cloudDeadline(state)) return state;
   return waitForFrame(state, EXPIRED);
 }
 
@@ -78,10 +82,16 @@ export function useRgbdStream(
       stallTimer = window.setTimeout(check, Math.ceil(stallMs));
     };
     const waiting = (message: string) => {
-      clearPending();
+      // A late packet or a transient pair miss says nothing about a different
+      // complete frame already queued for RAF. Keep its original deadline,
+      // and leave the displayed cloud's expiry timer untouched.
       reason = message;
       watch();
-      setState(current => valid ? waitForFrame(current, message) : current);
+      const now = performance.now();
+      setState(current => {
+        if (!valid || (current.cloud && now < cloudDeadline(current))) return current;
+        return waitForFrame(current, message);
+      });
     };
     const fail = (message: string) => {
       clearPending();

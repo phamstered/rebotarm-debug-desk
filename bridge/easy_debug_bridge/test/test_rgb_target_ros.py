@@ -139,7 +139,14 @@ def main(binary):
             assert ws.request('visual_target_release',subscription_id=params['subscription_id'],target_id='old')['op']=='error'
             robot.hidden=True
             uncertain=wait_for(lambda:tracked('uncertain'));assert not uncertain['tracking']['identity_valid']
+            # No 10 Hz replay of the same invalid target. A late reader still
+            # gets a bounded reminder without changing the target's identity.
+            ws.targets.clear()
             robot.hidden=False;drain(.7)
+            assert not tracked('uncertain')
+            reminder=wait_for(lambda:tracked('uncertain'))
+            assert not reminder['tracking']['identity_valid'] and reminder['tracking']['target_id']==target
+            assert reminder['tracking']['age_ms'] > uncertain['tracking']['age_ms']
             preview=ws.request('visual_pick_preview',subscription_id=params['subscription_id'],object_id=obj)
             assert preview['tracking']['mode']=='uncertain' and preview['tracking']['target_id']==target,preview
             assert preview['tracking']['message']==uncertain['tracking']['message'],preview

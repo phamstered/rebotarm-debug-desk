@@ -300,6 +300,11 @@ int main() {
     using namespace std::chrono_literals;
     using easy_debug_bridge::rgbd_preview_wait;
     const auto start = std::chrono::steady_clock::time_point(1s);
+    const auto deadline = start + 500ms;
+    assert(easy_debug_bridge::preview_write_fits(start + 450ms, deadline));
+    assert(!easy_debug_bridge::preview_write_fits(start + 450ms + 1ns, deadline));
+    assert(!easy_debug_bridge::preview_write_fits(deadline, deadline));
+    assert(!easy_debug_bridge::preview_write_fits(deadline + 1ms, deadline));
     // At 15Hz an input arriving 1.67ms early should be processed when due,
     // independent of the poll phase. A pending TF must keep its retry cadence.
     const auto wait = rgbd_preview_wait(start, start + 65ms, 15., false);
