@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { terminalPublish } from "./terminalLogLogic";
 import { bridgeReceivedAt } from "./nativeBridgeLogic";
 import type { BridgeClient } from "./bridge";
-import type { BridgeEnvelope, ConnectionProfile } from "./types";
+import { defaultProfile, type BridgeEnvelope, type ConnectionProfile } from "./types";
 import {
   applyRgbdFrameToSession, createRgbdSessionState, parseRgbdFrameMeta,
   resetRgbdSession, type RgbdSessionState, type RgbdFrameMeta,
@@ -12,6 +12,13 @@ export const RGBD_FRAME_TTL_MS = 500;
 const EXPIRED = "RGBD 帧已过期，等待新帧";
 const PAIR_UNAVAILABLE = "RGBD 图像流缺失、配对失败或已过期";
 const STALE_STAMP = "RGBD 相机时间戳无效或帧已过期";
+
+export function supportsDetectionSource(profile: ConnectionProfile, runtime: boolean) {
+  return profile.rgbdTargetFrame === "base_link" && (!runtime || (
+    profile.rgbdRgbTopic === defaultProfile.rgbdRgbTopic &&
+    profile.rgbdDepthTopic === defaultProfile.rgbdDepthTopic &&
+    profile.rgbdCameraInfoTopic === defaultProfile.rgbdCameraInfoTopic));
+}
 
 function waitForFrame(state: RgbdSessionState, reason: string): RgbdSessionState {
   if (state.stale && state.waitingReason === reason && !state.tfError) return state;
@@ -37,13 +44,14 @@ export function useRgbdStream(
   strictToken: boolean,
   connectionKey: string,
   detectObjects = false,
+  runtime = false,
 ) {
   const [state, setState] = useState(() => createRgbdSessionState());
   const latest = useRef(state);
   latest.current = state;
   const key = JSON.stringify([connectionKey, profile.rgbdRgbTopic, profile.rgbdDepthTopic,
     profile.rgbdCameraInfoTopic, profile.rgbdTargetFrame, profile.rgbdMaxWidth,
-    profile.rgbdMaxHeight, profile.rgbdMaxFps, detectObjects]);
+    profile.rgbdMaxHeight, profile.rgbdMaxFps, detectObjects, runtime]);
   useEffect(() => {
     setState(resetRgbdSession);
     if (!active || !connected) return;
@@ -120,8 +128,14 @@ export function useRgbdStream(
           desktopDelayMs = performance.now() - at;
           if (sourceAgeMs !== undefined && sourceAgeMs >= RGBD_FRAME_TTL_MS) { waiting(EXPIRED); return; }
         }
-        const meta = parseRgbdFrameMeta(message);
-        if (detectObjects && meta.objects === undefined) meta.objects = null;
+        let meta = parseRgbdFrameMeta(message);
+        // A legacy box ID has no ROS capture identity and cannot represent a
+        // Runtime target. Keep the cloud and any explicit no-box error.
+        if (runtime && !detectObjects) meta = { ...meta, objects: undefined };
+        else if (detectObjects && (meta.objects === undefined ||
+            (runtime && message.objects?.status !== "error" && !message.objects?.runtime))) {
+          meta = { ...meta, objects: null };
+        }
         if (!meta.tf_ok) {
           const error = meta.error || meta.tf_error || "TF 查询失败";
           if (error === PAIR_UNAVAILABLE || error === STALE_STAMP) waiting(error);

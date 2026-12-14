@@ -31,6 +31,7 @@ import {
 export type StatusTone = "ok" | "warn" | "fail" | "idle" | "unknown";
 
 export type BridgeHelloInfo = {
+  runtimeGateway?: boolean;
   controllersInfoSupported?: boolean;
   topicUnsubscribeSupported?: boolean;
   rgbdSubscriptionIdSupported?: boolean;

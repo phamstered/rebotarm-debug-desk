@@ -59,6 +59,7 @@ struct Core {
     rgbd_owner: Option<WindowToken>,
     error: Option<String>,
     latest_topics: BTreeMap<String, (WireFrame, u64)>,
+    preview_status: Option<(WireFrame, u64)>,
     cached_bytes: usize,
     profile: Value,
     profile_revision: u64,
@@ -83,6 +84,9 @@ fn validate_profile(profile: &Value) -> Result<(), String> {
 }
 
 impl Core {
+    fn gateway(&self) -> bool {
+        self.transport.as_ref().is_some_and(|t| t.hello.metadata["runtime_gateway"] == true)
+    }
     fn validate(&self, native_label: &str, attachment: &Attachment) -> Result<(), String> {
         if self.epoch != attachment.epoch {
             return Err("Bridge 连接代次已失效".into());
@@ -155,6 +159,7 @@ impl Default for Runtime {
                 rgbd_owner: None,
                 error: Some("Bridge 尚未连接".into()),
                 latest_topics: BTreeMap::new(),
+                preview_status: None,
                 cached_bytes: 0,
                 profile: Value::Null,
                 profile_revision: 0,
@@ -257,6 +262,7 @@ impl Runtime {
     pub fn handeye_attachment(&self, label: &str, profile: &crate::ConnectionProfile) -> Result<Attachment, String> {
         if label != "page-handeye" { return Err("只有手眼页面可自动标定".into()); }
         let core = self.core.lock().unwrap();
+        if core.gateway() { return Err("请在 Jetson Runtime 管理自动标定".into()); }
         if core.error.is_some() || core.transport.is_none() || !super::controller_task::same_profile(&core.profile, &serde_json::to_value(profile).map_err(|e| e.to_string())?) {
             return Err("标定请求与当前连接不一致或已断开".into());
         }
@@ -295,6 +301,9 @@ impl Runtime {
         })
     }
     pub fn begin_bag(&self,label:&str,profile:&crate::ConnectionProfile,kind:super::bag_operation::Kind,starting:bool)->Result<(u64,Owner),String> {
+        if starting && kind == super::bag_operation::Kind::Play && self.core.lock().unwrap().gateway() {
+            return Err("Runtime 运行环境禁止回放，避免覆盖本机反馈".into());
+        }
         let mut origin = None;
         let id = self.bag_operations.begin_validated(&self.tasks, kind, starting,
             serde_json::to_value(profile).map_err(|e| e.to_string())?, || {
@@ -374,6 +383,7 @@ impl Runtime {
 
     pub fn begin_controller(&self, label: &str, profile: &crate::ConnectionProfile) -> Result<u64, String> {
         let core = self.core.lock().unwrap();
+        if core.gateway() { return Err("Jetson Runtime 已接管，禁止从旧入口切换 Controller".into()); }
         if core.error.is_some() || core.transport.is_none() { return Err("Bridge 尚未连接".into()); }
         if !super::controller_task::same_profile(&core.profile, &serde_json::to_value(profile).map_err(|e| e.to_string())?) {
             return Err("Controller 请求配置与当前共享连接不一致".into());
@@ -385,6 +395,7 @@ impl Runtime {
 
     pub fn begin_arm_mode(&self, label: &str, profile: &crate::ConnectionProfile) -> Result<u64, String> {
         let core = self.core.lock().unwrap();
+        if core.gateway() { return Err("Jetson Runtime 已接管，禁止从旧入口切换模式".into()); }
         if core.error.is_some() || core.transport.is_none() { return Err("Bridge 尚未连接".into()); }
         if !super::controller_task::same_profile(&core.profile, &serde_json::to_value(profile).map_err(|e| e.to_string())?) {
             return Err("Controller 请求配置与当前共享连接不一致".into());
@@ -447,6 +458,7 @@ impl Runtime {
             core.subscriptions = SubscriptionRegistry::new(core.epoch, 256);
             core.rgbd_owner = None;
             core.latest_topics.clear();
+            core.preview_status = None;
             core.cached_bytes = 0;
             core.monitor = super::monitor::History::default();
             for client in core.clients.values() {
@@ -516,9 +528,11 @@ impl Runtime {
         let error_tasks = self.tasks.clone();
         let error_task_changed = self.task_changed.clone();
         let origin = self.origin;
-        let transport = Transport::connect(
+        let quic_preview = self.core.lock().unwrap().profile["quicPreview"] == true;
+        let transport = Transport::connect_with_preview(
             port,
             epoch,
+            quic_preview,
             Arc::new(move |frame| {
                 let mut core = events_core.lock().unwrap();
                 if core.epoch != epoch || core.error.is_some() {
@@ -904,6 +918,12 @@ impl Runtime {
                 error: None,
             },
         );
+        // Fast local handshakes can complete before the main WebView attaches.
+        if native_label == "main" {
+            if let Some((status, at)) = core.preview_status.clone() {
+                enqueue(core.clients.get_mut(&token).unwrap(), epoch, status, at, false);
+            }
+        }
         Ok((
             Attachment {
                 epoch,
@@ -1091,6 +1111,37 @@ impl Runtime {
             core.transport.clone().ok_or("Bridge 尚未连接")?
         };
         let op = message["op"].as_str().ok_or("请求缺少 op")?;
+        if transport.hello.metadata["runtime_gateway"] == true && super::tasks::actuation(op, &message) {
+            return Err("Jetson Runtime 已接管，禁止从旧入口提交运动".into());
+        }
+        if op == "runtime_task" {
+            if transport.hello.metadata["runtime_gateway"] != true {
+                return Err("未连接 Robot Runtime Gateway".into());
+            }
+            if message["operation"] != "observe" && native_label != "page-control" {
+                return Err("仅控制模式页面可操作 Runtime 监督任务".into());
+            }
+            if matches!(message["operation"].as_str(), Some("submit" | "resume")) {
+                if message["operation"] == "submit" && !matches!(message["kind"].as_str(), Some("inspect" | "group")) {
+                    return Err("此页面仅支持观测和已安装的动作组".into());
+                }
+                let ready = self.tasks.with_idle_context(|| Ok(())).and_then(|_| {
+                    if message["operation"] == "submit" && message["kind"] == "inspect" {
+                        Ok(())
+                    } else {
+                        self.tasks.check_activity(super::activity::Check::Motion)
+                    }
+                });
+                if let Err(reason) = ready {
+                    if message["operation"] == "submit" {
+                        return WireFrame::parse(serde_json::to_vec(&json!({
+                            "op":"runtime_rejected","command_id":message["command_id"],"message":reason
+                        })).unwrap().into(), false);
+                    }
+                    return Err(reason);
+                }
+            }
+        }
         if matches!(op, "position_motion_heartbeat" | "gravity_id_heartbeat" | "trajectory_heartbeat" | "joint4_heartbeat") {
             return Err("任务续租由原生会话管理，页面不能直接调用".into());
         }
@@ -1429,6 +1480,9 @@ fn route(core: &mut Core, frame: WireFrame, at: u64) {
     let recipients = if frame.op() == "topic_message" {
         core.subscriptions.recipients(topic.unwrap_or(""))
     } else if frame.op() == "preview_link" {
+        if frame.bytes.len() <= 2048 {
+            core.preview_status = Some((frame.clone(), at));
+        }
         core.clients.keys().filter(|window| window.label == "main").cloned().collect()
     } else if matches!(frame.op(), "rgbd_frame" | "visual_target_frame") {
         core.rgbd_owner.iter().cloned().collect()
@@ -1461,7 +1515,13 @@ fn enqueue(client: &mut Client, epoch: u64, frame: WireFrame, at: u64, static_to
     }
     let data = Frame {
         epoch,
-        received_ms: at,
+        // QUIC preview includes transport, parity recovery and decompression
+        // in its freshness budget. All other events keep the receive instant.
+        received_ms: if frame.op() == "rgbd_frame" {
+            at.saturating_sub(frame.source_age_ms)
+        } else {
+            at
+        },
         binary: frame.binary,
         bytes: frame.bytes.clone(),
     };
@@ -1683,6 +1743,25 @@ mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn quic_link_result_reaches_late_main_attachment_and_expires_on_close() {
+        let (port, _events, _seen, server) = fake_bridge().await;
+        let hub = Runtime::default();
+        hub.connect(port).await.unwrap();
+        let frame = WireFrame::parse(
+            json!({"op":"preview_link","ready":true,"transport":"quic"})
+                .to_string().into_bytes().into(), false,
+        ).unwrap();
+        route(&mut hub.core.lock().unwrap(), frame, 0);
+        let (main, _) = hub.attach("main").unwrap();
+        let bytes = hub.next("main", &main).await.unwrap();
+        let body: Value = serde_json::from_slice(&bytes[17..]).unwrap();
+        assert_eq!(body["transport"], "quic");
+        hub.close();
+        assert!(hub.core.lock().unwrap().preview_status.is_none());
+        server.abort();
+    }
+
     async fn fake_bridge() -> (
         u16,
         mpsc::UnboundedSender<Value>,
@@ -1710,6 +1789,40 @@ mod tests {
     async fn fake_bridge_flags(trajectory: bool, joint4: bool, pick_cancel: bool) -> (
         u16, mpsc::UnboundedSender<Value>, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>,
     ) {
+        fake_bridge_mode(trajectory, joint4, pick_cancel, false).await
+    }
+
+    #[tokio::test]
+    async fn runtime_gateway_admits_only_supervised_control_and_preserves_disable() {
+        let (port, _events, seen, server) = fake_bridge_mode(false, false, false, true).await;
+        let hub = Runtime::default();
+        hub.connect(port).await.unwrap();
+        seed_idle_activity(&hub).await;
+        let (control, hello) = hub.attach("page-control").unwrap();
+        assert_eq!(hello["runtime_gateway"], true);
+        let (motion, _) = hub.attach("page-motion").unwrap();
+        let limit = Duration::from_secs(2);
+        let submit = json!({"op":"runtime_task","operation":"submit","kind":"inspect","command_id":"probe"});
+        assert!(hub.request("page-motion",&motion,"x",submit.clone(),limit).await.is_err());
+        for op in ["position_move", "motor_control_lease", "trajectory_command", "visual_pick_start"] {
+            assert!(hub.request("page-motion",&motion,"x",json!({"op":op}),limit).await.is_err());
+        }
+        let busy = hub.tasks.local_operation("page-other").unwrap();
+        let denied = hub.request("page-control",&control,"x",submit.clone(),limit).await.unwrap();
+        assert_eq!(denied.op(), "runtime_rejected");
+        assert_eq!(denied.metadata["command_id"], "probe");
+        drop(busy);
+        let reply = hub.request("page-control",&control,"x",submit,limit).await.unwrap();
+        assert_eq!(reply.op(), "runtime_state");
+        hub.request("page-control",&control,"x",json!({"op":"joint_command","mode":3}),limit).await.unwrap();
+        assert_eq!(seen.lock().unwrap().iter().filter(|m|m["op"]=="runtime_task").count(),1);
+        hub.close();
+        server.abort();
+    }
+
+    async fn fake_bridge_mode(trajectory: bool, joint4: bool, pick_cancel: bool, gateway: bool) -> (
+        u16, mpsc::UnboundedSender<Value>, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>,
+    ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, mut rx) = mpsc::unbounded_channel::<Value>();
@@ -1729,7 +1842,8 @@ mod tests {
                             socket.send(Message::Text(json!({"op":"topic_message", "topic":message["topic"], "data":"<robot name='fixture'/>"}).to_string().into())).await.unwrap();
                         }
                         match message["op"].as_str().unwrap() {
-                            "hello" => json!({"op":"hello", "topic_unsubscribe_supported":true, "motion_observation_supported":true, "gravity_task_supported":true, "trajectory_task_supported":trajectory, "joint4_task_supported":joint4,"visual_pick_cancel_id_supported":pick_cancel}),
+                            "hello" => json!({"op":"hello", "runtime_gateway":gateway,"topic_unsubscribe_supported":true, "motion_observation_supported":true, "gravity_task_supported":true, "trajectory_task_supported":trajectory, "joint4_task_supported":joint4,"visual_pick_cancel_id_supported":pick_cancel}),
+                            "runtime_task" => json!({"op":"runtime_state","request_id":message["request_id"]}),
                             "topics" => json!({"op":"topics", "topics":[], "request_id":message["request_id"]}),
                             "resource" => {
                                 let metadata = serde_json::to_vec(&json!({"op":"resource", "uri":message["uri"], "request_id":message["request_id"], "data_length":3})).unwrap();

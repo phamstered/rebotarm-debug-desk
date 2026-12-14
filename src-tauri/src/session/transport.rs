@@ -59,6 +59,7 @@ fn urgent_command(message: &Value) -> bool {
         message["op"].as_str(),
         Some("position_cancel" | "visual_pick_cancel" | "gravity_id_cancel" | "trajectory_cancel" | "joint4_cancel")
     ) || super::motor_command::disable(message)
+        || (message["op"] == "runtime_task" && message["operation"] == "cancel")
 }
 
 pub(super) fn message_frame(message: Message) -> Result<Option<WireFrame>, String> {
@@ -105,9 +106,20 @@ fn before_hello_broadcast(frame: &WireFrame) -> bool {
 impl Transport {
     /// The caller supplies the actual SSH-forwarded port from SessionState. Never
     /// accepts a frontend URL, remote hostname, credentials or arbitrary endpoint.
+    #[cfg(test)]
     pub async fn connect(
         port: u16,
         epoch: u64,
+        events: EventSink,
+        closed: CloseSink,
+    ) -> Result<Self, String> {
+        Self::connect_with_preview(port, epoch, false, events, closed).await
+    }
+
+    pub(super) async fn connect_with_preview(
+        port: u16,
+        epoch: u64,
+        quic_preview: bool,
         events: EventSink,
         closed: CloseSink,
     ) -> Result<Self, String> {
@@ -157,7 +169,9 @@ impl Transport {
             // Keep the binding credential private to the native socket pair.
             hello.metadata["split_preview"] = Value::Bool(true);
             hello.bytes = hello.metadata.to_string().into_bytes().into();
-            tokio::spawn(super::preview::receive(port, key.into(), events.clone(), reader_stop.clone()));
+            tokio::spawn(super::preview::receive(
+                port, key.into(), events.clone(), reader_stop.clone(), quic_preview,
+            ));
         }
         let resources = super::resource_transport::Resources::negotiate(
             port, &mut hello, reader_stop.clone(),
@@ -357,6 +371,8 @@ mod tests {
         assert!(urgent_command(&json!({"op":"visual_pick_cancel"})));
         assert!(urgent_command(&json!({"op":"gravity_id_cancel"})));
         assert!(urgent_command(&json!({"op":"trajectory_cancel"})));
+        assert!(urgent_command(&json!({"op":"runtime_task","operation":"cancel"})));
+        assert!(!urgent_command(&json!({"op":"runtime_task","operation":"submit"})));
         for mode in [0, 1, 2, 4, 5] {
             assert!(!urgent_command(
                 &json!({"op":"joint_command","mode":mode,"urgent":true})

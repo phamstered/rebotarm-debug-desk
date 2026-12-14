@@ -40,6 +40,8 @@ export default defineConfig({
         items: [
           { text: '基本功能与测试覆盖', link: '/basic-features' },
           { text: 'Bridge 协议', link: '/protocol' },
+          { text: 'Runtime 三维框', link: '/runtime-perception' },
+          { text: 'QUIC 预览', link: '/quic' },
           { text: 'TODO / 待办列表', link: '/todo' },
           { text: '重力辨识', link: '/gravity-identification' },
           { text: '位置管理 / MoveIt2（方案 Draft）', link: '/positions-moveit-design' },

@@ -1,6 +1,7 @@
 import type { BridgeEnvelope, ConnectionProfile, NodeDetails, RosGraph, TopicDetails, TopicInfo, NativeMonitorConfig, MonitorHistoryPage } from "./types";
 
 export type BridgeHello = {
+  runtime_gateway?: boolean;
   split_preview?: boolean;
   split_resources?: boolean;
   motor_control_supported?: boolean;
@@ -113,6 +114,11 @@ export class BridgeClient {
         if (message.op !== "resource") this.deliver(message);
         if (!helloResolved && message.op === "hello") {
           finishHello({
+            runtime_gateway: message.runtime_gateway,
+            rgbd_subscription_id_supported: message.rgbd_subscription_id_supported,
+            object_detection_supported: message.object_detection_supported,
+            visual_pick_supported: message.visual_pick_supported,
+            rgb_target_tracking_supported: message.rgb_target_tracking_supported,
             topic_unsubscribe_supported: message.topic_unsubscribe_supported,
             delivery_stats_supported: message.delivery_stats_supported,
             motor_control_supported: message.motor_control_supported,

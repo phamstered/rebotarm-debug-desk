@@ -1127,6 +1127,7 @@ async fn start_session(
     hub: State<'_, session::runtime::Runtime>,
 ) -> Result<u16, String> {
     let transport = ros_transport_setup();
+    let quic = include_str!("quic_preview_bootstrap.sh");
     hub.close();
     stop_tunnel(&state).await;
 
@@ -1150,7 +1151,7 @@ async fn start_session(
            if ! ss -ltn | grep -q \":{} \"; then break; fi; sleep 0.1; \
          done; \
          if ss -ltn | grep -q \":{} \"; then echo \"Bridge 端口仍被占用\" >&2; exit 1; fi; \
-         ROS_DOMAIN_ID={} nohup ros2 run easy_debug_bridge bridge_node --ros-args -p port:={} \
+         {quic}ROS_DOMAIN_ID={} nohup ros2 run easy_debug_bridge bridge_node --ros-args -p port:={} \
          -p joint_state_topic:={} -p command_topic:={} -p status_topic:={} \
          >/tmp/easy_debug_bridge.log 2>&1 </dev/null &'",
         profile.ros_setup_script,
@@ -1883,6 +1884,46 @@ mod tests {
         assert!(valid_controller_name("joint_state_broadcaster"));
         assert!(!valid_controller_name("arm-controller"));
         assert!(!valid_controller_name("arm;reboot"));
+    }
+
+    #[test]
+    fn quic_bootstrap_requires_private_empty_opt_in_and_ssh_address_pair() {
+        use std::fs;
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("rebotarm-quic-test-{}",std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let set_mode = |p: &Path, mode|fs::set_permissions(p,fs::Permissions::from_mode(mode)).unwrap();
+        set_mode(&dir,0o700);
+        let script = include_str!("quic_preview_bootstrap.sh");
+        assert!(!script.contains('\'')); // Embedded in a single-quoted login shell.
+        let run = |connection: &str| {
+            let output = std::process::Command::new("bash")
+                .args(["-c", &format!("{script}printf \"%s|%s\" \"$REBOTARM_QUIC_BIND\" \"$REBOTARM_QUIC_PEER\"")])
+                .env("HOME",&dir).env("SSH_CONNECTION",connection)
+                .env("REBOTARM_QUIC_BIND","0.0.0.0").output().unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout).unwrap()
+        };
+        let socket = "192.168.0.4 49990 192.168.0.5 22";
+        let marker = dir.join(".rebotarm-allow-quic-preview");
+        assert_eq!(run(socket),"|");
+        fs::write(&marker,"").unwrap();
+        set_mode(&marker,0o600);
+        assert_eq!(run(socket),"192.168.0.5|192.168.0.4");
+        assert_eq!(run("invalid 3 192.168.0.5 22"),"|");
+        assert_eq!(run("1.2.3.4 3 192.168.0.5 22 bad"),"|");
+        set_mode(&marker,0o644);
+        assert_eq!(run(socket),"|");
+        set_mode(&marker,0o600);
+        fs::write(&marker,"do not source").unwrap();
+        assert_eq!(run(socket),"|");
+        fs::remove_file(&marker).unwrap();
+        let other=dir.join("other");
+        fs::write(&other,"").unwrap();
+        set_mode(&other,0o600);
+        symlink(&other,&marker).unwrap();
+        assert_eq!(run(socket),"|");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

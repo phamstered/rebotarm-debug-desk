@@ -64,6 +64,20 @@ inline std::optional<std::pair<size_t, size_t>> latest_rgbd_pair(
   return best;
 }
 
+// TF for a captured image can arrive several milliseconds after the preview
+// slot. Account for at most half a period of jitter on the next slot. Never
+// accumulate a burst of old slots after a long stall or a missing camera.
+inline std::chrono::steady_clock::time_point rgbd_preview_slot(
+    std::chrono::steady_clock::time_point previous, std::chrono::steady_clock::time_point now,
+    double max_fps) {
+  using Clock = std::chrono::steady_clock;
+  if (previous == Clock::time_point{} || !std::isfinite(max_fps) || max_fps < 24.) return now;
+  const auto interval = std::chrono::ceil<Clock::duration>(std::chrono::duration<double>(1. / max_fps));
+  const auto due = previous + interval;
+  if (now <= due || now - due >= interval) return now;
+  return std::max(due, now - interval / 2);
+}
+
 // Preserve the minimum interval without rounding every slot up to a multiple
 // of the worker's 10ms TF/clock poll. A new complete input can also wake it.
 inline std::chrono::steady_clock::duration rgbd_preview_wait(

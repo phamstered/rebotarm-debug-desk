@@ -2,7 +2,37 @@
 
 WebSocket protocol between the **Rebotarm Debug Desk** desktop (repo [`phamstered/rebotarm-debug-desk`](https://github.com/phamstered/rebotarm-debug-desk)) and the Jetson `easy_debug_bridge`.
 
-Messages are UTF-8 JSON WebSocket text frames.
+Control messages use UTF-8 JSON WebSocket text frames. Images and resources use binary envelopes. The optional [QUIC preview](./quic) negotiates an authenticated, receive-only RGBD channel through the native preview socket. No task request, acknowledgement, audio or trajectory uses UDP on the desktop link.
+
+## Runtime Gateway
+
+The optional `runtime_gateway:true` hello flag enables `runtime_task`. This flag comes from the running server. Omitted or false selects the compatibility API. The [Runtime object extension](./runtime-perception) reuses RCD1 and adds the source generation, sequence and object identities. Frames with selectable observations or `objects` stay on the reliable preview channel.
+
+The control socket sends a flat object of at most 2048 bytes. Unknown, nested, duplicate or privileged fields are rejected. Each request has a nonempty `request_id` of at most 128 bytes. The Gateway supplies the ROS time and a private, connection-bound session identifier. Requests cannot choose credentials, filesystem paths or ROS endpoints.
+
+```json
+{"op":"runtime_task","request_id":"r1","operation":"submit","command_id":"camera-check-4","kind":"inspect"}
+{"op":"runtime_task","request_id":"r2","operation":"heartbeat","command_id":"camera-check-4"}
+{"op":"runtime_task","request_id":"r3","operation":"observe","command_id":"camera-check-4"}
+```
+
+| Operation | Contract |
+|---|---|
+| observe | Optional command_id. Omit for current/latest state. Never acquires or renews a lease |
+| submit | Unique command_id, kind. Inspect needs no other fields. Group requires a preinstalled plan name and confirmation ARMED. The Gateway also accepts pick with nonzero decimal uint64 strings generation, sequence and object_id and confirmation ARMED. The native desktop only submits inspect and group |
+| heartbeat | Original owner and command_id. Active page sends every 500 ms. Runtime cancels after 3 seconds without renewal |
+| pause, resume | Original owner, group task, command_id and confirmation ARMED. Resume requires new operator confirmation |
+| cancel | Original owner and command_id. Disconnect requests cancellation. A stopping response remains busy until verified |
+
+Command IDs and plan names contain only ASCII letters, digits and hyphens. Maximum lengths are 60 and 64 respectively. Remote movement is disabled by default on the robot. Calibration and resolution of interrupted motion are local maintenance operations.
+
+```json
+{"op":"runtime_state","request_id":"r3","runtime":{"command_id":"camera-check-4","revision":"12","kind":"inspect","plan":"","phase":"succeeded","stage":"observed","message":"感知帧已核验，最新候选数 3","busy":false,"terminal":true,"supervised":true}}
+```
+
+Revision is a decimal string. Idle has no command ID. Active phases include accepted, running, paused, stopping and uncertain. Only succeeded, canceled and failed are terminal. A definite refusal before acceptance returns `runtime_rejected` with the matching command_id and message. A missing reply or ordinary error after dispatch leaves the result unknown. Query the same ID, never resubmit on reconnect. Gateway waits up to 2 seconds for the ROS service response and reserves extra request capacity for cancellation.
+
+Ordinary preview uses a bounded scheduling adjustment in Gateway mode at 24 Hz and above. A delayed transform or image may consume up to half a frame period from the following interval. Long gaps reset the schedule. A candidate skew over half the tolerance gets up to 6 ms for its closer partner. Source timestamps, acceptance limits and capture-time TF checks still apply. Detection and the compatibility path keep their existing cadence.
 
 ## Requests
 

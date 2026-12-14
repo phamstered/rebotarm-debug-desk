@@ -80,8 +80,10 @@ describe("BridgeClient", () => {
     const connected = bridge.connect(defaultProfile);
     const socket = FakeWebSocket.instances[0];
     socket.open();
-    socket.message({ op: "hello", topic_unsubscribe_supported: true });
-    expect((await connected).topic_unsubscribe_supported).toBe(true);
+    socket.message({ op: "hello", topic_unsubscribe_supported: true, runtime_gateway:true,
+      object_detection_supported:true, visual_pick_supported:false });
+    expect(await connected).toMatchObject({topic_unsubscribe_supported:true, runtime_gateway:true,
+      object_detection_supported:true, visual_pick_supported:false});
     const topic = "/joints";
     const sub = { op: "subscribe", topic, type: "sensor_msgs/msg/JointState" };
     const unsub = { op: "unsubscribe", topic };

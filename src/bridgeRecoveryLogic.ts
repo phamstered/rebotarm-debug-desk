@@ -28,7 +28,7 @@ export function useBridgeRecovery(options: Recovery) {
     const unsubscribe = bridge.onMessage(message => {
       if (message.op === "preview_link") {
         terminalPublish({ source: "Camera", level: message.ready ? "info" : "warn",
-          message: message.ready ? "图像通道已恢复" : `图像通道重连中，${message.message}` });
+          message: message.ready ? (message.message || "图像通道已恢复") : `图像通道重连中，${message.message}` });
         return;
       }
       const session = current.current;

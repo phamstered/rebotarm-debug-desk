@@ -24,8 +24,15 @@ export type RgbTargetState = {
 };
 export type VisualPickPreview = { tracking?: RgbTargetState | null; subscription_id: string; object_id: number; frame_seq: number; calibrated: boolean; execution_ready: boolean; grasp: VisualPickPose; pregrasp: VisualPickPose; opening_m: number; message: string };
 export type VisualPickState = { command_id: string; phase: string; message: string; busy: boolean };
-export type ObjectBox = { id: number; center: [number, number, number]; size: [number, number, number]; point_count: number };
-export type ObjectDetectionFrame = { status: "ok" | "empty" | "no_table" | "error"; message: string; frame_seq: number; items: ObjectBox[] };
+export type ObjectBox = { id: number; object_id?: string; center: [number, number, number]; size: [number, number, number]; point_count: number };
+export type ObjectDetectionFrame = {
+  status: "ok" | "empty" | "no_table" | "error";
+  message: string;
+  frame_seq: number;
+  /** ROS capture identity. frame_seq only describes this preview subscription. */
+  runtime?: { generation: string; sequence: string };
+  items: ObjectBox[];
+};
 
 export type ConnectionProfile = {
   id: string;
@@ -55,6 +62,7 @@ export type ConnectionProfile = {
   rgbdMaxHeight: number;
   rgbdMaxFps: number;
   rgbdEnabled: boolean;
+  quicPreview?: boolean;
 };
 
 export type TopicInfo = {
@@ -232,7 +240,27 @@ export type MotionArrivalError = {
   unit: "rad" | "m";
 };
 
+export type RobotTaskState = {
+  command_id: string;
+  revision: string;
+  kind: string;
+  plan: string;
+  phase: "idle" | "accepted" | "running" | "paused" | "stopping" | "uncertain" | "succeeded" | "canceled" | "failed";
+  stage: string;
+  message: string;
+  busy: boolean;
+  terminal: boolean;
+  supervised: boolean;
+};
+
 export type BridgeEnvelope = {
+  runtime_gateway?: boolean;
+  runtime?: RobotTaskState;
+  operation?: "observe" | "submit" | "heartbeat" | "cancel" | "pause" | "resume";
+  kind?: "inspect" | "group";
+  plan?: string;
+  transport?: "quic" | "websocket";
+  preview_sequence?: number;
   split_preview?: boolean;
   split_resources?: boolean;
   ready?: boolean;
@@ -481,6 +509,7 @@ export const defaultProfile: ConnectionProfile = {
   rgbdMaxHeight: 240,
   rgbdMaxFps: 30,
   rgbdEnabled: true,
+  quicPreview: false,
 };
 
 export type UsbProbeStatus = {

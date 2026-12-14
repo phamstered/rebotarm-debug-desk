@@ -37,6 +37,17 @@ it("keeps control up during a preview outage and recovers only once through the 
   expect(bridge.send).not.toHaveBeenCalled();
 });
 
+it("shows the negotiated preview transport and fallback without resetting control", () => {
+  const { bridge, emit, options } = setup();
+  for (const transport of ["quic", "websocket"] as const) {
+    const message = transport === "quic" ? "QUIC RGBD 预览已连接" : "回退到 WebSocket";
+    act(() => emit({ op: "preview_link", ready: true, transport, message }));
+    expect(terminalPublish).toHaveBeenLastCalledWith(expect.objectContaining({ source: "Camera", message }));
+  }
+  expect(bridge.connect).not.toHaveBeenCalled();
+  expect(options.reset).not.toHaveBeenCalled();
+});
+
 it("keeps the actual error after a failed reconnect", async () => {
   const { bridge, options, lose } = setup();
   bridge.connect.mockRejectedValue(new Error("forward unavailable"));

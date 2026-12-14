@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import * as terminal from "./terminalLogLogic";
-import { useRgbdStream } from "./rgbdStreamLogic";
+import { supportsDetectionSource, useRgbdStream } from "./rgbdStreamLogic";
 import { defaultProfile, type BridgeEnvelope } from "./types";
 import type { RgbdFrameMeta } from "./rgbdPointCloudLogic";
 function encodeMeta(overrides: Partial<RgbdFrameMeta> = {}): RgbdFrameMeta {
@@ -52,7 +52,7 @@ function payload2x2(): Uint8Array {
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
-function setup(strict = true, detection = false) {
+function setup(strict = true, detection = false, runtime = false) {
   vi.useFakeTimers();
   let next = 0;
   const frames = new Map<number, FrameRequestCallback>();
@@ -60,7 +60,7 @@ function setup(strict = true, detection = false) {
   vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => { frames.delete(id); });
   const listeners = new Set<(m: BridgeEnvelope) => void>();
   const bridge = { send: vi.fn(), onMessage: (cb: (m: BridgeEnvelope) => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; } };
-  const hook = renderHook(({ active, profile, connection }) => useRgbdStream(bridge, active, true, profile, strict, connection, detection), {
+  const hook = renderHook(({ active, profile, connection }) => useRgbdStream(bridge, active, true, profile, strict, connection, detection, runtime), {
     initialProps: { active: true, profile: defaultProfile, connection: 'a' },
   });
   const token = () => bridge.send.mock.calls.filter(([m]) => m.op === 'subscribe_rgbd').at(-1)![0].subscription_id;
@@ -71,6 +71,29 @@ function setup(strict = true, detection = false) {
   const flush = () => act(() => { const callbacks = [...frames.values()]; frames.clear(); for (const cb of callbacks) cb(performance.now()); });
   return { hook, token, emit, flush, bridge, listeners, frames };
 }
+it('accepts only the Runtime wrist stream and its matching capture identities in Gateway mode', () => {
+  expect(supportsDetectionSource(defaultProfile, true)).toBe(true);
+  for (const name of ['rgbdRgbTopic', 'rgbdDepthTopic', 'rgbdCameraInfoTopic']) {
+    const profile = { ...defaultProfile, [name]: '/another_camera' };
+    expect(supportsDetectionSource(profile, true)).toBe(false);
+    expect(supportsDetectionSource(profile, false)).toBe(true);
+  }
+  const { hook, emit, flush } = setup(true, true, true);
+  const box = { id: 1, center: [0,0,0] as [number,number,number],
+    size: [.1,.1,.1] as [number,number,number], point_count: 30 };
+  const objects = { status: "ok" as const, message: "ok", frame_seq: 4, items: [box] };
+  const runtime = { generation: "4000000000000000001", sequence: "11" };
+  emit({ objects: { ...objects, runtime, items: [{ ...box, object_id: "1" }] } });
+  flush();
+  expect(hook.result.current[0].cloud?.objects?.runtime).toEqual(runtime);
+  emit({ objects });
+  flush();
+  expect(hook.result.current[0].cloud).toMatchObject({ count: 2, objects: { status: "error", items: [] } });
+  emit({ objects: { ...objects, status: "error", items: [], message: "TF mismatch" } });
+  flush();
+  expect(hook.result.current[0].cloud?.objects?.message).toEqual("TF mismatch");
+  hook.unmount();
+});
 it('coalesces complete frame groups and expires the last successful receive time at 500ms', async () => {
   const { hook, emit, flush, frames } = setup();
   emit({ pose: { translation: { x: 1, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } } });
