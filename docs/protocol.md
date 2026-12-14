@@ -413,6 +413,8 @@ RGB、对齐 Depth 和 CameraInfo 的实时预览订阅均使用 `BEST_EFFORT + 
 
 Jetson 为 RGB 和深度各保留采集时间最新的三帧，选取互为时间最近邻且偏差在 50 ms 内的最新配对，每组只消费一次。新图像到达会唤醒会话工作线程，普通预览按单调时钟限频，缺省上限为 30 fps。工作线程在采集时刻查询 TF，最多重试 150 ms，然后降采样、缩放内参并发送。源帧达到 500 ms 即丢弃，持续缺少有效帧超过 500 ms 才报告不可用，真实时钟异常立即报告。RGBD 写入期限取源帧剩余有效期与 250 ms 较小值，阻塞超时关闭该客户端连接。深度编码支持 `16UC1`（毫米）与 `32FC1`（米）。
 
+Bridge 取得写锁后、发出首个分片前检查二进制预览的剩余写入时间。少于 50 ms 时跳过整帧并计入 `delivery_stats.preview_dropped`，保留连接。跳过的 RGBD 帧不会替换可供抓取核验的快照。目标进入 `uncertain` 后停止对该目标做图像处理，失效通知成功送出后，同一目标的跟踪图降至最多 1 Hz，原始时间戳与失效状态保持不变。
+
 ## MoveIt2 保存点位执行
 
 固定组为 `arm`（joint1–joint6）、`gripper`（独立夹爪）或 `arm_with_gripper`（联合七自由度）。固定 MoveIt Action `/move_action`，执行仅允许真实 `arm_trajectory_controller` 和可选 `gripper_trajectory_controller`；客户端不能指定组名或任意 Action/Topic。

@@ -420,9 +420,14 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
     } else {
       lock.lock();
     }
-    if (!open_.load() || std::chrono::steady_clock::now() >= deadline) return false;
-    const bool preview = deadline != std::chrono::steady_clock::time_point::max();
-    deadline = std::min(deadline, std::chrono::steady_clock::now() +
+    if (!open_) return false;
+    const auto now = Clock::now();
+    const bool preview = deadline != Clock::time_point::max();
+    if (preview && !easy_debug_bridge::preview_write_fits(now, deadline)) {
+      ++preview_dropped_;
+      return false;
+    }
+    deadline = std::min(deadline, now +
         std::chrono::milliseconds(preview ? 250 : 5000));
     WriteDeadline lease(*this, deadline);
     beast::error_code error;
@@ -1918,6 +1923,7 @@ class BridgeNode : public rclcpp::Node {
     // Replacing it with every newest RGB frame can starve exact-time lookup.
     std::optional<Pair> tracking_pending;
     std::string tracking_pending_target;
+    std::string reported_uncertain_target;
     std::chrono::steady_clock::time_point tracking_sent{}, tracking_processed{}, tracking_logged{};
     std::string tracking_log_mode, tracking_wait_reason;
     double tracking_tf_wait_ms=0, tracking_depth_wait_ms=0, tracking_process_ms=0;
@@ -2465,6 +2471,16 @@ class BridgeNode : public rclcpp::Node {
     const auto ws = find_session(s->client_id);
     if (!ws)
       return;
+    // Identity loss is latched until a new selection. Do not keep decoding
+    // images for a tracker that cannot accept them. Repeat the invalid status
+    // at low rate so a reconnect or a late binding still gets the reason.
+    if (state.mode == "uncertain") {
+      s->tracking_pending.reset();
+      if (state.target_id == s->reported_uncertain_target &&
+          steady - s->tracking_sent < std::chrono::seconds(1)) return;
+      send_target_preview(ws, s, state, steady);
+      return;
+    }
     sensor_msgs::msg::Image::SharedPtr rgb, depth;
     sensor_msgs::msg::CameraInfo::SharedPtr info;
     if (s->tracking_pending_target != state.target_id) {
@@ -2592,6 +2608,13 @@ class BridgeNode : public rclcpp::Node {
         " depth_wait_ms="+std::to_string(s->tracking_depth_wait_ms)+
         " cv_ms="+std::to_string(s->tracking_process_ms)+" reason="+state.message);
     }
+    send_target_preview(ws, s, state, steady);
+  }
+
+  void send_target_preview(const std::shared_ptr<WebSocketSession> &ws,
+                           const std::shared_ptr<RgbdSession> &s,
+                           const easy_debug_bridge::RgbTargetState &state,
+                           std::chrono::steady_clock::time_point steady) {
     if (steady-s->tracking_sent < std::chrono::milliseconds(100)) return;
     s->tracking_sent = steady;
     if (!state.frame.rgb)
@@ -2606,9 +2629,11 @@ class BridgeNode : public rclcpp::Node {
         "},\"data_length\":" + std::to_string(r.data.size()) + "}";
     std::lock_guard<std::mutex> publish(s->publish_mutex);
     const auto channel = ws->preview_channel();
-    if (s->active && channel)
-      channel->send_binary(easy_debug_bridge::binary_payload_frame(metadata, r.data, 'T'),
-                      steady + std::chrono::milliseconds(100));
+    if (s->active && channel &&
+        channel->send_binary(easy_debug_bridge::binary_payload_frame(metadata, r.data, 'T'),
+                             steady + std::chrono::milliseconds(100)) &&
+        state.mode == "uncertain")
+      s->reported_uncertain_target = state.target_id;
   }
 
 

@@ -87,6 +87,31 @@ it('coalesces complete frame groups and expires the last successful receive time
   expect(hook.result.current[0].tfOk).toBe(true);
   hook.unmount();
 });
+it('late frames and soft pairing gaps never clear a valid cloud early or renew it', async () => {
+  const { hook, emit, flush } = setup();
+  emit({ frame_age_ms: 300 }); flush();
+  const cloud = hook.result.current[0].cloud;
+  expect(cloud?.count).toBe(2);
+  await act(async () => vi.advanceTimersByTimeAsync(199));
+  emit({ frame_age_ms: 501 });
+  emit({ tf_ok: false, tf_error: 'RGBD 图像流缺失、配对失败或已过期' });
+  expect(hook.result.current[0].cloud).toBe(cloud);
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(hook.result.current[0]).toMatchObject({ cloud: null, stale: true });
+  hook.unmount();
+});
+it('keeps a pending fresh pair when an expired packet arrives before RAF', async () => {
+  const { hook, emit, flush, frames } = setup();
+  emit({ frame_age_ms: 100 });
+  emit({ frame_age_ms: 500 });
+  emit({ tf_ok: false, tf_error: 'RGBD 相机时间戳无效或帧已过期' });
+  expect(frames.size).toBe(1);
+  flush();
+  expect(hook.result.current[0].cloud?.count).toBe(2);
+  await act(async () => vi.advanceTimersByTimeAsync(400));
+  expect(hook.result.current[0].cloud).toBeNull();
+  hook.unmount();
+});
 it('hard TF failure clears cloud and pending success immediately; later complete success recovers', () => {
   const { hook, emit, flush, frames } = setup();
   emit(); flush();

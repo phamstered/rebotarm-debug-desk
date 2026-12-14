@@ -17,6 +17,13 @@
 
 namespace easy_debug_bridge {
 
+// Once a fragmented WebSocket write starts it cannot be abandoned in place.
+// Recheck after contention for the writer, before arming the socket watchdog.
+inline bool preview_write_fits(std::chrono::steady_clock::time_point now,
+                               std::chrono::steady_clock::time_point deadline) {
+  return deadline >= now + std::chrono::milliseconds(50);
+}
+
 inline bool usable_rgbd_stamp(int64_t stamp, int64_t now, int64_t consumed) {
   if (stamp <= 0 || stamp <= consumed) return false;
   const auto age = now - stamp;
