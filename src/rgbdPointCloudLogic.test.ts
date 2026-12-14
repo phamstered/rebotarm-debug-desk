@@ -145,6 +145,23 @@ describe("back-project and pose", () => {
     expect(cloud.depths[1]).toBeCloseTo(2);
   });
 
+  it("retains the complete padded RGB plane as a view even when no depth pixels survive", () => {
+    const meta = encodeMeta();
+    const rgb = { ...meta.rgb, encoding: "bgr8", step: 8, data_offset: 8, data_length: 16 };
+    const depth = { ...meta.depth, data_offset: 0 };
+    // The binary envelope has its own prefix. Offsets are relative to the payload.
+    const payload = new Uint8Array(32).subarray(8);
+    const pixels = [1, 2, 3, 4, 5, 6, 0, 0, 7, 8, 9, 10, 11, 12, 0, 0];
+    payload.set(pixels, rgb.data_offset);
+    const cloud = buildColoredPointCloud({ ...meta, rgb, depth }, payload);
+    expect(cloud.count).toBe(0);
+    expect(cloud.rgbPreview).toMatchObject({ width: 2, height: 2, step: 8, encoding: "bgr8" });
+    const bytes = cloud.rgbPreview?.data_bytes;
+    expect(bytes?.buffer).toBe(payload.buffer);
+    expect(bytes?.byteOffset).toBe(payload.byteOffset + rgb.data_offset);
+    expect(bytes).toEqual(new Uint8Array(pixels));
+  });
+
   it("maps URDF Z-up cloud into scene Y-up", () => {
     const scene = cloudPositionsToScene(new Float32Array([1, 2, 3]));
     expect([...scene]).toEqual([1, 3, -2]);

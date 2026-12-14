@@ -6,6 +6,7 @@ import type { VisualPickPreview, ObjectBox } from "./types";
 import { ObjectDetectionLayer } from "./ObjectDetectionLayer";
 import { ObjectDetectionControls } from "./ObjectDetectionControls";
 import { ClockSyncStatus } from "./ClockSyncStatus";
+import { RgbdLivePreview } from "./RgbdLivePreview";
 import type { ClockSyncStatus as ClockStatus } from "./clockSyncLogic";
 import { GRIPPER_JOINT_NAME } from "./positionLogic";
 import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
@@ -462,7 +463,13 @@ export function UrdfViewer({
       <div className="viewer-layout" onContextMenu={event=>{if(!(event.target as Element).closest('.viewer-heads-up'))canvasMenu.onContextMenu(event);}}>
       {canvasMenu.menu}<div className="viewer-canvas-menu">{canvasMenu.trigger}</div>
       {!xml && <div className="viewer-placeholder">等待 URDF Topic 数据…</div>}
-      <ViewerHeadsUp revealControls={revealControls} error={overlayError} leading={<MotionControlPanel info={motionInfo} />} rgbd={rgbdStatus?.enabled !== false && (
+      <ViewerHeadsUp revealControls={revealControls} error={overlayError} leading={<MotionControlPanel info={motionInfo} />}
+        rgbPreview={rgbdStatus?.enabled !== false && (
+          <RgbdLivePreview frame={active && !rgbdStatus?.stale && rgbdStatus?.tfOk !== false
+            && (!rgbdCloud?.subscriptionId || !rgbdSubscriptionId || rgbdCloud.subscriptionId === rgbdSubscriptionId)
+            ? rgbdCloud?.rgbPreview : undefined} />
+        )}
+        rgbd={rgbdStatus?.enabled !== false && (
           <div className="viewer-overlay-rgbd" data-testid="rgbd-controls">
             {clockSync && <ClockSyncStatus value={clockSync} />}
             {visualPickSupported&&objectsEnabled&&<VisualPickPanel bridge={bridge} token={token} selected={selected} selectionRevision={selection?.revision} active={active&&objectsEnabled&&rgbdVisible&&visualPickSupported}
@@ -501,7 +508,7 @@ export function UrdfViewer({
               <details className="error"><summary>RGBD 暂不可用，查看错误详情</summary><div style={{ overflowWrap: "anywhere" }}>{rgbdStatus.tfError}</div></details>
             )}
             {!rgbdStatus?.pointCount && !rgbdStatus?.tfError && (
-              <div className="viewer-overlay-row">{rgbdStatus?.waitingReason || "等待 RGBD 帧；检查相机 Topic 和对齐深度"}</div>
+              <div className="viewer-overlay-row">{rgbdCloud ? "当前深度范围内没有有效点" : rgbdStatus?.waitingReason || "等待 RGBD 帧；检查相机 Topic 和对齐深度"}</div>
             )}
           </div>
         )}>

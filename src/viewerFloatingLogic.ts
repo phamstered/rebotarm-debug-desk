@@ -9,7 +9,7 @@ const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(n,
 
 export function defaultViewerPanel(id: ViewerPanelId, bounds: ViewerBounds): FloatingPanelState {
   const width = id === "controls" ? Math.min(340, bounds.width * .52) : Math.min(260, bounds.width * .42);
-  const height = id === "controls" ? 560 : id === "rgbd" ? Math.min(250, bounds.height * .55) : Math.min(150, bounds.height * .35);
+  const height = id === "controls" ? 560 : id === "rgbd" ? Math.min(420, bounds.height * .63) : Math.min(150, bounds.height * .35);
   return boundViewerPanel({ width, height, x: id === "controls" ? bounds.width - width : 0,
     y: id === "rgbd" ? Math.max(0, bounds.height - height) : 0, collapsed: false }, bounds);
 }

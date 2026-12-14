@@ -1593,7 +1593,15 @@ button.status-light:hover { border-color: #3b7d88; background: rgba(16, 38, 51, 
 .viewer-floating-body .motion-control-panel { border: 0; padding: 0; width: 100%; max-width: none; background: transparent; font-size: 11px; }
 .viewer-floating-body .motion-control-panel > strong { display: none; }
 .viewer-floating-body .viewer-error { margin-top: 6px; }
-.viewer-floating-body .viewer-overlay-rgbd { padding: 0; margin: 0; border: 0; }
+.viewer-rgbd-panel { display: flex; flex-direction: column; min-width: 0; gap: 8px; }
+.viewer-rgbd-live { position: relative; display: grid; place-items: center; width: 100%; aspect-ratio: 8 / 5; flex: none; overflow: hidden; background: #060f17; border-radius: 5px; color: #9ab3c4; font-size: 11px; }
+.viewer-rgbd-live canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.viewer-rgbd-live-label { position: absolute; top: 5px; left: 5px; display: flex; align-items: center; gap: 5px; background: #06141cce; border-radius: 4px; padding: 2px 6px; color: #def8f6; font-size: 10px; font-weight: 600; }
+.viewer-rgbd-live-label::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #59e2c9; }
+.viewer-floating-body .viewer-rgbd-panel { height: 100%; min-height: 100px; }
+.viewer-floating-body .viewer-rgbd-live { max-height: 46%; }
+.viewer-floating-body .viewer-rgbd-panel .clock-sync-status p { margin: 4px 0; }
+.viewer-floating-body .viewer-overlay-rgbd { padding: 0; margin: 0; border: 0; min-height: 0; grid-template-columns: minmax(0, 1fr); overflow: auto; overscroll-behavior: contain; }
 .viewer-floating-body .viewer-overlay-row { flex-wrap: wrap; }
 .motion-layout-root .viewer-floating-body .viewer-overlay { display: grid; gap: 7px; width: 100%; max-width: none; max-height: none; overflow: visible; padding: 0; border: 0; background: transparent; font-size: 11px; }
 .viewer-floating-window .viewer-floating-resize { position: absolute; right: 0; bottom: 0; border: 0; border-radius: 4px 0 0; padding: 0; width: 18px; height: 18px; line-height: 18px; color: #729da8; background: #102330; cursor: nwse-resize; touch-action: none; }

@@ -76,6 +76,19 @@ describe("Robot View floating windows",()=>{
 });
 
 
+it("opens live RGB in compact mode and respects a manually folded camera panel", () => {
+  const view = () => <MotionLayoutProvider active compact>
+    <ViewerHeadsUp error="" rgbPreview={<span>实时 RGB</span>} rgbd={<span>点云</span>}>TCP</ViewerHeadsUp>
+  </MotionLayoutProvider>;
+  const mounted = render(view());
+  expect(screen.getByText("实时 RGB")).toBeVisible();
+  expect(screen.getByLabelText("RGBD 面板")).toContainElement(screen.getByText("实时 RGB"));
+  fireEvent.click(screen.getByLabelText("折叠时钟同步 / RGBD浮窗"));
+  mounted.unmount();
+  render(view());
+  expect(screen.getByText("实时 RGB")).not.toBeVisible();
+});
+
 it("defaults compact telemetry to folded panels and switches between docking and floating without losing edits",async()=>{
   const user=(await import('@testing-library/user-event')).default.setup();
   const body=<div className="viewer-layout"><ViewerHeadsUp error="" rgbd={<input aria-label="camera detail"/>}><input aria-label="held TCP" defaultValue="12"/></ViewerHeadsUp></div>;
