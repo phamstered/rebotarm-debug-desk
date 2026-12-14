@@ -1,8 +1,14 @@
 #include "easy_debug_bridge/session_outbox.hpp"
+#include "easy_debug_bridge/quic_preview.hpp"
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <boost/asio.hpp>
 #include "easy_debug_bridge/controller_registry.hpp"
 #include "easy_debug_bridge/trajectory_drive_registry.hpp"
+#ifdef REBOTARM_RUNTIME
+#include <rebotarm_gateway/client.hpp>
+#include <rebotarm_interfaces/authority.hpp>
+#include "easy_debug_bridge/runtime_objects.hpp"
+#endif
 #include "easy_debug_bridge/motor_control.hpp"
 #include "easy_debug_bridge/motor_control_core.hpp"
 #include <boost/beast/core.hpp>
@@ -407,6 +413,22 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
     if (error) interrupt();
   }
 
+  uint64_t preview_sequence() {
+    return quic_offered_.load() ? ++preview_sequence_ : 0;
+  }
+
+  bool handled_datagram(uint64_t sequence, const std::vector<uint8_t>& payload, Clock::time_point deadline) {
+    using Outcome = easy_debug_bridge::QuicPreview::Result;
+    if (!sequence) return false;
+    if (!open_ || !easy_debug_bridge::preview_write_fits(Clock::now(), deadline)) {
+      ++preview_dropped_;
+      return true;
+    }
+    const auto result = quic_preview_->send(sequence, payload, deadline);
+    if (result == Outcome::dropped) ++preview_dropped_;
+    return result != Outcome::use_websocket;
+  }
+
   bool send_binary(const std::vector<uint8_t> &payload,
                    std::chrono::steady_clock::time_point deadline = std::chrono::steady_clock::time_point::max()) {
     std::unique_lock<std::mutex> lock(write_mutex_, std::defer_lock);
@@ -536,6 +558,9 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
   std::condition_variable outbox_cv_;
   Outbox outbox_;
   std::atomic<uint64_t> preview_dropped_{0};
+  std::unique_ptr<easy_debug_bridge::QuicPreview> quic_preview_;
+  std::atomic<bool> quic_offered_{false};
+  std::atomic<uint64_t> preview_sequence_{0};
 
   struct WriteDeadline {
     WebSocketSession &owner;
@@ -578,6 +603,17 @@ class BridgeNode : public rclcpp::Node {
  public:
   BridgeNode() : Node("easy_debug_bridge") {
     port_ = declare_parameter<int>("port", 8765);
+    runtime_mode_ = declare_parameter<bool>("runtime_gateway", false);
+#ifdef REBOTARM_RUNTIME
+    if (runtime_mode_) {
+      runtime_ = std::make_unique<rebotarm_gateway::Client>(*this);
+    } else {
+      legacy_ = std::make_unique<rebotarm_interfaces::Authority>(
+        get_node_base_interface()->get_context()->get_domain_id(), false);
+    }
+#else
+    if (runtime_mode_) throw std::runtime_error("Runtime Gateway requires the rebotarm_gateway overlay");
+#endif
     declare_parameter<std::string>("object_detection_config", ament_index_cpp::get_package_share_directory("easy_debug_bridge") + "/config/object_detection.json");
     declare_parameter<std::string>("visual_pick_config", ament_index_cpp::get_package_share_directory("easy_debug_bridge") + "/config/visual_pick.json");
     command_topic_ = declare_parameter<std::string>("command_topic", "/stm32/joint_commands");
@@ -791,6 +827,9 @@ class BridgeNode : public rclcpp::Node {
   }
 
   void remove_session(uint64_t client) {
+#ifdef REBOTARM_RUNTIME
+    if (runtime_) runtime_->disconnected(client);
+#endif
     motor_control_->disconnected(client);
     gravity_id_disconnect(client);
     if(joint4_calibration_)joint4_calibration_->disconnected(client);
@@ -864,6 +903,18 @@ class BridgeNode : public rclcpp::Node {
     }
     const auto motor_generation = motor_stop_generation_.load();
     try {
+      if (op == "runtime_task") {
+#ifdef REBOTARM_RUNTIME
+        if (runtime_) {
+          std::weak_ptr<WebSocketSession> weak(session);
+          runtime_->request(session->id(), payload, [weak](const std::string &response) {
+            if (auto target = weak.lock()) target->send(response);
+          });
+          return;
+        }
+#endif
+        throw std::runtime_error("此 Bridge 未启用 Robot Runtime");
+      }
       const bool motor_v2=op=="motor_recover_fault" || op=="motor_set_control_mode" || op=="motor_control_lease" || op=="motor_command_v2";
       const bool starts=motor_v2 || op=="position_move" || op=="position_group_start" || op=="position_group_resume" ||
         op=="visual_pick_start" || op=="trajectory_command" || op=="gravity_id_send_goal" || op=="joint4_start" || op=="joint4_capture" ||
@@ -871,6 +922,12 @@ class BridgeNode : public rclcpp::Node {
       // Serialize admission across socket clients. DISABLE bypasses this lock.
       std::unique_lock<std::mutex> ingress(actuation_ingress_mutex_,std::defer_lock);
       if (starts) ingress.lock();
+      if (runtime_mode_ && (starts || op == "visual_pick_preview" || op == "visual_target_release"))
+        throw std::runtime_error("Robot Runtime 独占运动控制，请通过 Runtime 提交任务");
+#ifdef REBOTARM_RUNTIME
+      if (starts && legacy_ && legacy_->unresolved())
+        throw std::runtime_error("Robot Runtime 的停止结果尚未核验");
+#endif
       std::string admission_error;
       const bool trajectory_start = op=="position_move" || op=="position_group_start" || op=="position_group_resume" ||
           op=="visual_pick_start" || op=="trajectory_command";
@@ -900,13 +957,17 @@ class BridgeNode : public rclcpp::Node {
         const std::string preview = request.get<bool>("split_preview", false)
             ? ",\"preview_key\":" + json_quote(session->enable_preview_channel()) : "";
         session->send(std::string("{\"op\":\"hello\",\"bridge_version\":\"") +
-                     EASY_DEBUG_BRIDGE_VERSION + "\"" + preview + resources + ",\"bridge_build_id\":\"" +
+                     EASY_DEBUG_BRIDGE_VERSION + "\"" + preview + resources +
+                     (runtime_mode_ ? ",\"runtime_gateway\":true" : "") + ",\"bridge_build_id\":\"" +
                      EASY_DEBUG_BRIDGE_BUILD_ID + "\",\"ros_distro\":\"humble\",\"delivery_stats_supported\":true,\"motion_observation_supported\":true,\"gravity_task_supported\":true,\"rgbd_subscription_id_supported\":true,\"controllers_info_supported\":" +
                      (controller_registry_->supported() ? "true" : "false") +
                      ",\"topic_unsubscribe_supported\":true,\"motor_control_supported\":" + (motor_control_->supported() ? "true" : "false") +
                      ",\"joint4_task_supported\":" + (joint4_calibration_->supported() ? "true" : "false") +
                      ",\"trajectory_task_supported\":" + (position_motion_->trajectory_supported() ? "true" : "false") +
-                     ",\"rgb_target_tracking_supported\":" + (easy_debug_bridge::rgb_target_supported()?"true":"false") + ",\"visual_pick_supported\":true,\"visual_pick_cancel_id_supported\":true,\"object_detection_supported\":" + (easy_debug_bridge::object_detection_supported() ? "true}" : "false}"));
+                     ",\"rgb_target_tracking_supported\":" + (!runtime_mode_ && easy_debug_bridge::rgb_target_supported() ? "true" : "false") +
+                     ",\"visual_pick_supported\":" + (runtime_mode_ ? "false" : "true") +
+                     ",\"visual_pick_cancel_id_supported\":" + (runtime_mode_ ? "false" : "true") +
+                     ",\"object_detection_supported\":" + (runtime_mode_ || easy_debug_bridge::object_detection_supported() ? "true}" : "false}"));
       } else if (op == "delivery_stats") {
         session->send(session->delivery_stats(request_id));
       } else if (op == "controllers_info") {
@@ -1901,6 +1962,10 @@ class BridgeNode : public rclcpp::Node {
       sensor_msgs::msg::Image::SharedPtr rgb, depth;
       sensor_msgs::msg::CameraInfo::SharedPtr info;
       std::chrono::steady_clock::time_point claimed;
+#ifdef REBOTARM_RUNTIME
+      easy_debug_bridge::RuntimeObjects::Array::ConstSharedPtr objects;
+      uint64_t object_epoch{};
+#endif
     };
     uint64_t client_id = 0;
     std::string rgb_topic;
@@ -1912,6 +1977,11 @@ class BridgeNode : public rclcpp::Node {
     uint32_t max_height = 240;
     double max_fps = 30.0;
     bool detect_objects = false;
+    bool paced_preview = false;
+    std::chrono::steady_clock::time_point skew_wait{};
+#ifdef REBOTARM_RUNTIME
+    std::optional<easy_debug_bridge::RuntimeObjects> observations;
+#endif
     easy_debug_bridge::ObjectConfig object_config;
     easy_debug_bridge::ObjectTracker object_tracker;
     uint64_t object_frame_seq = 0;
@@ -1958,6 +2028,9 @@ class BridgeNode : public rclcpp::Node {
   };
 
   struct RgbdSource {
+#ifdef REBOTARM_RUNTIME
+    rclcpp::Subscription<easy_debug_bridge::RuntimeObjects::Array>::SharedPtr object_sub;
+#endif
     rclcpp::Subscription<sensor_msgs::msg::Image>::SharedPtr rgb_sub, depth_sub;
     rclcpp::Subscription<sensor_msgs::msg::CameraInfo>::SharedPtr info_sub;
     // Accessed only by the private RX executor/thread, including attach jobs.
@@ -2015,10 +2088,34 @@ class BridgeNode : public rclcpp::Node {
               for_rgbd_interests(current, [&message](const auto &target) {
                 std::lock_guard<std::mutex> lock(target->mutex);
                 if (target->active.load()) target->latest_info = message;
+#ifdef REBOTARM_RUNTIME
+                if (target->observations) target->observations->camera_info(message);
+#endif
               });
           }, options);
       rgbd_sources_[key] = source;
     }
+#ifdef REBOTARM_RUNTIME
+    if (session->observations && !source->object_sub) {
+      using Array = easy_debug_bridge::RuntimeObjects::Array;
+      const std::weak_ptr<RgbdSource> weak_source = source;
+      rclcpp::SubscriptionOptions options;
+      options.callback_group = rgbd_receive_group_;
+      source->object_sub = rgbd_receiver_node_->create_subscription<Array>(
+          "/rebotarm/perception/objects", rclcpp::QoS(1).reliable().durability_volatile(),
+          [this, weak_source](Array::ConstSharedPtr message) {
+            if (const auto current = weak_source.lock())
+              for_rgbd_interests(current, [&message](const auto &target) {
+                std::lock_guard<std::mutex> lock(target->mutex);
+                if (!target->active.load() || !target->observations) return;
+                target->observations->observe(message);
+                ++target->rgb_revision;
+                ++target->depth_revision;
+                target->images_received.notify_one();
+              });
+          }, options);
+    }
+#endif
     for_rgbd_interests(source, [](const auto &) {}); // Prune retired interests before registration.
     session->source = source;
     source->interests.push_back(session);
@@ -2110,9 +2207,16 @@ class BridgeNode : public rclcpp::Node {
     const bool detection = request.get<bool>("detect_objects", false);
     easy_debug_bridge::ObjectConfig config;
     if (detection) {
-      if (!easy_debug_bridge::object_detection_supported()) throw std::runtime_error("Bridge 未安装 PCL 物体检测组件");
+      if (runtime_mode_) {
+        if (rgb_topic != "/cameras/left_arm/wrist/color/image_raw" ||
+            depth_topic != "/cameras/left_arm/wrist/aligned_depth_to_color/image_raw" ||
+            info_topic != "/cameras/left_arm/wrist/color/camera_info")
+          throw std::runtime_error("Runtime 检测仅支持左臂腕部相机默认 RGBD Topic");
+      } else if (!easy_debug_bridge::object_detection_supported())
+        throw std::runtime_error("Bridge 未安装 PCL 物体检测组件");
       if (target_frame != "base_link") throw std::runtime_error("物体检测要求 base_link 坐标系");
-      config = easy_debug_bridge::load_object_config(get_parameter("object_detection_config").as_string());
+      if (!runtime_mode_)
+        config = easy_debug_bridge::load_object_config(get_parameter("object_detection_config").as_string());
     }
     clear_rgbd_session(session->id());
     auto rgbd = std::make_shared<RgbdSession>();
@@ -2125,6 +2229,10 @@ class BridgeNode : public rclcpp::Node {
     rgbd->max_height = max_height;
     rgbd->max_fps = detection ? std::min(max_fps, 10.) : max_fps;
     rgbd->detect_objects = detection;
+    rgbd->paced_preview = runtime_mode_ && !detection && max_fps >= 24.;
+#ifdef REBOTARM_RUNTIME
+    if (runtime_mode_ && detection) rgbd->observations.emplace();
+#endif
     rgbd->object_config = config;
     rgbd->subscription_id = subscription_id;
 
@@ -2160,15 +2268,23 @@ class BridgeNode : public rclcpp::Node {
         lock.lock();
         // Wake early once both inputs have advanced. TF may arrive separately,
         // so retain the bounded retry for the fixed, already claimed capture.
-        const auto wait = easy_debug_bridge::rgbd_preview_wait(current->last_claim,
+        auto wait = easy_debug_bridge::rgbd_preview_wait(current->last_claim,
             std::chrono::steady_clock::now(), current->max_fps, current->pending.has_value());
+        if (current->paced_preview) {
+          // A TF retry or the second half of a capture must not cost a full
+          // 10 ms poll at camera rate. Do not spin when the source is idle.
+          if (current->pending || current->skew_wait.time_since_epoch().count())
+            wait = std::min(wait, std::chrono::steady_clock::duration(std::chrono::milliseconds(2)));
+        }
         current->images_received.wait_for(lock, wait, [&] {
           return !current->active.load() ||
+                 (current->paced_preview && (current->rgb_revision != rgb_revision ||
+                                             current->depth_revision != depth_revision)) ||
                  (current->rgb_revision != rgb_revision && current->depth_revision != depth_revision);
         });
       }
     });
-    rgbd->tracking_worker = std::thread([this, weak] {
+    if (!runtime_mode_) rgbd->tracking_worker = std::thread([this, weak] {
       while (rclcpp::ok()) {
         const auto current = weak.lock();
         if (!current || !current->active.load()) break;
@@ -2192,12 +2308,14 @@ class BridgeNode : public rclcpp::Node {
     std::lock_guard<std::mutex> lock(session->mutex);
     if (!session->active.load()) return;
     const auto stamp = image_stamp(*message);
-    auto &tracking = rgb ? session->tracking_rgb : session->tracking_depth;
-    if (!tracking || stamp > image_stamp(*tracking)) tracking = message;
-    if (!rgb) {
-      session->tracking_depth_history.push_back(message);
-      if (session->tracking_depth_history.size() > 6)
-        session->tracking_depth_history.pop_front();
+    if (!runtime_mode_) {
+      auto &tracking = rgb ? session->tracking_rgb : session->tracking_depth;
+      if (!tracking || stamp > image_stamp(*tracking)) tracking = message;
+      if (!rgb) {
+        session->tracking_depth_history.push_back(message);
+        if (session->tracking_depth_history.size() > 6)
+          session->tracking_depth_history.pop_front();
+      }
     }
     if (!easy_debug_bridge::usable_rgbd_stamp(stamp, now().nanoseconds(),
                                                rgb ? session->consumed_rgb : session->consumed_depth)) return;
@@ -2206,7 +2324,11 @@ class BridgeNode : public rclcpp::Node {
         [](const auto &frame, int64_t time) { return image_stamp(*frame) < time; });
     if (next != queue.end() && image_stamp(**next) == stamp) return;
     queue.insert(next, message);
-    if (queue.size() > 3) queue.pop_front();
+    size_t history = 3;
+#ifdef REBOTARM_RUNTIME
+    if (session->observations) history = easy_debug_bridge::RuntimeObjects::history;
+#endif
+    if (queue.size() > history) queue.pop_front();
     ++(rgb ? session->rgb_revision : session->depth_revision);
     session->images_received.notify_one();
   }
@@ -2243,13 +2365,16 @@ class BridgeNode : public rclcpp::Node {
       out << ",\"error\":" << json_quote(error) << ",\"tf_error\":" << json_quote(error);
     }
     if (!session->subscription_id.empty()) out << ",\"subscription_id\":" << json_quote(session->subscription_id);
+    const auto channel = ws->preview_channel();
+    if (channel) {
+      if (const auto seq = channel->preview_sequence()) out << ",\"preview_sequence\":" << seq;
+    }
     out << ",\"source_frame\":" << json_quote(source_frame)
         << ",\"target_frame\":" << json_quote(session->target_frame)
         << ",\"rgb_topic\":" << json_quote(session->rgb_topic)
         << ",\"depth_topic\":" << json_quote(session->depth_topic)
         << ",\"camera_info_topic\":" << json_quote(session->camera_info_topic) << "}";
     std::lock_guard<std::mutex> publish(session->publish_mutex);
-    const auto channel = ws->preview_channel();
     if (session->active.load() && channel && channel->send_direct(out.str())) {
       session->last_error = error; session->last_error_at = steady;
       session->last_error_immediate = immediate;
@@ -2274,12 +2399,20 @@ class BridgeNode : public rclcpp::Node {
       session->pending.reset();
       std::lock_guard<std::mutex> lock(session->mutex);
       session->clock_generation = sync.generation;
+      session->skew_wait = {};
+      session->last_claim = {};
       session->target_tracker.invalidate("视觉时钟代次改变，需重新选择");
       session->pick_rgb_frame = {};
       session->tracking_rgb.reset();session->tracking_depth.reset();
       session->tracking_depth_history.clear();
       session->rgb_queue.clear(); session->depth_queue.clear();
       session->consumed_rgb = session->consumed_depth = 0;
+#ifdef REBOTARM_RUNTIME
+      if (session->observations) {
+        session->observations.emplace();
+        session->latest_info.reset();
+      }
+#endif
     }
     sensor_msgs::msg::Image::SharedPtr rgb;
     sensor_msgs::msg::Image::SharedPtr depth;
@@ -2290,18 +2423,47 @@ class BridgeNode : public rclcpp::Node {
       const auto min_interval = std::chrono::duration<double>(1.0 / session->max_fps);
       if (session->last_claim.time_since_epoch().count() != 0 &&
           (steady - session->last_claim) < min_interval) return;
-      std::vector<int64_t> rgbs, depths;
-      for (const auto &frame : session->rgb_queue) rgbs.push_back(image_stamp(*frame));
-      for (const auto &frame : session->depth_queue) depths.push_back(image_stamp(*frame));
-      const auto pair = easy_debug_bridge::latest_rgbd_pair(rgbs, depths, now().nanoseconds(),
-          session->consumed_rgb, session->consumed_depth, session->stamp_tolerance_ns);
+      std::optional<std::pair<size_t, size_t>> pair;
+      RgbdSession::Pair capture{};
+#ifdef REBOTARM_RUNTIME
+      if (auto &objects = session->observations) {
+        pair = objects->match(session->rgb_queue, session->depth_queue, now().nanoseconds(), info, capture.objects);
+        capture.object_epoch = objects->epoch;
+        // Do not consume the detector's inputs before its observation arrives.
+        // When absent, still send a fresh cloud with an explicit no-box error.
+        const auto previous = session->last_claim.time_since_epoch().count()
+            ? session->last_claim : session->started;
+        if (!pair && steady - previous < easy_debug_bridge::RuntimeObjects::fallback_delay) return;
+      }
+#endif
+      if (!pair) {
+        std::vector<int64_t> rgbs, depths;
+        for (const auto &frame : session->rgb_queue) rgbs.push_back(image_stamp(*frame));
+        for (const auto &frame : session->depth_queue) depths.push_back(image_stamp(*frame));
+        pair = easy_debug_bridge::latest_rgbd_pair(rgbs, depths, now().nanoseconds(),
+            session->consumed_rgb, session->consumed_depth, session->stamp_tolerance_ns);
+      }
+      if (session->paced_preview && pair && info &&
+          std::abs(image_stamp(*session->rgb_queue[pair->first]) -
+                   image_stamp(*session->depth_queue[pair->second])) > session->stamp_tolerance_ns / 2) {
+        // When one image is late, allow its partner to arrive before
+        // consuming the adjacent capture. Never extend the validity window.
+        if (!session->skew_wait.time_since_epoch().count()) session->skew_wait = steady;
+        if (steady - session->skew_wait < std::chrono::milliseconds(6)) return;
+      }
+      session->skew_wait = {};
       if (pair && info) {
         rgb = session->rgb_queue[pair->first]; depth = session->depth_queue[pair->second];
         session->consumed_rgb = image_stamp(*rgb); session->consumed_depth = image_stamp(*depth);
         session->rgb_queue.erase(session->rgb_queue.begin(), session->rgb_queue.begin() + pair->first + 1);
         session->depth_queue.erase(session->depth_queue.begin(), session->depth_queue.begin() + pair->second + 1);
-        session->pending = RgbdSession::Pair{rgb, depth, info, steady};
-        session->last_claim = steady;
+        capture.rgb = rgb;
+        capture.depth = depth;
+        capture.info = info;
+        capture.claimed = steady;
+        session->pending = std::move(capture);
+        session->last_claim = session->paced_preview ?
+            easy_debug_bridge::rgbd_preview_slot(session->last_claim, steady, session->max_fps) : steady;
       }
     }
     if (!session->pending) {
@@ -2381,6 +2543,12 @@ class BridgeNode : public rclcpp::Node {
 
     std::string object_metadata;
     std::vector<easy_debug_bridge::ObjectBox> pick_boxes;
+#ifdef REBOTARM_RUNTIME
+    if (session->observations) {
+      object_metadata = ",\"objects\":" + easy_debug_bridge::RuntimeObjects::metadata(
+          candidate.objects, transform.transform, ++session->object_frame_seq);
+    } else
+#endif
     if (session->detect_objects) {
       easy_debug_bridge::ObjectResult result;
       try {
@@ -2400,8 +2568,11 @@ class BridgeNode : public rclcpp::Node {
       pick_boxes=result.items;
       object_metadata = ",\"objects\":" + easy_debug_bridge::object_result_json(result, ++session->object_frame_seq);
     }
+    const auto channel = ws->preview_channel();
+    const auto seq = channel ? channel->preview_sequence() : 0;
     std::ostringstream meta;
     meta << "{\"op\":\"rgbd_frame\",\"tf_ok\":true"
+         << (seq ? ",\"preview_sequence\":" + std::to_string(seq) : "")
          << (session->subscription_id.empty() ? "" : ",\"subscription_id\":" + json_quote(session->subscription_id))
          << ",\"frame_age_ms\":" << std::max(0., static_cast<double>(now().nanoseconds() - oldest_stamp) / 1000000.)
          << ",\"rgb_topic\":" << json_quote(session->rgb_topic)
@@ -2436,12 +2607,22 @@ class BridgeNode : public rclcpp::Node {
     if (!session->active.load()) return;
     const auto send_sync = clock_snapshot();
     if (!send_sync.healthy() || send_sync.generation != sync.generation) return;
+#ifdef REBOTARM_RUNTIME
+    if (candidate.objects) {
+      std::lock_guard<std::mutex> lock(session->mutex);
+      if (candidate.object_epoch != session->observations->epoch) return;
+    }
+#endif
     // A slow reader does not invalidate the camera pair. Only successful
     // delivery below is allowed to replace the selectable pick snapshot.
     session->last_valid_pair = std::chrono::steady_clock::now();
     session->last_error.clear();
-    const auto channel = ws->preview_channel();
+    // Queuing a datagram is never evidence of delivery. Keep selectable
+    // observations and the target-tracking seed on the verified WS path.
+    if (channel && !session->detect_objects && !session->subscription_id.empty() &&
+        channel->handled_datagram(seq, frame, send_deadline)) return;
     if (!channel || !channel->send_binary(frame, send_deadline)) return;
+    if (runtime_mode_) return;  // Gateway never seeds a legacy target or pick.
     {std::lock_guard<std::mutex> lock(session->mutex);
       session->pick_boxes=std::move(pick_boxes);session->pick_stamp=oldest_stamp;session->pick_generation=sync.generation;session->pick_sequence=session->object_frame_seq;
       session->pick_source_frame=source_frame;session->pick_rgb_stamp=image_stamp(*rgb);session->pick_depth_stamp=image_stamp(*depth);
@@ -2707,6 +2888,11 @@ class BridgeNode : public rclcpp::Node {
   std::shared_ptr<easy_debug_bridge::ControllerRegistry> controller_registry_;
   std::shared_ptr<easy_debug_bridge::TrajectoryDriveRegistry> trajectory_drive_;
   std::unique_ptr<easy_debug_bridge::PositionMotion> position_motion_;
+  bool runtime_mode_{false};
+#ifdef REBOTARM_RUNTIME
+  std::unique_ptr<rebotarm_interfaces::Authority> legacy_;
+  std::unique_ptr<rebotarm_gateway::Client> runtime_;
+#endif
   std::unique_ptr<easy_debug_bridge::Joint4Calibration> joint4_calibration_;
   std::unique_ptr<easy_debug_bridge::VisualPick> visual_pick_;
   int port_;
@@ -2841,7 +3027,16 @@ void WebSocketSession::run() {
     }
     WriteDeadline lease(*this, std::chrono::steady_clock::now() + std::chrono::seconds(2));
     socket_.text(true);
-    socket_.write(asio::buffer(std::string(R"({"op":"preview_attached"})")), error);
+    std::string ack = R"({"op":"preview_attached")";
+    if (request["X-Rebotarm-Preview"] == "qd1") {
+      quic_preview_ = easy_debug_bridge::QuicPreview::listen();
+      if (quic_preview_) {
+        ack += ",\"quic\":" + quic_preview_->offer_json();
+        quic_offered_.store(true);
+      }
+    }
+    ack += "}";
+    socket_.write(asio::buffer(ack), error);
     if (error) { open_.store(false); return; }
   } else {
     bridge_->add_session(shared_from_this());

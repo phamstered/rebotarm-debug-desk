@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Lease loss in an isolated MCU peer; never publish to production topics."""
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -109,7 +110,19 @@ def peer(allow_stop):
     node.create_subscription(JointCommandV2, prefix + 'joint_commands_v2', command, qos)
     node.create_service(MotorControl, prefix + 'motor_control', service)
     node.create_timer(.01, update)
-    rclpy.spin(node)
+    # Let an in-flight publish finish before destroying the context. The
+    # parent sends TERM only after verifying the final DISABLE receipt.
+    stopping = False
+    def stop_peer(*_):
+        nonlocal stopping
+        stopping = True
+    signal.signal(signal.SIGTERM, stop_peer)
+    try:
+        while not stopping:
+            rclpy.spin_once(node, timeout_sec=.1)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()
 
 
 def main(binary):
@@ -177,6 +190,8 @@ def main(binary):
                     except subprocess.TimeoutExpired:
                         process.kill()
                         process.wait(timeout=3)
+            if len(processes) == 2:
+                assert processes[-1].returncode == 0, 'MCU peer did not shut down cleanly'
 
 
 if __name__ == '__main__':

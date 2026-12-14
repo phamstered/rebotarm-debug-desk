@@ -12,6 +12,7 @@ pub struct CommandQueue(Mutex<[u64; 6]>);
 fn domain(message: &Value) -> Option<usize> {
     if super::motor_command::mutation(message) { return Some(0); }
     match message["op"].as_str()? {
+        "runtime_task" if matches!(message["operation"].as_str(), Some("submit" | "resume" | "heartbeat")) => Some(2),
         "joint_command" if message["mode"].as_i64() != Some(3) => Some(0),
         "trajectory_command" => Some(1),
         "position_move" | "position_group_start" | "position_group_resume" => Some(2),
@@ -32,6 +33,7 @@ impl CommandQueue {
         let stopped: &[usize] = match message["op"].as_str() {
             Some("joint_command") if message["mode"].as_i64() == Some(3) => &[0, 1, 2, 3, 4, 5],
             Some("position_cancel" | "position_group_pause") => &[2],
+            Some("runtime_task") if matches!(message["operation"].as_str(), Some("cancel" | "pause")) => &[2],
             Some("visual_pick_cancel") => &[3],
             Some("gravity_id_cancel") => &[4],
             Some("trajectory_cancel") => &[1],
@@ -65,6 +67,17 @@ impl CommandQueue {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn runtime_cancel_and_disable_revoke_queued_submissions() {
+        let queue = Arc::new(CommandQueue::default());
+        for stop in [json!({"op":"runtime_task","operation":"cancel"}),json!({"op":"joint_command","mode":3})] {
+            let start = queue.prepare(&json!({"op":"runtime_task","operation":"submit"}), None).unwrap();
+            let renewal = queue.prepare(&json!({"op":"runtime_task","operation":"heartbeat"}), None).unwrap();
+            assert!(start() && renewal());
+            queue.prepare(&stop,None);
+            assert!(!start() && !renewal());
+        }
+    }
     #[test]
     fn stop_revokes_only_older_commands_and_never_read_only_queries() {
         let queue = Arc::new(CommandQueue::default());

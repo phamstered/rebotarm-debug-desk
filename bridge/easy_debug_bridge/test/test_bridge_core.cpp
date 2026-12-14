@@ -9,6 +9,7 @@
 #include "easy_debug_bridge/position_group_core.hpp"
 #include "easy_debug_bridge/gripper_motion_core.hpp"
 #include "easy_debug_bridge/rgbd_core.hpp"
+#include "easy_debug_bridge/preview_packets.hpp"
 #include "easy_debug_bridge/controller_health.hpp"
 #include "easy_debug_bridge/controller_registry_core.hpp"
 
@@ -22,6 +23,37 @@ using easy_debug_bridge::CommandFields;
 using easy_debug_bridge::CommandValidation;
 
 int main() {
+  {
+    namespace q = easy_debug_bridge::preview_packets;
+    std::vector<uint8_t> frame(q::chunk * (q::group + 1) + 7);
+    for (size_t i = 0; i < frame.size(); ++i) frame[i] = uint8_t(i);
+    std::vector<std::vector<uint8_t>> pieces;
+    auto emit = [&](const uint8_t* b, size_t n) {
+      pieces.emplace_back(b, b + n);
+      return true;
+    };
+    assert(!q::packetize(0, 1, frame, frame, false, emit));
+    assert(!q::packetize(1, 1, {}, frame, false, emit));
+    assert(q::packetize(1, 2, frame, frame, false, emit));
+    assert(pieces.size() == q::group + 4);
+    for (const auto& part : pieces) {
+      assert(part.size() <= 1136);
+      assert(!std::memcmp(part.data(), "RQD1", 4) && part[11] == 1 && part[19] == 2);
+      assert(part[34] == 0);
+    }
+    assert(pieces[q::group][35] == 1 && pieces.back()[35] == 1);
+    assert(pieces.back()[33] == q::group && pieces[q::group + 2].size() == q::header + 7);
+    for (size_t j = 0; j < q::chunk; ++j) {
+      auto p = pieces[q::group][q::header + j];
+      for (size_t i = 1; i < q::group; ++i) p ^= pieces[i][q::header + j];
+      assert(p == frame[j]);
+      auto last = pieces.back()[q::header + j] ^ pieces[q::group + 1][q::header + j];
+      assert(last == (j < 7 ? frame[(q::group + 1) * q::chunk + j] : 0));
+    }
+    unsigned calls = 0;
+    assert(!q::packetize(1, 2, frame, frame, false, [&](auto, auto) {return ++calls != 2;}));
+    assert(calls == 2);
+  }
   {
     using easy_debug_bridge::moveit_error_label;
     assert(moveit_error_label(1) == "1 (SUCCESS)");
@@ -312,6 +344,16 @@ int main() {
     assert(rgbd_preview_wait(start, start + 80ms, 12., false) < 3334us);
     assert(rgbd_preview_wait(start, start + 30ms, 30., false) < 3334us);
     assert(rgbd_preview_wait(start, start + 65ms, 15., true) == 10ms);
+    using easy_debug_bridge::rgbd_preview_slot;
+    assert(rgbd_preview_slot({}, start, 30.) == start);
+    assert(rgbd_preview_slot(start, start + 42ms, 25.) == start + 40ms);
+    assert(rgbd_preview_slot(start, start + 68ms, 25.) == start + 48ms);
+    assert(rgbd_preview_slot(start, start + 200ms, 25.) == start + 200ms);
+    assert(rgbd_preview_slot(start, start + 95ms, 12.) == start + 95ms);
+    auto slot = start;
+    for (int i = 1; i <= 100; ++i)
+      slot = rgbd_preview_slot(slot, start + i * 40ms + (i % 2 ? 5ms : 0ms), 25.);
+    assert(slot == start + 4s);
   }
   {
     using easy_debug_bridge::latest_rgbd_pair;

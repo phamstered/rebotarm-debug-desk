@@ -6,6 +6,27 @@
 SSH 检查 → micro-ROS Agent 状态 → 启动 Bridge（若未监听）→ ssh -N -L 本地转发 → WebSocket
 ```
 
+## Runtime Gateway
+
+先按照 [Jetson 运行时文档](https://github.com/phamstered/rebotarm-ros2-stack/blob/main/docs/runtime.md)构建 ROS 2 栈。Bridge 编译前加载包含 `rebotarm_gateway` 和 `rebotarm_interfaces` 的环境。下面使用独立观察配置，复用已运行的相机、时钟和 TF。确认没有其他 Runtime 或 Bridge 占用同一域或端口后，在 Jetson 的两个终端分别启动。两个终端都需要相同的 ROS 域、ROS 网络设置和环境脚本。
+
+```bash
+source /opt/ros/humble/setup.bash
+source ~/Project/rebotarm-ros2-stack/install/setup.bash
+ros2 launch rebotarm_bringup edge.launch.py profile:=observe
+```
+
+用[部署脚本](./deploy-bridge)同步并构建 Bridge。已运行的服务不会因同步自动切换。以下命令用于启动已构建的独立 Gateway。
+
+```bash
+source /opt/ros/humble/setup.bash
+source ~/Project/rebotarm-ros2-stack/install/setup.bash
+source ~/easy_debug_bridge/install/local_setup.bash
+ros2 run easy_debug_bridge bridge_node --ros-args -p runtime_gateway:=true -p port:=8765
+```
+
+在 Mac 连接配置的「高级」中**取消勾选「连接时启动 host Bridge」**，填入相应端口后连接。自动启动选项会按兼容模式管理 Bridge。独立 Gateway 的 hello 包含 `runtime_gateway:true`，控制模式页显示「Jetson 任务」。缺少依赖时 Gateway 启动失败，不会退回本地控制。查看[三维框所需 Topic](./runtime-perception)和[可选 QUIC 授权](./quic)。
+
 ## 连接配置（Profile）
 
 首页连接卡与工具栏「连接配置」主表单只编辑 **SSH** 字段：主机、用户名、端口、私钥路径。`ROS_DOMAIN_ID` 与 ROS 环境脚本收在默认折叠的「高级」里。URDF / JointState / Command / Status Topic 与 TCP Link 使用内置默认值（与 ros2-stack / 固件约定一致），界面不再编辑；旧 localStorage 里若仍有这些字段会继续读入，新保存仍会写出默认键以便后端 invoke 不变。

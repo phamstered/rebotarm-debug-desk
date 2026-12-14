@@ -1,10 +1,19 @@
 # Rebotarm Debug Desk 基本功能与测试覆盖
 
-更新日期：2026-10-16
+更新日期 2026-12-15
 
 产品名：**Rebotarm Debug Desk** · 仓库：[`phamstered/rebotarm-debug-desk`](https://github.com/phamstered/rebotarm-debug-desk)。npm 包名为 `rebotarm-debug-desk`；Tauri `productName` / 窗口标题 / `/Applications` 安装包仍为 **Robot Console**（`Robot Console.app`），文档不在此处静默改代码侧显示名。
 
 本文档记录当前已经实现的基本功能、运行边界以及对应的自动化单元测试。项目由 macOS Tauri 桌面端、React/Three.js WebView 和 Jetson ROS 2 Bridge 三部分组成。
+
+## 独立运行与预览
+
+- [独立 Gateway](./connect#runtime-gateway) 的「Jetson 任务」页支持手动查询、三帧感知检查、启动已安装动作组、暂停、再次确认后继续和取消。默认观察配置不接受运动。监督动作组还需要 Jetson 端启用运动配置和远程权限。查询本机任务不续租，不接管。
+- 只在所属控制页面可见且任务已受理时续租。离开页面请求取消，停止未确认时继续占用。已知拒绝不保留无效任务，提交结果未知时仅按原编号复查。详细消息进入底部 Terminal。
+- 通过 [Runtime 三维框](./runtime-perception) 显示 Jetson 独立感知的同帧结果。无匹配时保留有效点云并清除该帧的框。带框预览最高 10 Hz。普通预览可选 [QUIC](./quic)，默认使用 WebSocket。
+- 测试覆盖 RobotRuntimePanel、原生窗口授权与停止优先级、预览认证和恢复、分块损坏及超时。加载 Runtime overlay 后，Bridge 还运行 `runtime_gateway_ros` 与 `runtime_objects_ros`，验证真实服务调用、断连与租约、重启查询、三维框匹配及失效。
+
+## 兼容模式
 
 受管 Trajectory 启动的只读预检独立限制远端总耗时（55 秒，终止宽限 2 秒），本机 SSH 等待 70 秒，覆盖连接、HardwareStatus 和驱动核验预算；超时不提交控制变更。STM32 刚重启时的 `mode=DISABLE` 不代表已确认关闭输出：若 `disabled_verified=false`、序列号为零、仍有使能轴或租约，会立即返回具体字段和“支撑后明确关闭输出再重试”的提示，不自动发送 DISABLE。输出确认通过后仍执行原有独立反馈核验；失败保留具体阶段和原因于 Terminal。
 

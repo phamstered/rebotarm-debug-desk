@@ -12,7 +12,9 @@ macOS 上的 ROS 2 Humble 调试与受控操作控制台（Tauri + React + Three
 
 > 本文档以 **Rebotarm Debug Desk** 作为用户面向产品名；npm 包名为 `rebotarm-debug-desk`；`.app` 显示名仍以代码侧 **Robot Console** 为准（文档不静默改 Tauri `productName`）。
 
-Robot View 支持可选的桌面物体几何检测与同帧三维框显示。确认目标可点击生成俯抓候选；分段视觉 Pick 执行默认因未标定而禁用，可先完成预览及隔离测试。Jetson 安装 `libpcl-dev` 后重新构建 Bridge 即可启用检测；使用限制和 ROI 配置见 [基础功能](docs/basic-features.md#桌面物体三维框几何检测)。
+可选的 [Robot Runtime 与 Gateway](docs/architecture.md#jetson-runtime) 支持 Jetson 独立运行任务和感知。桌面可核验任务、监督已安装的动作组，在 Robot View 查看[同帧三维框](docs/runtime-perception.md)。普通 RGBD 可选用 [QUIC Datagram 预览](docs/quic.md)，默认关闭。SSH/WebSocket 继续承载控制和回执。
+
+兼容模式的 Robot View 支持可选的桌面物体几何检测与同帧三维框显示。确认目标可点击生成俯抓候选；分段视觉 Pick 执行默认因未标定而禁用，可先完成预览及隔离测试。Jetson 安装 `libpcl-dev` 后重新构建 Bridge 即可启用检测；使用限制和 ROI 配置见 [基础功能](docs/basic-features.md#桌面物体三维框几何检测)。
 
 Motor 页支持独立 MIT / POS_VEL 驱动选择与读回确认。旧 MIT 接口保持兼容；POS_VEL 需配套 V2 Bridge、ROS 消息与已验证的固件能力，默认未通过台架验证的轴不会开放。界面一次点击执行目标后后台仍周期续发，停止以真实反馈核验。见 [电机控制](docs/basic-features.md#_6-mit-pos-vel-电机控制) 与 [V2 协议](docs/protocol.md#motor-v2-能力、模式事务与-pos-vel)。
 

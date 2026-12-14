@@ -57,6 +57,23 @@ ament_target_dependencies(bridge_node
   ament_index_cpp rclcpp rclcpp_action std_msgs std_srvs sensor_msgs geometry_msgs nav_msgs diagnostic_msgs
   trajectory_msgs shape_msgs tf2 tf2_ros microros_stm32h723_bridge rosidl_typesupport_introspection_cpp)
 target_link_libraries(bridge_node Boost::system Boost::thread ZLIB::ZLIB)
+find_package(rebotarm_gateway QUIET)
+if(rebotarm_gateway_FOUND)
+  find_package(rebotarm_interfaces REQUIRED)
+  target_compile_definitions(bridge_node PRIVATE REBOTARM_RUNTIME=1)
+  ament_target_dependencies(bridge_node rebotarm_interfaces rebotarm_gateway)
+endif()
+set(REBOTARM_MSQUIC_ROOT "" CACHE PATH "Explicit MsQuic 2.6 SDK for opt-in QUIC RGBD preview")
+if(REBOTARM_MSQUIC_ROOT)
+  find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+  find_library(REBOTARM_ZSTD zstd REQUIRED)
+  target_sources(bridge_node PRIVATE src/quic_preview.cpp)
+  target_compile_definitions(bridge_node PRIVATE REBOTARM_QUIC=1)
+  target_include_directories(bridge_node SYSTEM PRIVATE "${REBOTARM_MSQUIC_ROOT}/include")
+  target_link_libraries(bridge_node OpenSSL::Crypto ${REBOTARM_ZSTD}
+      "${REBOTARM_MSQUIC_ROOT}/lib/libmsquic.so.2")
+  set_property(TARGET bridge_node APPEND PROPERTY INSTALL_RPATH "${REBOTARM_MSQUIC_ROOT}/lib")
+endif()
 if(controller_manager_msgs_FOUND)
   target_compile_definitions(bridge_node PRIVATE EASY_DEBUG_HAS_CONTROLLER_MANAGER=1)
   ament_target_dependencies(bridge_node controller_manager_msgs)
@@ -79,6 +96,16 @@ if(BUILD_TESTING)
   enable_testing()
   # This test requires the additive v4 interface overlay (see docs/protocol.md).
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  if(rebotarm_gateway_FOUND)
+    find_package(rebotarm_runtime QUIET)
+    if(rebotarm_runtime_FOUND)
+      add_test(NAME runtime_gateway_ros
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_runtime_gateway_ros.py $<TARGET_FILE:bridge_node>)
+      set_tests_properties(runtime_gateway_ros PROPERTIES
+        ENVIRONMENT "ROS_DOMAIN_ID=191;ROS_LOCALHOST_ONLY=1;PYTHONDONTWRITEBYTECODE=1"
+        RUN_SERIAL TRUE TIMEOUT 90)
+    endif()
+  endif()
   add_test(NAME resource_channel_ros
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_resource_channel.py $<TARGET_FILE:bridge_node>)
   set_tests_properties(resource_channel_ros PROPERTIES
@@ -244,6 +271,13 @@ if(BUILD_TESTING)
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_object_detection_ros.py $<TARGET_FILE:bridge_node>)
     set_tests_properties(object_detection_ros PROPERTIES
       ENVIRONMENT "ROS_DOMAIN_ID=215;ROS_LOCALHOST_ONLY=1" RUN_SERIAL TRUE TIMEOUT 90)
+    if(rebotarm_gateway_FOUND)
+      add_test(NAME runtime_objects_ros
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_runtime_objects.py $<TARGET_FILE:bridge_node>)
+      set_tests_properties(runtime_objects_ros PROPERTIES
+        ENVIRONMENT "ROS_DOMAIN_ID=189;ROS_LOCALHOST_ONLY=1;PYTHONDONTWRITEBYTECODE=1"
+        RUN_SERIAL TRUE TIMEOUT 75)
+    endif()
     add_test(NAME delivery_load_ros
       COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_delivery_load_ros.py $<TARGET_FILE:bridge_node>)
     set_tests_properties(delivery_load_ros PROPERTIES

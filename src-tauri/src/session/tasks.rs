@@ -186,7 +186,7 @@ fn same_connection(task: &Task, identity: Option<&(u64, String)>, epoch: u64) ->
 fn heartbeat(op: &str) -> bool {
     matches!(op, "position_motion_info" | "visual_pick_status")
 }
-fn actuation(op: &str, message: &Value) -> bool {
+pub(super) fn actuation(op: &str, message: &Value) -> bool {
     start_kind(op).is_some()
         || matches!(
             op,

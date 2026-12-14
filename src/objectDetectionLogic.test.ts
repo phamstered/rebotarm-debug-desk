@@ -6,6 +6,21 @@ import { expireRgbdSession } from "./rgbdStreamLogic";
 const frame: ObjectDetectionFrame = { status: "ok", message: "可见点云包围盒", frame_seq: 1,
   items: [{ id: 1, center: [.1,.2,.3], size: [.04,.05,.06], point_count: 30 }] };
 describe("same-frame object metadata", () => {
+  it("preserves exact Runtime identities and rejects mixed or rounded identifiers", () => {
+    const runtime = { generation: "18446744073709551615", sequence: "9007199254740993" };
+    const item = { ...frame.items[0], object_id: "1" };
+    const data = { ...frame, runtime, items: [item] };
+    expect(parseObjectDetection(data)).toEqual(data);
+    for (const value of [null, 42, "", "0", "-1", "01", "1.2", "1e3", "18446744073709551616"]) {
+      expect(parseObjectDetection({ ...data, runtime: { ...runtime, generation: value } }))
+        .toMatchObject({ status: "error", items: [] });
+    }
+    for (const value of [{ ...data, runtime: null }, { ...data, runtime: { generation: "1" } },
+      { ...data, items: frame.items }, { ...data, runtime: undefined },
+      { ...data, items: [{ ...item, object_id: "2" }] }]) {
+      expect(parseObjectDetection(value)).toMatchObject({ status: "error", items: [] });
+    }
+  });
   it("validates bounded geometry, unique IDs and empty/error consistency", () => {
     expect(parseObjectDetection(frame)).toEqual(frame);
     for (const value of [undefined, { ...frame, frame_seq: NaN }, { ...frame, status: "empty" },

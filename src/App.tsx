@@ -19,6 +19,7 @@ import { TopicsPage } from "./TopicsPage";
 import { ControllerList } from "./ControllerList";
 import { MotionControllersPanel } from "./MotionControllersPanel";
 import { ControllerManagerPanel } from "./ControllerManagerPanel";
+import { RobotRuntimePanel } from "./RobotRuntimePanel";
 import { useRosControllers } from "./useRosControllers";
 import { controllerStatusFresh, controllerStatusLabel } from "./controllersInfoLogic";
 import { MotionGroupsPage } from "./MotionGroupsPage";
@@ -84,7 +85,7 @@ import { resolveMonitorSampleTimeMs } from "./monitorTimeline";
 import { createTrajectoryPayload, findActiveTrajectoryController, trajectoryJointNames, trajectoryStateTopic, TRAJECTORY_FEEDBACK_MAX_AGE_MS } from "./trajectoryLogic";
 import { UrdfViewer } from "./UrdfViewer";
 import type { RgbdColorMode } from "./RgbdPointCloud";
-import { useRgbdStream } from "./rgbdStreamLogic";
+import { supportsDetectionSource, useRgbdStream } from "./rgbdStreamLogic";
 import type { TrajectorySendRequest } from "./UrdfViewer";
 import {
   applyRecentHostToProfile,
@@ -373,6 +374,7 @@ function ProfileForm({ profile, onChange }: { profile: ConnectionProfile; onChan
           <label>ROS_DOMAIN_ID<input type="number" value={profile.rosDomainId} onChange={(e) => field("rosDomainId", Number(e.target.value))} /></label>
           <label>ROS 环境脚本<input value={profile.rosSetupScript} onChange={(e) => field("rosSetupScript", e.target.value)} placeholder="/path/to/install/setup.bash" /></label>
           <label>RGBD 启用<input type="checkbox" checked={profile.rgbdEnabled} onChange={(e) => field("rgbdEnabled", e.target.checked)} /></label>
+          <label title="需 Jetson 启用 QUIC 和允许本机地址。握手失败会回退到 WebSocket，重新连接后生效。">QUIC 预览（实验性）<input type="checkbox" checked={profile.quicPreview === true} onChange={e => field("quicPreview", e.target.checked)} /></label>
           <label>RGB Topic<input value={profile.rgbdRgbTopic} onChange={(e) => field("rgbdRgbTopic", e.target.value)} placeholder="/cameras/left_arm/wrist/color/image_raw" /></label>
           <label>Depth Topic<input value={profile.rgbdDepthTopic} onChange={(e) => field("rgbdDepthTopic", e.target.value)} placeholder="/cameras/left_arm/wrist/aligned_depth_to_color/image_raw" /></label>
           <label>CameraInfo Topic<input value={profile.rgbdCameraInfoTopic} onChange={(e) => field("rgbdCameraInfoTopic", e.target.value)} placeholder="/cameras/left_arm/wrist/color/camera_info" /></label>
@@ -586,11 +588,13 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   }, [bridge, stage, appPage, windowVisible, liveUpdates, panels.inspector, sidebars.right, inspectorDataVisible, selected, selectedNode, selectedTopicType, inspectorSubscriptionRevision, scopedTopics]);
 
   const [objectsEnabled, setObjectsEnabled] = useState(false);
-  const objectsSupported = bridgeHello?.objectDetectionSupported === true && profile.rgbdTargetFrame === "base_link";
+  const objectsSupported = bridgeHello?.objectDetectionSupported === true &&
+    supportsDetectionSource(profile, bridgeHello.runtimeGateway === true);
   const [rgbdSession, setRgbdSession] = useRgbdStream(bridge,
     !nativeMain && appPage === "motion" && motionTab === "robot" && windowVisible && liveUpdates && profile.rgbdEnabled,
     stage === "connected", profile, bridgeHello?.rgbdSubscriptionIdSupported === true,
-    JSON.stringify([profile.id, profile.host, profile.username, profile.sshPort, effectiveLocalPort, profile.remotePort, profile.rosDomainId]), objectsEnabled && objectsSupported);
+    JSON.stringify([profile.id, profile.host, profile.username, profile.sshPort, effectiveLocalPort, profile.remotePort, profile.rosDomainId]),
+    objectsEnabled && objectsSupported, bridgeHello?.runtimeGateway === true);
 
   // 只有 active 的轨迹控制器才允许在 Robot View 拖拽 TCP 并下发轨迹。
   const activeTrajectoryController = useMemo(
@@ -889,6 +893,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       if (message.op === "hello") {
         setBridgeHello({
           bridgeVersion: message.bridge_version,
+          runtimeGateway: message.runtime_gateway,
           bridgeBuildId: message.bridge_build_id,
           rosDistro: message.ros_distro,
           topicUnsubscribeSupported: message.topic_unsubscribe_supported,
@@ -1298,6 +1303,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       setEffectiveLocalPort(sharedProfile.localPort);
       setSshOk(true); setBridgeUp(true); setError("");
       setBridgeHello({ bridgeVersion: hello.bridge_version, bridgeBuildId: hello.bridge_build_id,
+        runtimeGateway: hello.runtime_gateway,
         rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported,
         rgbdSubscriptionIdSupported: hello.rgbd_subscription_id_supported,
@@ -2075,7 +2081,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
             if (nativeDesktop()) return observationValue<ArmModeStatus>(await sharedObservations.refresh("arm", true));
             const value = await invoke<ArmModeStatus>("probe_arm_mode", {profile}); setArmMode(value); return value;
           }}
-          renderControl={(presets, manager, stateReason) => <main className="status-page"><header className="status-page-header native-window-header"><div><h1>控制模式</h1><span>Controller Manager · 模式预设与按需启停</span></div><NativePageActions /></header><ControllerManagerPanel manager={manager} profile={profile} connected={stage === "connected"} active={appPage === "control" && windowVisible} disabledReason={stateReason || controllerDisabledReason || (armMode?.teachingRunning ? "拖动示教运行中，请在模式预设中支撑并退出示教后再管理 Controller" : nativeDesktop() && !armMode ? "等待新鲜控制进程状态后再管理 Controller" : "")} presets={presets}/></main>}
+          renderControl={(presets, manager, stateReason) => <main className="status-page"><header className="status-page-header native-window-header"><div><h1>控制模式</h1><span>{bridgeHello?.runtimeGateway ? "Jetson · Robot Runtime" : "Controller Manager · 模式预设与按需启停"}</span></div><NativePageActions /></header>{stage === "connected" && bridgeHello?.runtimeGateway ? <RobotRuntimePanel bridge={bridge} active={appPage === "control" && windowVisible} /> : <ControllerManagerPanel manager={manager} profile={profile} connected={stage === "connected"} active={appPage === "control" && windowVisible} disabledReason={stateReason || controllerDisabledReason || (armMode?.teachingRunning ? "拖动示教运行中，请在模式预设中支撑并退出示教后再管理 Controller" : nativeDesktop() && !armMode ? "等待新鲜控制进程状态后再管理 Controller" : "")} presets={presets}/>}</main>}
           clockSync={clockSync}
           workflow={armWorkflow.workflow}
           trajectoryDrive={positionMotion.trajectoryDrive}
