@@ -1887,6 +1887,24 @@ mod tests {
     }
 
     #[test]
+    fn lan_preview_bootstrap_uses_the_ssh_pair_and_clears_inherited_values() {
+        let script = include_str!("quic_preview_bootstrap.sh");
+        for (connection, expected) in [
+            ("192.168.2.5 33333 169.254.177.114 22", "169.254.177.114|192.168.2.5"),
+            ("", "|"), ("example 41111 192.168.2.8 22", "|"),
+            ("10.0.0.1 10 10.0.0.2 22 extra", "|"),
+        ] {
+            let output = std::process::Command::new("bash")
+                .args(["-c", &format!(r#"{script}printf "%s|%s" "$REBOTARM_LAN_BIND" "$REBOTARM_LAN_PEER""#)])
+                .env("SSH_CONNECTION", connection)
+                .env("REBOTARM_LAN_BIND", "0.0.0.0")
+                .env("REBOTARM_LAN_PEER", "10.0.0.20").output().unwrap();
+            assert!(output.status.success());
+            assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn quic_bootstrap_requires_private_empty_opt_in_and_ssh_address_pair() {
         use std::fs;
         use std::os::unix::fs::{symlink, PermissionsExt};

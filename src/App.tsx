@@ -373,8 +373,11 @@ function ProfileForm({ profile, onChange }: { profile: ConnectionProfile; onChan
           <label>连接时启动 host Bridge<input type="checkbox" checked={profile.bridgeAutoStart !== false} onChange={(e) => field("bridgeAutoStart", e.target.checked)} /></label>
           <label>ROS_DOMAIN_ID<input type="number" value={profile.rosDomainId} onChange={(e) => field("rosDomainId", Number(e.target.value))} /></label>
           <label>ROS 环境脚本<input value={profile.rosSetupScript} onChange={(e) => field("rosSetupScript", e.target.value)} placeholder="/path/to/install/setup.bash" /></label>
-          <label>RGBD 启用<input type="checkbox" checked={profile.rgbdEnabled} onChange={(e) => field("rgbdEnabled", e.target.checked)} /></label>
-          <label title="需 Jetson 启用 QUIC 和允许本机地址。握手失败会回退到 WebSocket，重新连接后生效。">QUIC 预览（实验性）<input type="checkbox" checked={profile.quicPreview === true} onChange={e => field("quicPreview", e.target.checked)} /></label>
+          <div className="profile-preview-options">
+            <label>RGBD 启用<input type="checkbox" checked={profile.rgbdEnabled} onChange={(e) => field("rgbdEnabled", e.target.checked)} /></label>
+            <label title="仅用于可信内网。图像、点云预览和三维框通过明文 WebSocket 直连，失败时回退 SSH 隧道。控制仍经 SSH，重连生效。">内网直连预览（明文）<input type="checkbox" checked={profile.lanPreview !== false} onChange={e => field("lanPreview", e.target.checked)} /></label>
+            <label title="需 Jetson 另行启用。普通 RGBD 优先使用加密 QUIC，三维框与回退走所选 WebSocket 链路，重连生效。">QUIC 预览（实验性）<input type="checkbox" checked={profile.quicPreview === true} onChange={e => field("quicPreview", e.target.checked)} /></label>
+          </div>
           <label>RGB Topic<input value={profile.rgbdRgbTopic} onChange={(e) => field("rgbdRgbTopic", e.target.value)} placeholder="/cameras/left_arm/wrist/color/image_raw" /></label>
           <label>Depth Topic<input value={profile.rgbdDepthTopic} onChange={(e) => field("rgbdDepthTopic", e.target.value)} placeholder="/cameras/left_arm/wrist/aligned_depth_to_color/image_raw" /></label>
           <label>CameraInfo Topic<input value={profile.rgbdCameraInfoTopic} onChange={(e) => field("rgbdCameraInfoTopic", e.target.value)} placeholder="/cameras/left_arm/wrist/color/camera_info" /></label>

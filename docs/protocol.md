@@ -2,7 +2,7 @@
 
 WebSocket protocol between the **Rebotarm Debug Desk** desktop (repo [`phamstered/rebotarm-debug-desk`](https://github.com/phamstered/rebotarm-debug-desk)) and the Jetson `easy_debug_bridge`.
 
-Control messages use UTF-8 JSON WebSocket text frames. Images and resources use binary envelopes. The optional [QUIC preview](./quic) negotiates an authenticated, receive-only RGBD channel through the native preview socket. No task request, acknowledgement, audio or trajectory uses UDP on the desktop link.
+Control messages use UTF-8 JSON WebSocket text frames. Images and resources use binary envelopes. Native preview readers default to a trusted-LAN WebSocket when negotiated. Control, credentials and resources stay on the tunnel. The optional [QUIC preview](./quic) negotiates an authenticated, receive-only RGBD channel through the native preview socket. No task request, acknowledgement, audio or trajectory uses UDP on the desktop link.
 
 ## Runtime Gateway
 
@@ -394,6 +394,8 @@ Gravity ID status（推送或应答）：
 原生队列最多等待 64 个请求，串行读写，握手最长 5 秒。RCR1 使用 16 KiB 文件块和单条分片消息，专用资源写期限 25 秒，旧版内联 5 秒。任务取消或超时后放弃当前资源连接，不重发请求。主连接退出会关闭附属连接。旧 Bridge 缺少密钥和浏览器未请求该能力时沿用内联读取。
 
 ## 独立图像连接
+
+原生客户端默认启用 `lanPreview`。在隧道内进行预览 WebSocket 升级时附带 `X-Rebotarm-LAN: ws2`。服务器可在 `preview_attached` 内返回 `lan.endpoint`、单次 `lan.token` 和仅供原生读取端使用的 32 字节随机密钥 `lan.mac_key`（64 位十六进制字符串）。原生端在 1.5 秒内向允许的 IPv4 地址建立 `ws://<endpoint>/lan/<token>`，只接受 `{"op":"lan_preview_attached"}` 确认。成功后释放隧道中的预览连接，保留控制连接。握手后每条消息均使用二进制 WebSocket，包含 41 字节前缀和原始预览消息。前缀第 0 字节为原始操作码（1 文本、2 二进制），第 1–8 字节是从 1 开始的连续无符号大端序号，第 9–40 字节是使用本次密钥计算的 HMAC-SHA256，输入为前 9 字节拼接原始消息。接收端在解析前验证序号和校验码。预览内容不加密。客户端发来数据时服务端关闭该通道，不能提交控制请求。握手缺少该字段则沿用隧道，已协商的直连失败时通过原控制会话重新绑定预览。机密的 QUIC 协商字段仅在隧道中的初始确认传送。WebView 仅接收 `preview_link.transport`（`lan`、`websocket` 或 `quic`）及状态，不接收令牌。
 
 原生客户端在主连接发送 `{"op":"hello","split_preview":true}`。支持的 Bridge 返回仅在该控制会话有效的随机 UUID `preview_key`，桌面原生层保留密钥，给 WebView 的 hello 仅标记 `split_preview:true`。缺少密钥时沿用原有单连接协议。客户端通过同一 SSH 转发端口打开 `/preview/<preview_key>`，收到 `{"op":"preview_attached"}` 后接收 RCI1、RCD1、RCT1 和 RGBD 文本错误。同一密钥只允许一个活动读取端，未知、过期或重复绑定会被关闭。读取端发送业务消息也会关闭该连接。
 

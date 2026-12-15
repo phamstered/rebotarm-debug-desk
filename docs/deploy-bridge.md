@@ -2,6 +2,8 @@
 
 Bridge 源码在仓库 `bridge/easy_debug_bridge`，依赖 ROS 2 Humble、Boost.Beast 与标准 ROS 消息包。Jetson 上的 colcon 工作区可能与仓库不同步——**不要**用 ad-hoc `scp` / `rsync` 整目录覆盖远端 package，也不要把「colcon 成功」当成「当前进程已更新」。
 
+可靠预览的逐帧认证使用 OpenSSL 3。Ubuntu 22.04 构建环境需安装 `libssl-dev`，启用选配 QUIC 时还需要 [MsQuic SDK 与 Zstd](./quic)。
+
 ## 推荐命令
 
 ```bash

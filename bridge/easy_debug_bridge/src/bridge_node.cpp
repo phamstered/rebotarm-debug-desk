@@ -1,5 +1,6 @@
 #include "easy_debug_bridge/session_outbox.hpp"
 #include "easy_debug_bridge/quic_preview.hpp"
+#include "easy_debug_bridge/lan_preview.hpp"
 #include <ament_index_cpp/get_package_share_directory.hpp>
 #include <boost/asio.hpp>
 #include "easy_debug_bridge/controller_registry.hpp"
@@ -345,7 +346,9 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
   std::shared_ptr<WebSocketSession> preview_channel() {
     std::lock_guard<std::mutex> lock(preview_mutex_);
     // Once negotiated, never let an absent preview reader block the command stream.
-    return preview_key_.empty() ? shared_from_this() : preview_.lock();
+    if (preview_key_.empty()) return shared_from_this();
+    auto channel = preview_.lock();
+    return channel && channel->preview_attached_.load() ? channel : nullptr;
   }
 
   using Outbox = easy_debug_bridge::delivery::Outbox;
@@ -437,7 +440,7 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
       // a message in place: an in-flight timeout closes only this reader.
       if (!lock.try_lock()) { ++preview_dropped_; return false; }
       int queued = 0;
-      if (::ioctl(socket_.next_layer().native_handle(), TIOCOUTQ, &queued) == 0 &&
+      if (::ioctl(data_socket().next_layer().native_handle(), TIOCOUTQ, &queued) == 0 &&
           queued > 128 * 1024) { ++preview_dropped_; return false; }
     } else {
       lock.lock();
@@ -453,7 +456,14 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
         std::chrono::milliseconds(preview ? 250 : 5000));
     WriteDeadline lease(*this, deadline);
     beast::error_code error;
-    socket_.binary(true);
+    auto& outgoing = data_socket();
+    outgoing.binary(true);
+    if (lan_) {
+      easy_debug_bridge::LanPreview::Prefix prefix;
+      if (!lan_->sign(prefix, 2, payload.data(), payload.size())) { interrupt(); return false; }
+      outgoing.write_some(false, asio::buffer(prefix), error);
+      if (error) { interrupt(); return false; }
+    }
     // Bound an entire frame, including a trickling peer: SO_SNDTIMEO alone
     // restarts after every partial write. Check the deadline between fragments.
     size_t offset = 0;
@@ -461,13 +471,13 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
       const auto steady = std::chrono::steady_clock::now();
       if (steady >= deadline) { error = asio::error::timed_out; break; }
       const auto count = std::min<size_t>(16384, payload.size() - offset);
-      const auto written = socket_.write_some(offset + count == payload.size(),
+      const auto written = outgoing.write_some(offset + count == payload.size(),
           asio::buffer(payload.data() + offset, count), error);
       if (error) break;
       if (!written) { error = asio::error::fault; break; }
       offset += written;
     }
-    if (error) { open_.store(false); ::shutdown(socket_.next_layer().native_handle(), SHUT_RDWR); }
+    if (error) interrupt();
     return !error && open_.load();
   }
 
@@ -487,8 +497,18 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
   }
 
  private:
+  // Only the writer lock and the session reader after attachment use this
+  // selection. The watchdog and owner can interrupt either socket by FD.
+  easy_debug_bridge::LanPreview::Stream& data_socket() {
+    return lan_socket_ ? *lan_socket_ : socket_;
+  }
+
   void interrupt() {
-    if (open_.exchange(false)) ::shutdown(socket_.next_layer().native_handle(), SHUT_RDWR);
+    if (open_.exchange(false)) {
+      ::shutdown(socket_.next_layer().native_handle(), SHUT_RDWR);
+      const int fd = lan_descriptor_.load();
+      if (fd >= 0) ::shutdown(fd, SHUT_RDWR);
+    }
     outbox_cv_.notify_one();
   }
 
@@ -522,8 +542,18 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
     }
     WriteDeadline lease(*this, deadline);
     beast::error_code error;
-    socket_.text(true);
-    socket_.write(asio::buffer(aged ? *aged : payload), error);
+    auto& outgoing = data_socket();
+    const auto& body = aged ? *aged : payload;
+    if (lan_) {
+      easy_debug_bridge::LanPreview::Prefix prefix;
+      if (!lan_->sign(prefix, 1, body.data(), body.size())) { interrupt(); return false; }
+      outgoing.binary(true);
+      const std::array<asio::const_buffer, 2> parts{asio::buffer(prefix), asio::buffer(body)};
+      outgoing.write(parts, error);
+    } else {
+      outgoing.text(true);
+      outgoing.write(asio::buffer(body), error);
+    }
     if (error) interrupt();
     return !error && open_;
   }
@@ -588,6 +618,10 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
   std::mutex image_mutex_;
   std::set<std::string> image_topics_;
   websocket::stream<tcp::socket> socket_;
+  std::atomic<bool> preview_attached_{false};
+  std::unique_ptr<easy_debug_bridge::LanPreview> lan_;
+  std::unique_ptr<easy_debug_bridge::LanPreview::Stream> lan_socket_;
+  std::atomic<int> lan_descriptor_{-1};
   std::shared_ptr<BridgeNode> bridge_;
   std::mutex write_mutex_;
   std::atomic<bool> open_{false};
@@ -2976,8 +3010,7 @@ void WebSocketSession::run() {
   const int send_buffer = 262144;
   if (::setsockopt(socket_.next_layer().native_handle(), SOL_SOCKET, SO_SNDBUF, &send_buffer, sizeof(send_buffer)) != 0) return;
   open_.store(true);
-  const auto descriptor = socket_.next_layer().native_handle();
-  watchdog_ = std::thread([this, descriptor] {
+  watchdog_ = std::thread([this] {
     std::unique_lock<std::mutex> lock(deadline_mutex_);
     while (!watchdog_stop_) {
       if (!deadline_armed_) {
@@ -2990,10 +3023,9 @@ void WebSocketSession::run() {
             return watchdog_stop_ || !deadline_armed_ || deadline_generation_ != generation;
           })) {
         deadline_armed_ = false;
-        open_.store(false);
-        // shutdown interrupts Asio's internal synchronous poll without mutating
-        // Beast/socket object state from this thread. The fd closes after join.
-        ::shutdown(descriptor, SHUT_RDWR);
+        // shutdown wakes a blocked write or a stalled direct handshake.
+        // Both descriptors stay owned until after the watchdog has joined.
+        interrupt();
       }
     }
   });
@@ -3035,14 +3067,34 @@ void WebSocketSession::run() {
         quic_offered_.store(true);
       }
     }
+    lan_ = request["X-Rebotarm-LAN"] == "ws2"
+        ? easy_debug_bridge::LanPreview::offer(socket_.next_layer()) : nullptr;
+    if (lan_) ack += ",\"lan\":" + lan_->json();
     ack += "}";
     socket_.write(asio::buffer(ack), error);
-    if (error) { open_.store(false); return; }
+    if (error) { interrupt(); return; }
+    if (lan_) {
+      lan_socket_ = std::make_unique<easy_debug_bridge::LanPreview::Stream>(socket_.get_executor());
+      if (!lan_->accept(*lan_socket_, lan_descriptor_, open_)) { interrupt(); return; }
+      // Only the trusted tunnel carries QUIC credentials and the reusable
+      // preview key. Its short-lived negotiation socket is no longer needed.
+      ::shutdown(socket_.next_layer().native_handle(), SHUT_RDWR);
+    }
+    data_socket().read_message_max(1024);
+    preview_attached_.store(true);
   } else {
     bridge_->add_session(shared_from_this());
   }
   std::thread writer([this] { drain(); });
   while (open_.load() && rclcpp::ok()) {
+    if (lan_) {
+      // No incoming application frames. Do not let a concurrent Beast read
+      // auto-write a pong or close in the middle of an outgoing image.
+      pollfd fd{lan_descriptor_.load(), POLLIN, 0};
+      const int result = ::poll(&fd, 1, 500);
+      if (result == 0 || (result < 0 && errno == EINTR)) continue;
+      break;
+    }
     beast::flat_buffer buffer;
     socket_.read(buffer, error);
     if (error || preview_only_ || !open_) break;
@@ -3056,15 +3108,14 @@ void WebSocketSession::run() {
     std::lock_guard<std::mutex> lock(resource_mutex_);
     if (auto channel = resource_.lock()) channel->interrupt();
   }
-  ::shutdown(descriptor, SHUT_RDWR);
+  ::shutdown(data_socket().next_layer().native_handle(), SHUT_RDWR);
   outbox_cv_.notify_one();
   writer.join();
   if (preview_only_) return;
   {
     std::lock_guard<std::mutex> lock(preview_mutex_);
     if (auto channel = preview_.lock()) {
-      channel->open_.store(false);
-      ::shutdown(channel->socket_.next_layer().native_handle(), SHUT_RDWR);
+      channel->interrupt();
     }
   }
   bridge_->remove_session(id());

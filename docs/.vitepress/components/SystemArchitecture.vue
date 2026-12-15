@@ -2,8 +2,8 @@
   <figure class="rdd-diagram" role="img" aria-labelledby="rdd-arch-title" aria-describedby="rdd-arch-desc">
     <p id="rdd-arch-title" class="rdd-diagram__title">系统架构 · System architecture</p>
     <p id="rdd-arch-desc" class="rdd-diagram__sr">
-      macOS 上的 Rebotarm Debug Desk（Tauri / React / Three.js）经 SSH 隧道连接 Jetson 上仅监听
-      127.0.0.1:8765 的 C++ WebSocket Bridge；Bridge 通过 ROS 2 Humble / DDS 对接 micro-ROS Agent、
+      macOS 上的 Rebotarm Debug Desk（Tauri / React / Three.js）经 SSH 隧道连接 Jetson 上的控制端口
+      127.0.0.1:8765，图像预览默认使用内网直连。Bridge 通过 ROS 2 Humble / DDS 对接 micro-ROS Agent、
       STM32 与电机。桌面端不直接加入 DDS。
     </p>
 
@@ -21,7 +21,7 @@
       </div>
 
       <div class="rdd-arch__arrow" aria-hidden="true">
-        <span>SSH 隧道 · 认证 / 主机密钥 / 加密</span>
+        <span>控制走 SSH 隧道 · 图像预览优先内网直连</span>
       </div>
 
       <div class="rdd-arch__layer rdd-arch__layer--tunnel">
@@ -72,7 +72,7 @@
     </div>
 
     <p class="rdd-diagram__caption">
-      Bridge 仅绑定 Jetson loopback；信任边界为 SSH。桌面端从不直接加入 DDS。
+      控制仅绑定 Jetson loopback。直连预览有独立的单次授权与逐帧校验。桌面端从不直接加入 DDS。
     </p>
   </figure>
 </template>

@@ -6,6 +6,12 @@
 SSH 检查 → micro-ROS Agent 状态 → 启动 Bridge（若未监听）→ ssh -N -L 本地转发 → WebSocket
 ```
 
+## 可信内网预览
+
+安装版的「高级 → 内网直连预览（明文）」默认开启，修改后重连生效。仅在可信网络使用。桌面自动启动 Bridge 时从 SSH 会话取得两端 IPv4 地址。独立启动可在启动前设置 `REBOTARM_LAN_BIND`（Jetson 接口地址）和 `REBOTARM_LAN_PEER`（Mac 地址）。两项均须为内网地址，无法协商时使用 SSH 隧道。不要将控制端口转发到公网。
+
+「QUIC 预览」单独设置，仅用于普通 RGBD。若全部预览都需要走 SSH，请关闭两个选项。具体数据路径和测试方法见[预览传输](./quic)。
+
 ## Runtime Gateway
 
 先按照 [Jetson 运行时文档](https://github.com/phamstered/rebotarm-ros2-stack/blob/main/docs/runtime.md)构建 ROS 2 栈。Bridge 编译前加载包含 `rebotarm_gateway` 和 `rebotarm_interfaces` 的环境。下面使用独立观察配置，复用已运行的相机、时钟和 TF。确认没有其他 Runtime 或 Bridge 占用同一域或端口后，在 Jetson 的两个终端分别启动。两个终端都需要相同的 ROS 域、ROS 网络设置和环境脚本。
