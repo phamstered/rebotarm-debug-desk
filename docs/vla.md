@@ -101,7 +101,7 @@ Desk 一键 Teleop 运行 `--position-controller=teleop --gravity=true --gripper
 - **Desk 的停止**：对脚本**进程组**发 `kill -INT -$pid`，约 5 s 后脚本仍在则发 `kill -TERM -$pid`。
 - **ros2_control 不直接收到这些信号**：它由脚本用 `setsid` 启动，处于独立的 session / 进程组，只有脚本的 cleanup 会去停它。
 - **脚本 cleanup**（收到 SIGINT 后执行，第一行就移除了 trap，所以之后的 SIGTERM 会直接中断它）：
-  1. 调用 `/microros_stm32h723_hardware/safe_stop`（`timeout 8`），硬件用约 3 s 把各关节**驱动回零位**，各关节都在零位 0.03 以内后进入 DISABLE；
+  1. 调用 `/microros_stm32h723_hardware/safe_stop`（`timeout 8`）。默认 MIT 机械臂配置下，插件在 3 秒回零插值结束后，检查所有 RETURN Kp 非零的关节。只有各轴实测位置绝对值都不超过 `zero_tolerance`（更新后的控制栈默认 **0.05 rad**）才发送 DISABLE。夹爪的 RETURN Kp 为 0，不参与判定。
   2. 等待 `/stm32/status` 的 mode 变为 3（DISABLE），最多 10 s；
   3. 然后才停止 ros2_control。
 
