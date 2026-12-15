@@ -53,8 +53,8 @@ export const GRAVITY_ID_DEFAULTS = {
 /** Firmware / host notes to surface in UI (no firmware changes). */
 export const FIRMWARE_SAFETY_NOTES = [
   "会话中必须持续发送 JointCommand；约 100 ms 无命令进入 HOLD，约 500 ms 锁存 fault 11。",
-  "HOLD 会清零 MIT effort；stack #24 采样用 TRACK@v≈0 + Pinocchio 重力前馈。",
-  "|effort|≤10 Nm。J1–J3 为 DM4340P、J4–J6 为 DM4310；FULL_ARM 内置 12 姿态分幅值激励。",
+  "新版固件仅在主动 HOLD 指令流有效时使用 MIT 前馈，超时清零。辨识采样仍用 TRACK@v≈0 + Pinocchio 重力前馈。",
+  "辨识上限 |effort|≤10 N·m。J1–J3 为 DM4340P、J4–J6 为 DM4310，FULL_ARM 内置 12 姿态分幅值激励。"
 ] as const;
 
 /** Jetson bring-up (stack #24) — Desk 不启动这些 launch。 */

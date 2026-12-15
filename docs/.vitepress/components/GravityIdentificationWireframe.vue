@@ -39,7 +39,7 @@
           </div>
           <div class="rdd-gid-row rdd-gid-row--meta">
             <span>max_effort / max_vel · command_timeout_ms</span>
-            <span>静置前馈 · TRACK @ v≈0（HOLD 清零 effort）</span>
+            <span>静置前馈 · TRACK @ v≈0（超时清零前馈）</span>
           </div>
         </section>
 

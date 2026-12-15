@@ -36,6 +36,7 @@ describe("GravityIdentificationPage", () => {
       />,
     );
 
+    expect(screen.getByText(/主动 HOLD.*前馈.*超时/)).toBeVisible();
     expect(screen.getByRole("button", { name: "Start" })).toBeDisabled();
     await user.click(screen.getByRole("checkbox", { name: "安全确认" }));
     expect(screen.getByRole("button", { name: "Start" })).toBeEnabled();

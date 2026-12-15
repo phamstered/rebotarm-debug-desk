@@ -64,7 +64,7 @@ JointState topic: /stm32/joint_states           # 内置默认
 
 ### 做什么
 
-左侧导航第一项 **Status** 分为「连接 / 硬件健康 / 控制模式 / 传感器」四个 Tab；每个 Tab 按分区内卡片的最高严重程度显示色标和数量，未打开的分区也会更新。卡片汇总 SSH/隧道、Bridge、micro-ROS Agent、Hardware、ROS 就绪、ros2_control、DDS Domain、USB CDC、Teleop、Trajectory/MoveIt、VLA、RealSense。成功卡片展示详情，失败卡片展示原因；禁用的一键/卡片操作旁显示短中文原因。HOLD 且 fault_code=0 时 Hardware 用注意色并提示「无重力补偿，可能下垂」。VLA 卡片提示 Desk 一键 Teleop 拉起的 ros2_control 风险（见 PR #102）。可重启项提供「重新拉起」，USB 仅「刷新检测」。顶部提供一键 Teleop / Trajectory / VLA（及停止）。
+左侧导航第一项 **Status** 分为「连接 / 硬件健康 / 控制模式 / 传感器」四个 Tab；每个 Tab 按分区内卡片的最高严重程度显示色标和数量，未打开的分区也会更新。卡片汇总 SSH/隧道、Bridge、micro-ROS Agent、Hardware、ROS 就绪、ros2_control、DDS Domain、USB CDC、Teleop、Trajectory/MoveIt、VLA、RealSense。成功卡片展示详情，失败卡片展示原因；禁用的一键/卡片操作旁显示短中文原因。HOLD 且 fault_code=0 时 Hardware 用注意色并提示「重力补偿未确认，可能下垂」。VLA 卡片提示 Desk 一键 Teleop 拉起的 ros2_control 风险（见 PR #102）。可重启项提供「重新拉起」，USB 仅「刷新检测」。顶部提供一键 Teleop / Trajectory / VLA（及停止）。
 
 ### 怎么用
 
@@ -212,13 +212,13 @@ Navigation → **数据采集** 将已有遥操作流保存为 Jetson 上的 LeR
 
 ### 做什么
 
-左侧 Navigation 的独立 Motor 页面向 `/stm32/joint_commands`（`microros_stm32h723_bridge/msg/JointCommand`）发布 MIT 风格命令。页面默认提供 7 个关节控制行，并将关节目标与共享参数/安全操作分区展示。每个关节都有**使能开关**与 **Position 滑块**（默认行程 ±0.35 rad，可按关节配置）；只对用户使能且固件 `active_joint_mask` 覆盖的关节写入非零通道，其余写零。
+Motor 页面通过 Bridge 发布 MIT 命令。页面在同一表格中展示七轴，只有选中且固件允许的关节可以接收非零参数。部分轴控制要求固件支持 [MIT 关节掩码](./protocol#mit-关节掩码-协议-v4)。
 
 ### 模式
 
 | mode | 含义 |
 |---|---|
-| 0 HOLD | 锁存反馈位置并用 Kp/Kd 保持（无重力补偿，可能下垂；Status 显示注意色） |
+| 0 HOLD | 锁存当前位置，目标速度为零。新版固件在指令流有效时使用每帧的 MIT 前馈，旧固件忽略该前馈 |
 | 1 TRACK | 跟踪 position / velocity / kp / kd / effort |
 | 2 RETURN | 跟踪返回目标 |
 | 3 DISABLE | 撤销使能 |
@@ -228,9 +228,9 @@ Navigation → **数据采集** 将已有遥操作流保存为 Jetson 上的 LeR
 ### 怎么用
 
 1. 连接后从左侧 Navigation 打开 Motor；确认 HardwareStatus / JointState 反馈新鲜。
-2. 勾选界面**安全确认**（同一连接会话内只需一次；DISABLE 后不会自动取消）。
-3. 按需逐关节打开使能；用滑块或数值框设 Position。「使用当前位置」会把各关节反馈写入对应 Position（唯一自动写 Position 的操作）。
-4. 选择 HOLD / TRACK / RETURN 等非 DISABLE 模式；预检通过后界面以 **20 Hz** 连续发送。
+2. 选择关节、驱动模式和执行状态。切换驱动或 MIT 执行状态会将 Effort 草稿归零。
+3. TRACK 可用滑块或数值框设置 Position。主动 HOLD 如需手动前馈，重新填写 Effort，每个选中轴都会收到相同的值。
+4. 核对参数和现场安全后勾选**安全确认**，点击执行按钮。修改参数、选轴或切换模式后需要重新确认。
 5. 需要停机时点「停止并 DISABLE」——**无需解锁且始终可用**。
 6. 离开 Motor 页面会停止持续发送；正在发送或预检尚未结束时，页面会请求 DISABLE。
 
@@ -238,13 +238,13 @@ Navigation → **数据采集** 将已有遥操作流保存为 Jetson 上的 LeR
 
 ### 注意与边界（请勿弱化）
 
-- Bridge 与界面仅限制 Effort（`|effort| ≤ 1 Nm`）；**Position / Velocity / Kp / Kd 不做上位机限幅**。所有字段须为有限数字。
+- 手动 Effort 仍要求 `|effort| ≤ 1 N·m`，独立于[重力控制器的前馈限幅](./basic-features#mit-feedforward)。所有字段须为有限数字。
 - 非 DISABLE 须完成安全解锁，并满足：command subscriber 存在、status / joint feedback 未过期（小于 1 s）、所选关节全部处于固件 `active_joint_mask`。STM32 fault 由界面展示，**最终执行安全由固件裁决**。
 - 至少使能一个电机才会进入连续发送。
 - DISABLE 将控制字段清零并发布 3 帧，各帧使用连续递增的 sequence，避免 `STALE_SEQUENCE`。
-- 停止后固件约 100 ms 进入 HOLD、500 ms 后 DISABLE。
+- MIT 指令流超时后不会保留旧前馈。指令丢失超过 500 ms 可锁存 fault 11，HOLD 不能作为输出已关闭的证明。
 - 界面显示 STM32 fault code 0–11 的英文名称与中文原因；未知编号显示 UNKNOWN。
-- **STM32 固件仍有自己的最终限幅**。例如当前固件 Position 上限约为 `±0.35 rad`，超出可能报告 `FAULT 3 · COMMAND_LIMIT`。界面默认行程与此对齐，但用户可放宽滑块范围——放宽后仍可能被固件拒绝。
+- TRACK 目标须落在页面允许范围内，固件仍会校验整帧。见 [Motor 目标与限位](./basic-features#_6-mit-电机控制)。
 
 > 电机、Controller、标定和轨迹功能有物理后果。不要为通过测试删除或弱化确认、反馈新鲜度、subscriber、Controller active、关节限位和故障显示等安全门。真实电机动作须先满足现场安全确认。
 

@@ -80,7 +80,7 @@ describe("collection arm and stamp preflight", () => {
     expect(collectionArmReady(fault11)).toBe(false);
     expect(collectionArmReady(null)).toBe(false);
     expect(collectionArmReady({ mode: 1, mode_name: "TRACK" })).toBe(false);
-    expect(collectionStartBlockedReason({ hardwareStatus: hold, jointStateSample: freshStamp(), rosReady: true, nowMs: 10_000 })).toMatch(/HOLD/);
+    expect(collectionStartBlockedReason({ hardwareStatus: hold, jointStateSample: freshStamp(), rosReady: true, nowMs: 10_000 })).toMatch(/HOLD，.*TRACK/);
     expect(collectionStartBlockedReason({ hardwareStatus: fault11, jointStateSample: freshStamp(), rosReady: true, nowMs: 10_000 })).toMatch(/故障码 11/);
     expect(collectionStartBlockedReason({ hardwareStatus: null, jointStateSample: freshStamp(), rosReady: true, nowMs: 10_000 })).toMatch(/stm32\/status/);
   });

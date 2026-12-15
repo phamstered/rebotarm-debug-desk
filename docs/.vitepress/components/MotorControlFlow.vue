@@ -3,7 +3,7 @@
     <p id="rdd-motor-title" class="rdd-diagram__title">MIT 电机控制 · 安全门与发送</p>
     <p id="rdd-motor-desc" class="rdd-diagram__sr">
       选择关节并使能后须安全确认；Bridge 预检 subscriber、反馈新鲜度与 active_joint_mask；
-      通过后以 20 Hz 发送。停止并 DISABLE 始终可用。
+      通过后页面以 20 Hz 确认控制快照。停止并 DISABLE 始终可用。
     </p>
 
     <div class="rdd-steps" aria-hidden="true">
@@ -46,8 +46,8 @@
         <div class="rdd-branch__arm">
           <span class="rdd-branch__label rdd-branch__label--ok">预检通过</span>
           <div class="rdd-step rdd-step--ok">
-            <strong>20 Hz 连续发送</strong>
-            <small>/stm32/joint_commands</small>
+            <strong>20 Hz 确认快照</strong>
+            <small>安装版原生 50 Hz 续发</small>
           </div>
         </div>
       </div>
@@ -60,7 +60,7 @@
     </div>
 
     <p class="rdd-diagram__caption">
-      最终执行安全由固件裁决；界面仅限制 Effort（|effort| ≤ 1 Nm）。
+      手动 Effort 限制为 ±1 N·m，选中轴共用。固件最终校验整帧。
     </p>
   </figure>
 </template>
