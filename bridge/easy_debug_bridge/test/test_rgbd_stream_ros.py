@@ -119,7 +119,9 @@ def main(binary):
         port = reserve.getsockname()[1]
     with tempfile.TemporaryFile(mode='w+') as log:
         process = subprocess.Popen([binary, '--ros-args', '-p', 'port:=%d'%port,
-                                    '-p', 'status_topic:=/stm32/status'], stdout=log, stderr=log)
+                                    '-p', 'status_topic:=/stm32/status'], stdout=log, stderr=log,
+                                   env=dict(os.environ, REBOTARM_LAN_BIND='127.0.0.1',
+                                            REBOTARM_LAN_PEER='127.0.0.1'))
         clients = []
         try:
             def connect():
@@ -365,7 +367,62 @@ def main(binary):
             assert frame['tf_ok'] and frame['rgb']['width'] == 640, frame
             assert not owner.rgbd and owner.request('unsubscribe_rgbd')['op'] == 'unsubscribed_rgbd'
             assert owner.request('clock_sync_info')['state'] == 'synchronized'
+            resumed.socket.close()
+            time.sleep(.2)
+
+            def lan_offer():
+                tunnel = BinaryWebSocket(port, path, 'X-Rebotarm-LAN: ws2\r\n')
+                clients.append(tunnel)
+                answer = tunnel.receive()
+                assert answer['op'] == 'preview_attached'
+                offer = answer['lan']
+                host, number = offer['endpoint'].split(':')
+                assert host == '127.0.0.1' and int(number) != port
+                assert len(offer['token']) == 36 and offer['token'] != hello['preview_key']
+                key = bytes.fromhex(offer['mac_key'])
+                assert len(key) == 32
+                return int(number), '/lan/' + offer['token'], key
+
+            def denied(number, route):
+                try:
+                    bad = BinaryWebSocket(number, route)
+                except (RuntimeError, ConnectionResetError, ConnectionRefusedError):
+                    return
+                bad.socket.close()
+                raise AssertionError('unexpected direct upgrade on ' + route[:5])
+
+            for bad_route in ('/', '/resources/' + '0'*36, '/lan/' + '0'*36):
+                number, _, _ = lan_offer()
+                denied(number, bad_route)
+                time.sleep(.1)
+            number, route, lan_key = lan_offer()
+            direct = BinaryWebSocket(number, route)
+            clients.append(direct)
+            assert direct.receive() == {'op': 'lan_preview_attached'}
+            direct.lan_key = lan_key
+            direct.lan_sequence = 0
+            denied(number, route)
+            rejected(path)
+            subscribe(owner, 'lan', 320, 240, target_frame='clock_mount', max_fps=30.)
+            frame = direct.receive()
+            assert frame['op'] == 'rgbd_frame' and frame['subscription_id'] == 'lan' and frame['tf_ok']
+            assert direct.receive()['subscription_id'] == 'lan'
+            assert not owner.rgbd and owner.request('unsubscribe_rgbd')['op'] == 'unsubscribed_rgbd'
+            try:
+                direct.request('clock_sync_info')
+            except (RuntimeError, ConnectionResetError):
+                pass
+            else:
+                raise AssertionError('direct channel accepted a command')
+            assert owner.request('clock_sync_info')['state'] == 'synchronized'
+            time.sleep(.2)
+            number, route, lan_key = lan_offer()
+            assert lan_key != direct.lan_key
+            reader = BinaryWebSocket(number, route)
+            clients.append(reader)
+            assert reader.receive()['op'] == 'lan_preview_attached'
             owner.socket.close()
+            assert reader.socket.recv(1) == b''
             time.sleep(.2)
             rejected(path)
             assert process.poll() is None

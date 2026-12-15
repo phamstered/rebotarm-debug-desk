@@ -322,8 +322,15 @@ impl Link {
             .max_concurrent_uni_streams(0u32.into())
             .datagram_receive_buffer_size(Some(MAX_BYTES));
         cfg.transport_config(Arc::new(params));
-        let endpoint =
-            Endpoint::client((Ipv4Addr::UNSPECIFIED, 0).into()).map_err(|_| "QUIC 套接字不可用")?;
+        // Together with the 1248-byte IPv4 MTU on the sender, a 20-byte
+        // destination CID lets MsQuic batch full RQD1 chunks without changing
+        // the wire format or padding every application datagram.
+        let mut endpoint_cfg = quinn::EndpointConfig::default();
+        endpoint_cfg.cid_generator(|| Box::new(quinn_proto::RandomConnectionIdGenerator::new(20)));
+        let socket = std::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0))
+            .map_err(|_| "QUIC 套接字不可用")?;
+        let endpoint = Endpoint::new(endpoint_cfg, None, socket, Arc::new(quinn::TokioRuntime))
+            .map_err(|_| "QUIC 套接字初始化失败")?;
         let connection = endpoint
             .connect_with(cfg, addr.into(), NAME)
             .map_err(|_| "QUIC 无法连接")?

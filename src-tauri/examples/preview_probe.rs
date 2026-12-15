@@ -2,6 +2,8 @@
 //! the isolated fixture or a read-only wrist camera mirror on a Runtime Gateway.
 //! Never prints preview credentials or pixels.
 #![allow(dead_code)]
+#[path = "../src/session/lan_preview.rs"]
+mod lan_preview;
 #[path = "../src/session/quic_preview.rs"]
 mod quic_preview;
 #[path = "../src/session/wire.rs"]
@@ -40,9 +42,10 @@ fn stamp(image: &Value) -> Option<u64> {
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let wrist = args.len() == 4 && args[3] == "--wrist-mirror";
-    if (args.len() != 3 && !wrist) || !matches!(&*args[1], "ws" | "quic") {
+    if (args.len() != 3 && !wrist) || !matches!(&*args[1], "ws" | "quic" | "lan" | "lan-quic") {
         return Err(
-            "preview_probe <loopback-port> ws|quic <seconds 3..300> [--wrist-mirror]".into(),
+            "preview_probe <loopback-port> ws|quic|lan|lan-quic <seconds 3..300> [--wrist-mirror]"
+                .into(),
         );
     }
     let port: u16 = args[0].parse()?;
@@ -50,7 +53,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if port == 0 || !(3..=300).contains(&secs) {
         return Err("Invalid duration or port".into());
     }
-    let quic = args[1] == "quic";
+    let quic = matches!(&*args[1], "quic" | "lan-quic");
+    let lan = matches!(&*args[1], "lan" | "lan-quic");
     let url = format!("ws://127.0.0.1:{port}");
     let (mut ctrl, _) = timeout(Duration::from_secs(4), connect_async(&url)).await??;
     ctrl.send(Message::Text(
@@ -76,6 +80,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter(|s| s.len() == 36 && s.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-'))
         .ok_or("Missing native key")?;
     let mut req = format!("{url}/preview/{key}").into_client_request()?;
+    if lan {
+        req.headers_mut()
+            .insert("X-Rebotarm-LAN", lan_preview::VERSION.parse()?);
+    }
     if quic {
         req.headers_mut()
             .insert("X-Rebotarm-Preview", "qd1".parse()?);
@@ -89,9 +97,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .ok_or("No ack")??
             .to_text()?,
     )?;
-    if ack["op"] != "preview_attached" || (ack.get("quic").is_some() != quic) {
+    if ack["op"] != "preview_attached"
+        || (ack.get("quic").is_some() != quic)
+        || (ack.get("lan").is_some() != lan)
+    {
         return Err("Unexpected preview negotiation".into());
     }
+    let mut verifier = if lan {
+        let (direct, verifier) = lan_preview::connect(&ack["lan"]).await?;
+        ws = direct;
+        Some(verifier)
+    } else {
+        None
+    };
     let mut link = if quic {
         Some(timeout(Duration::from_secs(3), Link::connect(&ack["quic"])).await??)
     } else {
@@ -120,6 +138,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut raw_bytes = 0u64;
     let mut fallback = 0;
     let mut errors = 0;
+    let mut failures = std::collections::BTreeMap::<&str, usize>::new();
     let mut max_skew = 0;
     let mut previous = 0;
     let start = Instant::now() + Duration::from_secs(3);
@@ -133,9 +152,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             },
             msg=ws.next()=> {
-                let msg=msg.ok_or("Preview EOF")??;
-                if !msg.is_binary() { if Instant::now()>=start {errors+=1;} continue; }
-                (WireFrame::parse(msg.into_data().to_vec().into(),true)?,false)
+                let msg=msg.ok_or("Preview EOF")?.map_err(|_|"Preview socket read failed")?;
+                let msg=if let Some(verifier)=&mut verifier { verifier.verify(msg)? } else { msg };
+                if !msg.is_binary() {
+                    if Instant::now() >= start {
+                        // Only report known categories. Never log a frame, credential
+                        // or an arbitrary message from the remote machine.
+                        let value: Value = serde_json::from_str(msg.to_text()?)?;
+                        let reason = value["tf_error"].as_str().unwrap_or("");
+                        let category = if value["op"] != "rgbd_frame" {
+                            "unexpected_text"
+                        } else if reason.contains("STM32") || reason.contains("同步") {
+                            "clock"
+                        } else if reason.contains("RGBD") || reason.contains("时间戳") {
+                            "pair_or_expiry"
+                        } else if value.get("error").is_some() {
+                            "image"
+                        } else {
+                            "tf"
+                        };
+                        *failures.entry(category).or_default() += 1;
+                        errors += 1;
+                    }
+                    continue;
+                }
+                (WireFrame::parse(msg.into_data().as_ref().into(),true)?,false)
             },
             result=async{link.as_mut().unwrap().next().await},if link.is_some()=> {
                 if result.is_err() {
@@ -185,10 +226,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             frame.source_age_ms as f64,
         ]);
     }
-    let (mut bytes, mut packets, mut recovered, mut attempts) = link
-        .as_ref()
-        .map(Link::counters)
-        .unwrap_or((raw_bytes, 0, 0, 0));
+    let (mut bytes, mut packets, mut recovered, mut attempts) =
+        link.as_ref().map(Link::counters).unwrap_or((
+            raw_bytes
+                + if lan {
+                    rows.len() as u64 * lan_preview::HEADER as u64
+                } else {
+                    0
+                },
+            0,
+            0,
+            0,
+        ));
     if let Some(before) = initial {
         bytes -= before.0;
         packets -= before.1;
@@ -209,7 +258,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
        "wrist_mirror":wrist,"max_skew_ns":max_skew,
        "fps":rows.len() as f64/secs as f64,"frame_gaps_ms":percentiles(rows.windows(2).map(|w|w[1][0]-w[0][0]).collect()),
        "source_age_ms":percentiles(rows.iter().map(|r|r[1]).collect()),
-       "quic_age_bound_ms":percentiles(rows.iter().map(|r|r[2]).collect()),"errors":errors,"fallback":fallback,
+       "quic_age_bound_ms":percentiles(rows.iter().map(|r|r[2]).collect()),"errors":errors,"error_categories":failures,"fallback":fallback,
        "raw_bytes":raw_bytes,"protocol_payload_bytes":bytes,"mbps":bytes as f64*8./secs as f64/1e6,
        "datagrams":packets,"recovered_chunks":recovered,"attempts_sampled":attempts,
        "samples":rows});

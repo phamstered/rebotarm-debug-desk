@@ -528,18 +528,17 @@ impl Runtime {
         let error_tasks = self.tasks.clone();
         let error_task_changed = self.task_changed.clone();
         let origin = self.origin;
-        let quic_preview = self.core.lock().unwrap().profile["quicPreview"] == true;
+        let preview_options = super::preview::Options::from_profile(&self.core.lock().unwrap().profile);
         let transport = Transport::connect_with_preview(
             port,
             epoch,
-            quic_preview,
+            preview_options,
             Arc::new(move |frame| {
                 let mut core = events_core.lock().unwrap();
                 if core.epoch != epoch || core.error.is_some() {
                     return;
                 }
-                event_tasks.observe(epoch, &frame.metadata);
-                route(&mut core, frame, origin.elapsed().as_millis() as u64);
+                route_event(&mut core, &event_tasks, frame, origin.elapsed().as_millis() as u64);
             }),
             Arc::new(move |error| {
                 let mut core = errors_core.lock().unwrap();
@@ -1447,6 +1446,21 @@ pub fn pack(binary: bool, age_ms: u64, elapsed_ms: u64, bytes: &[u8]) -> Vec<u8>
     result
 }
 
+fn route_event(core: &mut Core, tasks: &Tasks, frame: WireFrame, at: u64) {
+    // RCI1 is a display envelope. It cannot supply status or change the
+    // subscription type, even if its topic or metadata claims otherwise.
+    if frame.binary && frame.op() == "topic_message" {
+        let topic = frame.metadata["topic"].as_str().unwrap_or("");
+        if core.subscriptions.message_type(topic) != Some("sensor_msgs/msg/Image") {
+            return;
+        }
+    }
+    if !frame.binary && !matches!(frame.op(), "rgbd_frame" | "visual_target_frame" | "preview_link") {
+        tasks.observe(core.epoch, &frame.metadata);
+    }
+    route(core, frame, at);
+}
+
 fn route(core: &mut Core, frame: WireFrame, at: u64) {
     core.monitor.accept(&frame, at);
     let topic = frame.metadata["topic"].as_str();
@@ -1740,6 +1754,40 @@ mod tests {
         hub.close();
         assert_eq!(hub.select_offline_profile("main", b.clone()).await.unwrap()["profile"], b);
         assert_eq!(hub.context()["connected"], false);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn lan_preview_image_envelope_is_never_motor_evidence() {
+        let (port, _events, _seen, server) = fake_bridge().await;
+        let hub = Runtime::default();
+        hub.connect_profile(port, offline_profile("fixture")).await.unwrap();
+        let (main, _) = hub.attach("main").unwrap();
+        for (topic, ty) in [
+            ("/status", "microros_stm32h723_bridge/msg/HardwareStatus"),
+            ("/rgb", "sensor_msgs/msg/Image"),
+        ] {
+            hub.request("main", &main, "preview", json!({"op":"subscribe","topic":topic,"type":ty}),
+                Duration::from_secs(1)).await.unwrap();
+        }
+        {
+            let mut core = hub.core.lock().unwrap();
+            for topic in ["/status", "/rgb"] {
+                let meta = serde_json::to_vec(&json!({"op":"topic_message","topic":topic,
+                    "data":{"data_length":0},"motor_control":{"supported":true}})).unwrap();
+                let mut bytes = b"RCI1".to_vec();
+                bytes.extend_from_slice(&(meta.len() as u32).to_be_bytes());
+                bytes.extend_from_slice(&meta);
+                let frame = WireFrame::parse(bytes.into(), true).unwrap();
+                route_event(&mut core, &hub.tasks, frame, 10);
+            }
+            assert!(!hub.tasks.manager_v2_seen());
+            let mailbox = &mut core.clients.get_mut(&main.window).unwrap().mailbox;
+            let data = mailbox.pop(11, 500).unwrap();
+            assert_eq!(WireFrame::parse(data.bytes, true).unwrap().metadata["topic"], "/rgb");
+            assert!(mailbox.pop(11, 500).is_none());
+        }
+        hub.close();
         server.abort();
     }
 

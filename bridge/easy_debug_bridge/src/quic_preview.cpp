@@ -92,11 +92,6 @@ std::string server_credentials(const QUIC_API_TABLE* api, HQUIC config) {
   return hex(der.data(), der.size());
 }
 
-struct Pending {
-  packets::Packet bytes;
-  QUIC_BUFFER buffer;
-};
-
 class Sender final : public QuicPreview {
   const QUIC_API_TABLE* api_ = nullptr;
   HQUIC registration_ = nullptr, config_ = nullptr, listener_ = nullptr;
@@ -106,24 +101,19 @@ class Sender final : public QuicPreview {
   std::mutex mutex_;
   HQUIC connection_ = nullptr;
   bool connected_ = false, capable_ = false;
-  std::atomic<uint64_t> active_until_{0}, attempts_{0}, pending_{0};
+  std::atomic<uint64_t> active_until_{0}, attempts_{0};
+  std::mutex producer_mutex_;
+  packets::Batch<QUIC_BUFFER> batch_;
+  std::vector<uint8_t> delta_;
+  std::unique_ptr<ZSTD_CCtx, decltype(&ZSTD_freeCCtx)> compressor_{ZSTD_createCCtx(), ZSTD_freeCCtx};
   uint64_t next_at_ = 0;
   uint32_t spacing_us_ = 0;
 
-  // MsQuic owns neither the buffer descriptor nor its backing memory.
-  bool queue(HQUIC conn, const uint8_t* bytes, size_t size) noexcept {
-    auto* item = new (std::nothrow) Pending;
-    if (!item) return false;
-    std::memcpy(item->bytes.data(), bytes, size);
-    item->buffer = {uint32_t(size), item->bytes.data()};
-    ++pending_;
-    if (QUIC_FAILED(api_->DatagramSend(conn, &item->buffer, 1, QUIC_SEND_FLAG_NONE, item))) {
-      --pending_;
-      delete item;
-      return false;
-    }
-    return true;
-  }
+  // Heartbeats are generated and released on the connection callback thread.
+  // They must not take the writer's buffer or wait for image compression.
+  uint8_t reply_[28] = {'R', 'Q', 'A', '1'};
+  QUIC_BUFFER heartbeat_{sizeof(reply_), reply_};
+  bool heartbeat_pending_ = false;
 
   static QUIC_STATUS QUIC_API accept(HQUIC, void* ctx, QUIC_LISTENER_EVENT* event) {
     if (event->Type != QUIC_LISTENER_EVENT_NEW_CONNECTION) return QUIC_STATUS_SUCCESS;
@@ -170,21 +160,25 @@ class Sender final : public QuicPreview {
         }
         // Only 32 private challenge bytes + 8 echo bytes are accepted.
         // No parser, ROS handles, motion heartbeat or control path here.
-        uint8_t reply[28] = {'R', 'Q', 'A', '1'};
-        std::memcpy(reply + 4, dg.Buffer->Buffer + 32, 8);
+        if (self.heartbeat_pending_) break;
+        std::memcpy(self.reply_ + 4, dg.Buffer->Buffer + 32, 8);
         const uint64_t current = micros();
-        packets::put(reply + 12, current, 8);
-        packets::put(reply + 20, self.attempts_.load(), 8);
-        if (self.pending_ < 9000 && self.queue(conn, reply, sizeof(reply)))
+        packets::put(self.reply_ + 12, current, 8);
+        packets::put(self.reply_ + 20, self.attempts_.load(), 8);
+        self.heartbeat_pending_ = true;
+        if (QUIC_SUCCEEDED(self.api_->DatagramSend(
+              conn, &self.heartbeat_, 1, QUIC_SEND_FLAG_NONE, &self.heartbeat_)))
           self.active_until_ = current + 1000000;
+        else
+          self.heartbeat_pending_ = false;
         break;
       }
       case QUIC_CONNECTION_EVENT_DATAGRAM_SEND_STATE_CHANGED: {
         auto& d = event->DATAGRAM_SEND_STATE_CHANGED;
         if (d.ClientContext && (d.State == QUIC_DATAGRAM_SEND_SENT || QUIC_DATAGRAM_SEND_STATE_IS_FINAL(d.State))) {
-          delete static_cast<Pending*>(d.ClientContext);
+          if (d.ClientContext == &self.heartbeat_) self.heartbeat_pending_ = false;
+          else self.batch_.complete();
           d.ClientContext = nullptr;
-          --self.pending_;
         }
         break;
       }
@@ -213,6 +207,11 @@ class Sender final : public QuicPreview {
     QUIC_BUFFER alpn{sizeof(protocol)-1, protocol};
     QUIC_SETTINGS options{};
     options.IsSet.DatagramReceiveEnabled = options.DatagramReceiveEnabled = 1;
+    // On the IPv4 preview path this leaves 1220 bytes for UDP payload.
+    // With the desktop's 20-byte CID, full RQD1 datagrams meet MsQuic 2.6's
+    // packet fill threshold for coalescing. Older peers need no wire change.
+    options.IsSet.MinimumMtu = options.IsSet.MaximumMtu = 1;
+    options.MinimumMtu = options.MaximumMtu = 1248;
     options.IsSet.MigrationEnabled = 1;
     options.MigrationEnabled = 0;
     options.IsSet.IdleTimeoutMs = 1;
@@ -246,10 +245,12 @@ class Sender final : public QuicPreview {
     const auto now = micros();
     if (active_until_ <= now || frame.size() > packets::limit) return Result::use_websocket;
     ++attempts_;
+    std::unique_lock<std::mutex> producer(producer_mutex_, std::try_to_lock);
+    if (!producer || now >= micros(deadline)) return Result::dropped;
     // One frame maximum outstanding. Pace subsequent frames down when
     // MsQuic cannot drain the previous one. Never build a reliable backlog.
     if (now < next_at_) return Result::dropped;
-    if (pending_ > 1) {
+    if (batch_.busy()) {
       spacing_us_ = std::min(150000u, spacing_us_ + 16000);
       next_at_ = now + spacing_us_;
       return Result::dropped;
@@ -257,20 +258,24 @@ class Sender final : public QuicPreview {
     spacing_us_ = spacing_us_ > 1000 ? spacing_us_ - 1000 : 0;
     next_at_ = now + spacing_us_;
     try {
-      // Six is the smallest common stride for interleaved RGB8 and Z16.
-      // Differencing the whole envelope is reversible for other formats too.
-      std::vector<uint8_t> delta(frame);
-      for (size_t i = 6; i < frame.size(); ++i) delta[i] = uint8_t(frame[i] - frame[i - 6]);
-      std::vector<uint8_t> compressed(frame.size());
-      const size_t bytes = ZSTD_compress(compressed.data(), compressed.size(), delta.data(), delta.size(), 1);
-      const bool smaller = !ZSTD_isError(bytes) && bytes < frame.size();
-      if (smaller) compressed.resize(bytes);
+      auto encode = [&](uint8_t* output, size_t size) {
+        if (!compressor_) return size;
+        // Six is the smallest common stride for interleaved RGB8 and Z16.
+        if (delta_.size() < size) delta_.resize(size);
+        std::memcpy(delta_.data(), frame.data(), std::min<size_t>(size, 6));
+        for (size_t i = 6; i < size; ++i) delta_[i] = uint8_t(frame[i] - frame[i - 6]);
+        const auto bytes = ZSTD_compressCCtx(compressor_.get(), output, size, delta_.data(), size, 1);
+        return ZSTD_isError(bytes) ? size : bytes;
+      };
+      if (!batch_.prepare(sequence, now, frame, encode)) return Result::dropped;
       std::lock_guard<std::mutex> lock(mutex_);
       if (!connection_ || active_until_ <= micros()) return Result::use_websocket;
-      const bool sent = packets::packetize(sequence, now, smaller ? compressed : frame, frame, smaller,
-          [&](const uint8_t* data, size_t n) {
-            return Clock::now() < deadline && queue(connection_, data, n);
-          });
+      // MsQuic 2.6 ignores DELAY_SEND for datagrams. Submit the prebuilt
+      // batch back to back and let its Linux datapath coalesce UDP sends.
+      const bool sent = batch_.submit([&](const QUIC_BUFFER* pair) noexcept {
+        return Clock::now() < deadline && QUIC_SUCCEEDED(
+            api_->DatagramSend(connection_, pair, 2, QUIC_SEND_FLAG_NONE, &batch_));
+      });
       return sent ? Result::queued : Result::dropped;
     } catch (...) {
       return Result::dropped;

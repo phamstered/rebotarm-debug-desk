@@ -4,7 +4,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 WORKDIR /opt/easy_debug_bridge
 COPY bridge/easy_debug_bridge/ src/easy_debug_bridge/
 RUN apt-get update \
- && apt-get install -y --no-install-recommends libboost-system-dev libboost-thread-dev libpcl-dev libopencv-dev zlib1g-dev \
+ && apt-get install -y --no-install-recommends libboost-system-dev libboost-thread-dev libpcl-dev libopencv-dev zlib1g-dev libssl-dev \
  && source /opt/ros/humble/setup.bash \
  && source /opt/rebotarm/install/setup.bash \
  && rosdep install --from-paths src --ignore-src -y --rosdistro humble --skip-keys microros_stm32h723_bridge \

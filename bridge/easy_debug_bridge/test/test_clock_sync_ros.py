@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Clock and RGBD recovery through a real Bridge; all robot/TF/image sources are mocks."""
+import hashlib
+import hmac
 import json
 import os
 import signal
@@ -23,11 +25,11 @@ from test_gripper_motion_ros import MockRobot, WebSocket, wait_for, GRIPPER
 
 
 class BinaryWebSocket(WebSocket):
-    def __init__(self, port, path="/"):
+    def __init__(self, port, path="/", headers=""):
         self.rgbd = []
         self.targets = []
         self.tf_errors = []
-        super().__init__(port, path)
+        super().__init__(port, path, headers)
 
     def receive(self):
         payload, opcode = b'', None
@@ -48,6 +50,15 @@ class BinaryWebSocket(WebSocket):
             payload += self.read(length)
             if first & 128:
                 break
+        if hasattr(self, "lan_key"):
+            assert opcode == 2 and len(payload) >= 41
+            self.lan_sequence += 1
+            assert int.from_bytes(payload[1:9], "big") == self.lan_sequence
+            mac = hmac.new(self.lan_key, payload[:9], hashlib.sha256)
+            mac.update(payload[41:])
+            assert hmac.compare_digest(payload[9:41], mac.digest())
+            opcode, payload = payload[0], payload[41:]
+            assert opcode in (1, 2)
         if opcode == 2:
             assert payload[:4] in (b'RCD1', b'RCT1'), payload[:8]
             size = struct.unpack('!I', payload[4:8])[0]

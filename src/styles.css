@@ -63,6 +63,14 @@ button { cursor: pointer; }
 }
 .profile-advanced[open] > summary::before { content: "▾ "; }
 .profile-advanced-grid { padding-bottom: 14px; }
+.profile-preview-options {
+  grid-column: 1 / -1;
+  display: flex;
+  gap: 12px 24px;
+  flex-wrap: wrap;
+}
+.profile-preview-options label { display: flex; flex-direction: row-reverse; align-items: center; }
+.profile-preview-options input[type="checkbox"] { width: 15px; height: 15px; margin: 0; accent-color: var(--accent); }
 label { display: grid; gap: 7px; color: #91a8b9; font-size: 12px; font-weight: 650; letter-spacing: .25px; }
 input {
   width: 100%; border: 1px solid #20394b; border-radius: 8px; padding: 10px 12px;

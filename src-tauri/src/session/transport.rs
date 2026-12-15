@@ -113,13 +113,14 @@ impl Transport {
         events: EventSink,
         closed: CloseSink,
     ) -> Result<Self, String> {
-        Self::connect_with_preview(port, epoch, false, events, closed).await
+        let options = super::preview::Options::from_profile(&Value::Null);
+        Self::connect_with_preview(port, epoch, options, events, closed).await
     }
 
     pub(super) async fn connect_with_preview(
         port: u16,
         epoch: u64,
-        quic_preview: bool,
+        preview_options: super::preview::Options,
         events: EventSink,
         closed: CloseSink,
     ) -> Result<Self, String> {
@@ -170,7 +171,7 @@ impl Transport {
             hello.metadata["split_preview"] = Value::Bool(true);
             hello.bytes = hello.metadata.to_string().into_bytes().into();
             tokio::spawn(super::preview::receive(
-                port, key.into(), events.clone(), reader_stop.clone(), quic_preview,
+                port, key.into(), events.clone(), reader_stop.clone(), preview_options,
             ));
         }
         let resources = super::resource_transport::Resources::negotiate(

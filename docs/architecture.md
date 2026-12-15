@@ -6,7 +6,7 @@ The npm package is `rebotarm-debug-desk`; Tauri `productName` / window title / `
 
 ## 系统架构 · System architecture
 
-桌面端通过 **SSH 隧道** 访问 Jetson 上只监听 `127.0.0.1` 的 WebSocket Bridge；**Mac 从不直接加入 DDS**。SSH 提供认证、主机密钥校验与传输加密。
+桌面端通过 **SSH 隧道** 访问 Jetson 上控制端口只监听 `127.0.0.1` 的 WebSocket Bridge；**Mac 从不直接加入 DDS**。SSH 提供认证、主机密钥校验与控制通道加密。原生客户端在可信内网默认协商单次、单对端的明文 WebSocket 图像预览，控制接口不会暴露在此端口。直连 WebSocket 用会话密钥校验每帧的完整性和序号，图像内容可被网络中的其他设备读取。不可信网络应关闭「内网直连预览（明文）」。见[预览传输](./quic)。
 
 <SystemArchitecture />
 
@@ -18,7 +18,7 @@ The npm package is `rebotarm-debug-desk`; Tauri `productName` / window title / `
 |---|---|---|
 | 任务与回执 | Runtime 持有编号与 SQLite 日志。Gateway 限制请求字段、绑定会话并转发 | 通过现有 SSH 隧道提交、查询或取消，断线后不重发 |
 | 感知 | 独立节点检测、选择和核验。Gateway 将[同帧观测](./runtime-perception)与预览匹配 | 根据 RGB、深度、内参和 TF 重建点云并画框 |
-| 预览 | 按需发送二进制 RCD1。普通预览可选[经认证的 QUIC 数据报](./quic) | Rust 核验和重组。丢失无法恢复时丢弃整帧，连续失败切回可靠预览 |
+| 预览 | 默认使用内网直连 WebSocket，失败时回退隧道。按需发送二进制 RCD1。普通预览可选[经认证的 QUIC 数据报](./quic) | Rust 核验和重组。丢失无法恢复时丢弃整帧，连续失败切回可靠预览 |
 
 使用[独立启动步骤](./connect#runtime-gateway)启用 Gateway。默认 Bridge 仍支持旧版管理与调试。Gateway 模式由服务端声明，桌面不能通过修改一个字段接管执行器。此模式拒绝旧入口的运动、控制器切换、自动标定与回放。显式 DISABLE 仍可用，需核实现场支撑和后续固件回执。兼容驱动库仍注册部分 ROS 发布者及客户端，启动专用标定持有进程前需退出 Gateway。
 

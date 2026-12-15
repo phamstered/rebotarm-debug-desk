@@ -25,16 +25,28 @@ using easy_debug_bridge::CommandValidation;
 int main() {
   {
     namespace q = easy_debug_bridge::preview_packets;
+    struct Buffer { uint32_t length; uint8_t* bytes; };
+    q::Batch<Buffer> batch;
+    auto raw = [](uint8_t*, size_t size) { return size; };
     std::vector<uint8_t> frame(q::chunk * (q::group + 1) + 7);
     for (size_t i = 0; i < frame.size(); ++i) frame[i] = uint8_t(i);
     std::vector<std::vector<uint8_t>> pieces;
-    auto emit = [&](const uint8_t* b, size_t n) {
-      pieces.emplace_back(b, b + n);
+    auto emit = [&](const Buffer* pair) {
+      assert(pair[0].length == q::header);
+      pieces.emplace_back(pair[0].bytes, pair[0].bytes + pair[0].length);
+      pieces.back().insert(pieces.back().end(), pair[1].bytes, pair[1].bytes + pair[1].length);
+      batch.complete();  // An immediate SENT is valid, even before send returns.
       return true;
     };
-    assert(!q::packetize(0, 1, frame, frame, false, emit));
-    assert(!q::packetize(1, 1, {}, frame, false, emit));
-    assert(q::packetize(1, 2, frame, frame, false, emit));
+    assert(!batch.prepare(0, 1, frame, raw));
+    assert(!batch.prepare(1, 1, {}, raw));
+    assert(!batch.prepare(1, 1, frame, [](auto, size_t) { return size_t(0); }));
+    assert(!batch.prepare(1, 1, frame, [](auto, size_t n) { return n + 1; }));
+    assert(!batch.prepare(1, 1, std::vector<uint8_t>(q::limit + 1), raw));
+    assert(!batch.submit(emit));
+    assert(batch.prepare(1, 2, frame, raw));
+    assert(batch.submit(emit));
+    assert(!batch.busy() && !batch.submit(emit));
     assert(pieces.size() == q::group + 4);
     for (const auto& part : pieces) {
       assert(part.size() <= 1136);
@@ -51,8 +63,49 @@ int main() {
       assert(last == (j < 7 ? frame[(q::group + 1) * q::chunk + j] : 0));
     }
     unsigned calls = 0;
-    assert(!q::packetize(1, 2, frame, frame, false, [&](auto, auto) {return ++calls != 2;}));
-    assert(calls == 2);
+    assert(batch.prepare(1, 2, frame, raw));
+    const Buffer* retained = nullptr;
+    assert(!batch.submit([&](const Buffer* pair) {
+      if (++calls == 2) return false;
+      retained = pair;
+      return true;
+    }));
+    assert(calls == 2 && batch.busy());
+    assert(!batch.prepare(2, 3, frame, raw));
+    const auto* body = retained[1].bytes;
+    assert(body != frame.data() && !std::memcmp(body, frame.data(), q::chunk));
+    batch.complete();  // Only the accepted prefix owns storage on send failure.
+    assert(!batch.busy());
+
+    // Compressed payloads are sliced directly from the encoder output. Both
+    // the packet descriptors and data buffer survive reuse across frames.
+    uint8_t* output = nullptr;
+    const size_t size = q::chunk + 1;
+    assert(batch.prepare(2, 3, frame, [&](uint8_t* dst, size_t capacity) {
+      assert(capacity == frame.size());
+      output = dst;
+      std::memset(dst, 42, size);
+      return size;
+    }));
+    assert(output == body);
+    std::vector<const Buffer*> queued;
+    assert(batch.submit([&](const Buffer* pair) { queued.push_back(pair); return true; }));
+    assert(queued.size() == 3 && queued[0] == retained);
+    assert(queued[0][1].bytes == output && queued[1][1].bytes == output + q::chunk);
+    assert(queued[1][1].length == 1 && queued[2][1].length == q::chunk);
+    assert(queued[2][1].bytes[0] == 0 && queued[2][1].bytes[1] == 42);
+    const auto crc = ::crc32(0, frame.data(), frame.size());
+    for (const auto* pair : queued) {
+      const auto* prefix = pair[0].bytes;
+      assert(prefix[11] == 2 && prefix[19] == 3 && prefix[34] == 1);
+      for (size_t i = 0; i < 4; ++i) assert(prefix[31-i] == uint8_t(crc >> (8*i)));
+      assert(batch.busy());
+      batch.complete();
+    }
+    assert(!batch.busy());
+    assert(batch.prepare(3, 4, frame, raw));
+    assert(!batch.submit([](const Buffer*) { return false; }));
+    assert(!batch.busy());
   }
   {
     using easy_debug_bridge::moveit_error_label;

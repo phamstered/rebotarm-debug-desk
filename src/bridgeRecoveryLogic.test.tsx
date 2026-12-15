@@ -39,8 +39,8 @@ it("keeps control up during a preview outage and recovers only once through the 
 
 it("shows the negotiated preview transport and fallback without resetting control", () => {
   const { bridge, emit, options } = setup();
-  for (const transport of ["quic", "websocket"] as const) {
-    const message = transport === "quic" ? "QUIC RGBD 预览已连接" : "回退到 WebSocket";
+  for (const transport of ["quic", "lan", "websocket"] as const) {
+    const message = { quic: "QUIC RGBD 预览已连接", lan: "内网预览已直连", websocket: "回退到 WebSocket" }[transport];
     act(() => emit({ op: "preview_link", ready: true, transport, message }));
     expect(terminalPublish).toHaveBeenLastCalledWith(expect.objectContaining({ source: "Camera", message }));
   }

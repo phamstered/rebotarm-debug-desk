@@ -588,6 +588,10 @@ describe("App workflow", () => {
     expect(advanced).not.toHaveAttribute("open");
     await user.click(screen.getByText("高级"));
     expect(advanced).toHaveAttribute("open");
+    const direct = screen.getByRole("checkbox", { name: "内网直连预览（明文）" });
+    expect(direct).toBeChecked();
+    await user.click(direct);
+    expect(direct).not.toBeChecked();
     expect(screen.getByLabelText("ROS_DOMAIN_ID")).toBeVisible();
     expect(screen.getByLabelText("ROS 环境脚本")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "连接 Jetson" }));
@@ -595,7 +599,7 @@ describe("App workflow", () => {
     expect(screen.getByText("localhost:19001")).toBeVisible();
     expect(screen.getByRole("toolbar", { name: "应用工具栏" })).toBeVisible();
     expect(screen.getByRole("button", { name: /\/robot_description/ })).toBeVisible();
-    expect(doubles.connect).toHaveBeenCalledWith(expect.objectContaining({ localPort: 19001, jointStateTopic: "/stm32/joint_states" }));
+    expect(doubles.connect).toHaveBeenCalledWith(expect.objectContaining({ localPort: 19001, lanPreview: false, jointStateTopic: "/stm32/joint_states" }));
     expect(doubles.send).toHaveBeenCalledWith({ op: "subscribe", topic: "/stm32/joint_states", type: "sensor_msgs/msg/JointState" });
   });
 

@@ -56,7 +56,8 @@ target_include_directories(bridge_node PRIVATE include)
 ament_target_dependencies(bridge_node
   ament_index_cpp rclcpp rclcpp_action std_msgs std_srvs sensor_msgs geometry_msgs nav_msgs diagnostic_msgs
   trajectory_msgs shape_msgs tf2 tf2_ros microros_stm32h723_bridge rosidl_typesupport_introspection_cpp)
-target_link_libraries(bridge_node Boost::system Boost::thread ZLIB::ZLIB)
+find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
+target_link_libraries(bridge_node Boost::system Boost::thread ZLIB::ZLIB OpenSSL::Crypto)
 find_package(rebotarm_gateway QUIET)
 if(rebotarm_gateway_FOUND)
   find_package(rebotarm_interfaces REQUIRED)
@@ -65,12 +66,11 @@ if(rebotarm_gateway_FOUND)
 endif()
 set(REBOTARM_MSQUIC_ROOT "" CACHE PATH "Explicit MsQuic 2.6 SDK for opt-in QUIC RGBD preview")
 if(REBOTARM_MSQUIC_ROOT)
-  find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
   find_library(REBOTARM_ZSTD zstd REQUIRED)
   target_sources(bridge_node PRIVATE src/quic_preview.cpp)
   target_compile_definitions(bridge_node PRIVATE REBOTARM_QUIC=1)
   target_include_directories(bridge_node SYSTEM PRIVATE "${REBOTARM_MSQUIC_ROOT}/include")
-  target_link_libraries(bridge_node OpenSSL::Crypto ${REBOTARM_ZSTD}
+  target_link_libraries(bridge_node ${REBOTARM_ZSTD}
       "${REBOTARM_MSQUIC_ROOT}/lib/libmsquic.so.2")
   set_property(TARGET bridge_node APPEND PROPERTY INSTALL_RPATH "${REBOTARM_MSQUIC_ROOT}/lib")
 endif()

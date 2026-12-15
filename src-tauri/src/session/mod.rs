@@ -11,6 +11,7 @@ pub mod runtime;
 pub mod subscriptions;
 pub mod tasks;
 mod preview;
+mod lan_preview;
 mod quic_preview;
 mod resource_transport;
 pub mod transport;

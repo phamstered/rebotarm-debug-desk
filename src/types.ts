@@ -62,6 +62,7 @@ export type ConnectionProfile = {
   rgbdMaxHeight: number;
   rgbdMaxFps: number;
   rgbdEnabled: boolean;
+  lanPreview?: boolean;
   quicPreview?: boolean;
 };
 
@@ -259,7 +260,7 @@ export type BridgeEnvelope = {
   operation?: "observe" | "submit" | "heartbeat" | "cancel" | "pause" | "resume";
   kind?: "inspect" | "group";
   plan?: string;
-  transport?: "quic" | "websocket";
+  transport?: "lan" | "quic" | "websocket";
   preview_sequence?: number;
   split_preview?: boolean;
   split_resources?: boolean;
@@ -509,6 +510,7 @@ export const defaultProfile: ConnectionProfile = {
   rgbdMaxHeight: 240,
   rgbdMaxFps: 30,
   rgbdEnabled: true,
+  lanPreview: true,
   quicPreview: false,
 };
 
