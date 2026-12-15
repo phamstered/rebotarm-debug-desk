@@ -148,7 +148,7 @@ export function collectionStartBlockedReason(input: CollectionPreflightInput): s
     const label = hardwareStatus.mode_name?.trim()
       || (typeof hardwareStatus.mode === "number" ? `mode ${hardwareStatus.mode}` : "未知");
     if (hardwareStatus.mode === 0 || hardwareStatus.mode_name === "HOLD") {
-      return "机械臂处于 HOLD（effort=0 / 无重力补偿），示范质量差，请切换到 TRACK 后再开始 Episode。";
+      return "机械臂处于 HOLD，请切换到 TRACK 后再开始 Episode。";
     }
     return `机械臂模式为 ${label}（需要 TRACK），不能开始 Episode。`;
   }

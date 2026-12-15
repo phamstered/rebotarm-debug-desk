@@ -304,6 +304,22 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
   }, [bridge]);
 
   function edited() { if (streaming) setTargetDirty(true); setInputError(""); setArmed(false); setSupportConfirmed(false); }
+  function chooseDrive(next: typeof drive) {
+    edited();
+    if (next !== drive) setEffort("0");
+    setDrive(next);
+    setShowConfiguration(false);
+  }
+  function chooseExecutionMode(next: CommandMode) {
+    edited();
+    if (drive === "MIT") {
+      // A fresh MIT HOLD can apply feedforward. Never inherit another mode's draft.
+      if (next !== mitMode) setEffort("0");
+      setMitMode(next);
+    } else if (next === 0 || next === 1) {
+      setPosMode(next);
+    }
+  }
   function updateMotor(index: number, patch: Partial<MotorRowInput>) {
     edited();
     const update = (rows: MotorRowInput[]) => rows.map((row, i) => i === index ? { ...row, ...patch } : row);
@@ -487,17 +503,23 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
     </section>
     <section className="motor-command-toolbar" aria-label="电机控制">
       <div className="motor-toolbar-primary">
-      <fieldset className="motor-drive-selector"><legend>驱动模式</legend>{(["MIT", "POS_VEL"] as const).map(value => <ActionButton key={value} aria-pressed={drive === value} disabled={busy || (value === "POS_VEL" && posUnavailable)} title={value === "POS_VEL" && posUnavailable ? posReason : undefined} onClick={() => { edited(); setDrive(value); setShowConfiguration(false); }}>{value}</ActionButton>)}</fieldset>
+      <fieldset className="motor-drive-selector"><legend>驱动模式</legend>{(["MIT", "POS_VEL"] as const).map(value => <ActionButton key={value} aria-pressed={drive === value} disabled={busy || (value === "POS_VEL" && posUnavailable)} title={value === "POS_VEL" && posUnavailable ? posReason : undefined} onClick={() => chooseDrive(value)}>{value}</ActionButton>)}</fieldset>
 
       {capabilities?.supported && <div className="motor-mode-application"><ActionButton disabled={busy || !configurationMask || !capabilities.fresh || capabilities.switching || !capabilities.disabled_verified || capabilities.enabled_joint_mask !== 0 || !active || controlLocked || (drive === "POS_VEL" && (capabilities.pos_vel_supported_mask & mask) !== mask)} onClick={() => { setShowConfiguration(true); setSupportConfirmed(false); setArmed(false); }}>应用驱动模式…</ActionButton></div>}
 
-      <label>执行状态<select value={mode} disabled={busy} onChange={event => { edited(); drive === "MIT" ? setMitMode(Number(event.target.value) as CommandMode) : setPosMode(Number(event.target.value) as 0 | 1); }}>{modes.filter(item => item.value !== 3 && (drive === "MIT" || item.value !== 2)).map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+      <label>执行状态<select value={mode} disabled={busy} onChange={event => chooseExecutionMode(Number(event.target.value) as CommandMode)}>{modes.filter(item => item.value !== 3 && (drive === "MIT" || item.value !== 2)).map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
 
       <label className="arm-check"><input type="checkbox" checked={armed} disabled={targetLocked || !!gate} aria-label="安全确认" onChange={event => setArmed(event.target.checked)} />已核对参数及现场安全</label>
       <div className="control-actions"><ActionButton className="send-command" aria-describedby={draftError ? "motor-target-error" : undefined} disabled={targetLocked || !armed || !!gate || !!draftError || (streaming && !targetDirty)} onClick={() => void (streaming ? updateTarget() : start())}>{mainLabel}</ActionButton><ActionButton className="stop-command" onClick={() => void disable("用户点击停止按钮", true)}>停止并 DISABLE</ActionButton></div>
 
       </div>
-      {drive === "MIT" && <div className="command-grid shared-command-grid">{([["Velocity · rad/s", velocity, setVelocity], ["Kp", kp, setKp], ["Kd", kd, setKd], ["Effort · Nm", effort, setEffort]] as const).map(([label, value, setter]) => <label key={label}>{label}<input type="text" inputMode="decimal" disabled={label === "Velocity · rad/s" ? targetLocked : busy} value={value} onChange={event => decimal(event.target.value, setter)} /></label>)}</div>}
+      {drive === "MIT" && <div className="command-grid shared-command-grid">{([["Velocity · rad/s", velocity, setVelocity], ["Kp", kp, setKp], ["Kd", kd, setKd], ["Effort · Nm", effort, setEffort]] as const).map(([label, value, setter]) =>
+        <label key={label}>{label}<input type="text" inputMode="decimal" disabled={label === "Velocity · rad/s" ? targetLocked : busy}
+          aria-describedby={mode === 0 && setter === setEffort ? "motor-hold-effort" : undefined}
+          value={value} onChange={event => decimal(event.target.value, setter)} /></label>)}</div>}
+      {drive === "MIT" && mode === 0 && <div className="motor-selection-notice" id="motor-hold-effort">
+        主动 HOLD 向每个选中轴发送相同的 Effort（±1 N·m 以内）。新版固件仅在指令流有效时使用此前馈，超时清零。
+      </div>}
       {showConfiguration && <div className="motor-mode-confirmation"><strong>{drive === "MIT" ? "恢复整组 MIT（7 轴）：" : "应用至 "}{motors.slice(0, 7).flatMap((row, i) => (drive === "MIT" || row.enabled) ? [jointState?.name?.[i] ?? jointLabel(i)] : []).join("、")}</strong><p>{actualDriveMode(capabilities, configurationMask)} → {drive}；申请期间会关闭输出，并逐轴写入、读回模式。</p><label className="arm-check"><input type="checkbox" aria-label="现场支撑确认" checked={supportConfirmed} disabled={busy} onChange={event => setSupportConfirmed(event.target.checked)} />已支撑机械臂，确认失能及模式切换不会造成跌落</label><ActionButton disabled={busy || !supportConfirmed} onClick={() => void applyMode()}>确认应用驱动模式</ActionButton><ActionButton disabled={busy} onClick={() => setShowConfiguration(false)}>取消</ActionButton></div>}
     </section>
     <MotorJointTable motors={motors} jointState={jointState} ranges={targetRanges} posVel={drive === "POS_VEL"} hold={mode === 0}

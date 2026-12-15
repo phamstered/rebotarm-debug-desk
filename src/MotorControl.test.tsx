@@ -855,6 +855,47 @@ describe("Motor target draft admission", () => {
     expect(bridge.command).not.toHaveBeenCalled(); expect(bridge.send).not.toHaveBeenCalled();
   });
 
+  it("clears stale effort on MIT mode and drive changes without publishing a command", async () => {
+    const { bridge } = mount(bridgeDouble(capabilities())); await flush(); select();
+    const mode = screen.getByLabelText("执行状态");
+    const effort = () => screen.getByLabelText("Effort · Nm");
+    for (const next of ["0", "1", "2", "0"]) {
+      fireEvent.change(effort(), { target: { value: "0.6" } }); arm();
+      fireEvent.change(mode, { target: { value: next } });
+      expect(effort()).toHaveValue("0");
+      expect(screen.getByLabelText("安全确认")).not.toBeChecked();
+    }
+    fireEvent.change(effort(), { target: { value: "-0.3" } });
+    fireEvent.click(screen.getByRole("button", { name: "POS_VEL" }));
+    expect(screen.queryByText(/主动 HOLD.*Effort/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "MIT" }));
+    expect(effort()).toHaveValue("0");
+    expect(bridge.command).not.toHaveBeenCalled();
+  });
+
+  it("requires fresh confirmation for manual MIT HOLD effort and renews only the submitted command", async () => {
+    vi.useFakeTimers();
+    const { bridge } = mount(bridgeDouble(capabilities())); await flush(); select();
+    fireEvent.change(screen.getByLabelText("执行状态"), { target: { value: "0" } });
+    const effort = screen.getByLabelText("Effort · Nm");
+    arm();
+    fireEvent.change(effort, { target: { value: "-1.01" } });
+    expect(screen.getByRole("button", { name: "保持当前位置" })).toBeDisabled();
+    arm(); start("保持当前位置");
+    expect(bridge.command).not.toHaveBeenCalled();
+    fireEvent.change(effort, { target: { value: "-0.4" } });
+    expect(effort).toHaveAccessibleDescription(/主动 HOLD.*Effort.*超时/);
+    arm(); start("保持当前位置"); await flush();
+    const submitted = expect.objectContaining({ op: "joint_command", mode: 0, effort: -0.4, active_joint_mask: 1, confirmation: "ARMED" });
+    expect(bridge.command).toHaveBeenCalledWith(submitted);
+    expect(effort).toBeDisabled();
+    select(2);
+    await act(async () => vi.advanceTimersByTimeAsync(50));
+    expect(bridge.send).toHaveBeenCalledWith(submitted);
+    start("停止并 DISABLE"); await flush();
+    expect(bridge.command).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 3, effort: 0, active_joint_mask: 0 }));
+  });
+
   it("only gates selected TRACK targets and preserves drafts across HOLD", async () => {
     mount(bridgeDouble(capabilities())); await flush(); select();
     fireEvent.change(screen.getByLabelText("joint1 Position · rad"), {target: {value: "-4"}});

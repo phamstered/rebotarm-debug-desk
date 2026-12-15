@@ -109,6 +109,10 @@ MIT joint command:
 
 HOLD、TRACK和RETURN必须携带 `confirmation: "ARMED"`。DISABLE忽略输入值并将所有通道写零；显式 `active_joint_mask: 0` 在非 DISABLE 下会被拒绝。
 
+MIT 手动 `joint_command` 仍要求 `|effort| ≤ 1 N·m`。在支持主动 HOLD 前馈的固件上，`JointCommand` 和 `JointCommandMasked` 的 HOLD 都会锁存位置、保持零目标速度，并按新鲜有效指令逐帧更新前馈。超过 100 ms 未收到有效指令后清零前馈，保护 HOLD 和故障锁存不沿用旧值。旧固件在 HOLD 中忽略前馈。不能从 `mode=0` 单独推断当前前馈。
+
+ROS 2 控制器直接发布的前馈使用[逐轴限幅](./basic-features#mit-feedforward)。固件拒绝越限整帧。Motor 手动指令的限幅和消息字段保持不变。
+
 ### Motor V2：能力、模式事务与 POS_VEL
 
 V1 `JointCommand` 类型/Topic/布局冻结为 MIT。非 DISABLE 的 `joint_command` 若带 `control_mode`、`drive_mode`、`pos_vel`、boot/epoch/lease/source 字段会返回 error，不忽略这些字段后执行 MIT；DISABLE 仍忽略控制值、清零并在所有驱动模式下可请求。

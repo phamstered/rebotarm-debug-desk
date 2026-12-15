@@ -17,7 +17,7 @@
 | 与 Joint4 | **分离**：本页默认全臂重力 ID；[Joint4 标定](./joint4-calibration) 作为 **PAYLOAD_SUBMODE** 入口（链到现有 Calibration 页，不复用 Begin/Capture/Fit Trigger UI） |
 | Desk 职责 | **仅 UI + Bridge**：组 Goal、展示 Feedback/Result、Cancel；不跑辨识算法、不写固件协议 |
 | 编排 | [`rebotarm-ros2-stack`](https://github.com/phamstered/rebotarm-ros2-stack) action 服务器（#23 接口冻结；orchestrator 可能仍 WIP） |
-| 固件 | [`rebotarm-executor`](https://github.com/phamstered/rebotarm-executor)：meas + HOLD/TRACK；abort / **命令丢失** → **HOLD**（非 DISABLE）；静置前馈用 **TRACK @ v≈0**（现网 HOLD 清零 MIT effort） |
+| 固件 | [`rebotarm-executor`](https://github.com/phamstered/rebotarm-executor) 提供测量反馈和 HOLD/TRACK，命令丢失后进入保护 HOLD 并清零前馈 |
 
 不要与日常 `gravity_compensation_controller` 或手工 `joint4_calibration_controller` 同时抢 effort 接口；互斥切换由 **stack 编排**完成，Desk 只显示就绪/阻塞原因。
 
@@ -124,7 +124,7 @@ Action 头经 `#if __has_include(<microros_stm32h723_bridge/action/gravity_ident
 
 **Result：** `success`、`fault_code`、`gravity_scales[]`、`torque_biases_nm[]`、`rmse_per_joint[]`、`rmse_total`、`yaml_path`、`message`。
 
-**Safety：** abort / 超时 / **命令丢失（fault 11）** → **HOLD**（非 DISABLE）。静置采样若需重力前馈：host 用 **TRACK、velocity≈0、effort=前馈**（现网 HOLD 将 MIT effort 置 0）。
+**Safety** · abort / 超时 / **命令丢失（fault 11）** → **HOLD**（非 DISABLE）。支持主动 HOLD 前馈的固件仅在指令流有效时使用 MIT 前馈。超时或保护 HOLD 清零前馈。旧固件会忽略 HOLD 前馈。辨识静置采样继续使用 **TRACK、velocity≈0、effort=前馈**。
 
 **`command_timeout_ms`：** Goal 字段传给编排侧，用于 **host 对齐**；MCU 侧仍为编译期约 **100 ms HOLD / 500 ms fault 11**，Desk/Bridge **不能**通过该字段改固件超时。
 
@@ -144,12 +144,12 @@ Desk/Bridge 原样透传 `fault_code`，勿按位掩码解析。会话相关：
 
 | 阶段 | Host → 固件 | 说明 |
 |---|---|---|
-| 静置 / 采样（需前馈） | **`TRACK`，`velocity≈0`，`effort`=重力前馈** | HOLD 清零 MIT effort |
-| 静置（无前馈） | `HOLD` | effort 通道为 0 |
+| 静置 / 采样（需前馈） | **`TRACK`，`velocity≈0`，`effort`=重力前馈** | 辨识不依赖主动 HOLD 前馈 |
+| 静置（无前馈） | `HOLD`，`effort=0` | 发送端明确给零 |
 | 换姿 | 短暂 `TRACK` | 到位后切回静置策略 |
 | Abort / cancel / 命令丢失 | → **HOLD** | **不**自动 DISABLE |
 
-须持续发送 JointCommand；约 100 ms 无命令 → HOLD，约 500 ms → fault 11。`|effort|≤10 Nm`；j1–3 DM4340P vs j4–6 DM4310，勿暗示同一激励适用于全部关节。
+须持续发送 JointCommand。约 100 ms 无命令 → HOLD，约 500 ms → fault 11。辨识仍按独立的 `max_effort_nm` 和各轴限制执行，不随运行时重力补偿峰值上调。
 
 ## 4. 安全（不得弱化）
 

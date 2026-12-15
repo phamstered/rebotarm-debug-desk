@@ -13,7 +13,7 @@ import {
   formatHz,
   formatLastCommandSequence,
   FAULT_11_HARD_FAIL_COPY,
-  HOLD_NO_GRAVITY_HINT,
+  HOLD_GRAVITY_HINT,
   fault11StartBlockReason,
   groupStatusZones,
   isFault11Latched,
@@ -334,7 +334,7 @@ describe("statusLogic", () => {
     expect(buildHardwareStickyAlert({ mode: 0, mode_name: "HOLD", fault_code: 0 })).toMatchObject({
       kind: "hold",
       tone: "warn",
-      message: HOLD_NO_GRAVITY_HINT,
+      message: HOLD_GRAVITY_HINT,
     });
     expect(buildHardwareStickyAlert({ mode: 0, mode_name: "HOLD", fault_code: 6 })).toMatchObject({
       kind: "fault",
@@ -452,8 +452,9 @@ describe("statusLogic", () => {
       rosControl: null,
     }).find((card) => card.id === "hardware")!;
     expect(hold.tone).toBe("warn");
-    expect(hold.detail).toContain(HOLD_NO_GRAVITY_HINT);
-    expect(hold.warning).toBe(HOLD_NO_GRAVITY_HINT);
+    expect(hold.detail).toContain(HOLD_GRAVITY_HINT);
+    expect(hold.warning).toBe(HOLD_GRAVITY_HINT);
+    expect(hold.warning).toMatch(/重力补偿.*未确认.*下垂/);
     expect(hold.failureReason).toBeUndefined();
 
     const track = buildStatusCards({

@@ -247,7 +247,7 @@ Monitor 工具栏的 **`+VLA`** 按钮新建名为「VLA Joint Chunk」的仪表
 
 - **切换前 HOLD**：Desk 启动/停止 VLA 前都会先发 HOLD；未确认时只提示并继续，不会中止切换。
 - **超时保持**：推理断流超过超时后控制器保持最后一次发出的位置。stack 文档要求：推理 stale 时上层 / 固件应保持 **HOLD**。控制器本身不会切换固件模式。
-- **固件侧保护**：固件有独立的指令超时 → HOLD（仅 TRACK 模式）、超时 fault 锁存、单帧 effort 上限，HOLD 下不做重力补偿，具体数值以 [executor docs/vla.md](https://github.com/phamstered/rebotarm-executor/blob/main/docs/vla.md) 为准。
+- **固件侧保护** · 新版固件在主动 MIT HOLD 中使用新鲜指令携带的前馈。指令超时后不再沿用，超时保护与 fault 锁存仍生效。重力前馈由 ROS 2 控制器计算，使用[逐轴限幅](./basic-features#mit-feedforward)。仅凭 HOLD 读回无法确认重力补偿。
 - **限速**：每关节最大 `max_delta_per_sec`（默认 1.0 rad/s，`arm_controllers.yaml`）。
 - **限位**：`VlaPositionController` 本身**不**做位置限幅；位置限幅在 `MicroRosSystem` 中按 URDF `command_interface` 的 min/max 执行（`rebotarm.arm.micro_ros.xacro`：joint1 ±2.8，joint2/joint3 [-3.14, 0.0]，joint4 [-1.87, 1.57]，joint5 ±1.57，joint6 ±3.14 rad）。effort 由 `MicroRosSystem` 按 gains 文件 `effort_limits` 限幅。
 - **非法输入**：长度不符或含 NaN/Inf 的消息被丢弃；激活时若状态位置非有限，激活失败。

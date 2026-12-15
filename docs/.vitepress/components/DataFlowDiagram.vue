@@ -115,9 +115,9 @@
               <small>清零通道 · 递增 sequence</small>
             </div>
             <div class="rdd-flow__edge rdd-flow__edge--safe">
-              <span class="rdd-flow__edge-label">固件约 100 ms HOLD</span>
+              <span class="rdd-flow__edge-label">核验新鲜反馈</span>
               <span class="rdd-flow__arrow" aria-hidden="true">→</span>
-              <span class="rdd-flow__edge-label">约 500 ms 后 DISABLE</span>
+              <span class="rdd-flow__edge-label">确认输出关闭</span>
             </div>
             <div class="rdd-flow__node rdd-flow__node--ros">
               <strong>电机安全停机</strong>

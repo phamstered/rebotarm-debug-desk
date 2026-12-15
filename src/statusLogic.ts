@@ -144,7 +144,7 @@ export function isHardwareHold(status: HardwareStatus | null | undefined): boole
   return status.mode === 0;
 }
 
-export const HOLD_NO_GRAVITY_HINT = "无重力补偿，可能下垂";
+export const HOLD_GRAVITY_HINT = "重力补偿未确认，可能下垂";
 
 /** Short Status note: Start VLA skips tearing down owned ros2_control; unknown ownership refuses. */
 export const VLA_ONE_CLICK_RISK_WARNING =
@@ -188,7 +188,7 @@ export function buildHardwareStickyAlert(status: HardwareStatus | null | undefin
       tone: "warn",
       kind: "hold",
       title: "HOLD",
-      message: HOLD_NO_GRAVITY_HINT,
+      message: HOLD_GRAVITY_HINT,
     };
   }
   return null;
@@ -594,10 +594,10 @@ export function buildStatusCards(input: {
     tone: hardwareTone,
     summary: hardwareReceived ? "已收到 HardwareStatus" : "未收到",
     detail: hardwareReceived && faultCode === 0
-      ? (holdNoFault ? `HOLD · ${HOLD_NO_GRAVITY_HINT}` : `无故障 · ${modeLabel}`)
+      ? (holdNoFault ? `HOLD · ${HOLD_GRAVITY_HINT}` : `无故障 · ${modeLabel}`)
       : hardwareReceived ? `${modeLabel}` : undefined,
     failureReason: faultFailureReason(faultCode),
-    warning: holdNoFault ? HOLD_NO_GRAVITY_HINT : undefined,
+    warning: holdNoFault ? HOLD_GRAVITY_HINT : undefined,
     rows: [
       { label: "HardwareStatus", value: hardwareReceived ? "已收到" : "未收到", tone: hardwareReceived ? "ok" : "idle" },
       { label: "fault_code", value: formatFaultCode(faultCode), tone: faultTone },

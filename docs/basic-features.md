@@ -197,6 +197,8 @@ Robot View 左臂腕部点云默认使用 `/cameras/left_arm/wrist/` 下的彩�
 - 旋转关节使用 `<limit lower/upper>`（rad）；原始 joint7 夹爪先使用 URDF 的 MicroRosSystem 标定比例、偏移及 position 行程，将 URDF 与标定行程的交集换算为电机 rad，再内缩 0.01 rad。不会把夹爪米制行程直接当作电机角度。
 - 无有效模型范围时使用可用的固件范围；两者均不可用时 min/max 为空、滑块禁用，数值输入沿用原有能力与发送校验。交集为空或不足以预留余量时禁止提交。重新连接清除旧模型范围，不用内置预览模型兜底。范围刷新不改写正在保持的目标，也不自动下发或 DISABLE；越界草稿拒绝提交，原控制继续。支持负数、小数及逗号小数。“使用当前位置”显式生成草稿：小幅越界按已有 0.1 rad 规则收至页面目标边界，需重新确认才能下发。
 - MIT 保持 HOLD / TRACK / RETURN，默认 TRACK、`Kp=8`、`Kd=2`；Velocity / Kp / Kd / Effort 全局共享，Effort 限制 `[-1,1] Nm`，数值必须有限。MIT TRACK Position 使用上述页面目标范围；Velocity / Kp / Kd 不额外限幅，固件仍最终校验。
+- 切换驱动模式或 MIT 执行状态时，Motor 将手动 Effort 草稿归零。主动 HOLD 如需手动前馈，请切换后重新填写并确认，每个选中轴都会收到相同的值。手动前馈不会自动计算重力。改动选轴草稿不会改变已提交的指令流。
+- 支持主动 HOLD 前馈的固件锁存当前位置，目标速度为零，按有效 MIT 指令逐帧更新前馈。指令超时、失联保护或故障锁存后不会沿用旧前馈。旧固件在 HOLD 中忽略前馈。仅凭 HOLD 状态无法确认重力补偿是否生效，Status 保留下垂风险提示，数据采集仍要求 TRACK。
 - POS_VEL 首版只支持 TRACK / HOLD，参数为逐轴 Position 和正速度上限（rad/s），范围来自固件能力状态；不显示 MIT Kp / Kd / Effort。HOLD 由固件锁存新鲜当前位置，未选轴通过显式掩码保持关闭，不把零目标当作“未选”。
 - 主按钮为 MIT“开始控制”、POS_VEL“执行目标并保持”，HOLD 为“保持当前位置”。点击一次后页面后台以 20 Hz 确认本次获准快照，安装版原生以名义 50 Hz 向 Bridge 续发；频率、sequence、lease、反馈龄及 Topic 放在“控制详情”。发送 ACK 不表示到位，到位也不自动结束保持。TRACK 更新目标沿用同一控制流与 POS_VEL 租约，不发送 DISABLE、不重新申请许可；每次更新原子替换后续续发的目标快照，等待回执期间仍续发已提交的新目标。无效草稿不下发，继续保持上一目标；更新请求失败或结果未知时沿用停止确认流程，不自动恢复。
 - “停止并 DISABLE”常驻，不需要安全勾选。停止、离开页面、能力失效、首帧或许可结果未知时停止续发并请求关闭输出；重新显示页面不恢复发送。DISABLE 清零控制字段，发送三帧且每帧分配新 sequence。
@@ -300,7 +302,7 @@ Robot View 左臂腕部点云默认使用 `/cameras/left_arm/wrist/` 下的彩�
 | ROS Control | CLI 输出解析、ANSI 清理、超时说明、Topics Controller 只读浏览、Motion 确认后 Activate/Deactivate、共享状态和操作后刷新、手动强制核验/每秒静默缓存读取 | `src-tauri/src/lib.rs`、`src/ControllerList.test.tsx`、`src/MotionControllersPanel.test.tsx`、`src/useRosControllers.test.tsx`、`src/App.test.tsx` |
 | WebSocket | hello、发送状态、请求关联、错误、断开 | `src/bridge.test.ts` |
 | URDF | transient-local 晚加入 QoS、symlink-install package URI 与目录穿越防护、相对纹理、Base64、JointState 映射、内联/命名材质颜色、异步网格挂载后着色、错误/轨迹提示非重叠布局 | `bridge/easy_debug_bridge/test/test_bridge_core.cpp`、`src/urdfLogic.test.ts`、`src/ViewerHeadsUp.test.tsx`、`src/resourceCacheLogic.test.ts`、`src/urdfAssetLogic.test.ts`、`src/UrdfViewer.test.tsx`、`bridge/easy_debug_bridge/test/test_viewer_transport.py` |
-| 电机输入 | 默认 TRACK/Kp/Kd、多电机使能掩码、目标草稿、小数输入、有效数值和 Effort 限制 | `src/motorLogic.test.ts` |
+| 电机输入 | 默认 TRACK/Kp/Kd、多电机使能掩码、目标草稿、小数输入、Effort 限制、切换时归零、主动 HOLD 确认与续发 | `src/motorLogic.test.ts`、`src/MotorControl.test.tsx` |
 | 电机交互 | 独立导航页、7 个默认关节、安全确认、URDF 滑块范围及夹爪单位换算、模型/连接更新、每关节选择、使用当前位置、20 Hz 流、TRACK 草稿与连续更新、更新/STOP 竞争、切页 DISABLE | `src/App.test.tsx`、`src/MotorControl.test.tsx`、`src/motorRangeLogic.test.ts` |
 | Fault | 固件 0–11 映射及未知 fault | `src/motorLogic.test.ts`、`src/MotorControl.test.tsx` |
 | Bridge 命令 | mode、ARMED、有限值、Effort、关节掩码解析/校验及 sequence 分配 | `bridge/easy_debug_bridge/test/test_bridge_core.cpp` |
@@ -446,7 +448,7 @@ RGBD 图像使用独立 ROS Context / DDS participant 接收，避免大图像�
 ## 拖动示教（六轴柔顺 + 手动夹爪）
 
 - 控制模式 → 模式预设选择「拖动示教」。启动需确认现场已支撑机械臂与物体、运动区域安全；先安全停止旧模式，再调用 `--mode=teaching --clean=false`。提交控制操作前只读检查配套控制栈支持 `teaching_gripper.py check-manual`；旧版本、检查失败或超时会显示具体原因并释放尚未提交的任务占用，可在修复环境后重试。实际执行仍再次检查能力；控制操作一旦提交，异常或超时继续保留未确认占用。不启动 MoveIt 或主臂 relay。
-- 六轴 Kp=0、Kd=1，保留重力补偿和每轴 ±10 N·m 前馈限幅。夹爪 Kp、Kd、effort 全部为零，不主动保持开度，可用手拨动；机械摩擦仍然存在。示教不启动夹爪轨迹控制器，底层拒绝七轴 position/velocity 及夹爪 effort 接管。
+- 六轴 Kp=0、Kd=1，保留重力补偿并采用[逐轴前馈限幅](#mit-feedforward)。夹爪 Kp、Kd、effort 全部为零，不主动保持开度，可用手拨动。机械摩擦仍然存在。示教不启动夹爪轨迹控制器，底层拒绝七轴 position/velocity 及夹爪 effort 接管。
 - 控制模式页删除张开、闭合目标、夹取和停止夹爪控件，仅保留「保存当前姿态」。保存同一帧六轴与夹爪实测开度；需要电动抓放时先安全退出示教，再启动 Trajectory。
 - 就绪核验包括只读 `drag_teaching` / `manual_teaching_gripper` 标记、重力控制器 active、运动控制器及夹爪命令接口未占用、新鲜标定反馈、七轴无故障 TRACK。旧客户端电动夹爪请求明确拒绝。
 - 退出示教不会主动回零。退出前必须托住机械臂与物体，经支撑确认后 DISABLE，并确认反馈才清理控制进程。不能直接从示教切到其他模式；手动拖动没有规划避碰，松手不保证机械臂或物体保持原位。
@@ -819,6 +821,18 @@ Motor E2E 在成功、失败或已处理的中断结束后自动生成同名 HTM
 反馈缺失时继续显示停止待确认，不以自动 DISABLE 代替保持，也不自动恢复运动。
 此行为依赖受管 plugin；旧栈仍按旧 MIT 轨迹协议运行。驱动就绪不代表 MoveIt、JTC 或现场执行条件均已满足。
 
+
+### MIT 重力前馈限幅 {#mit-feedforward}
+
+配套 ROS 2 控制栈在 MIT 轨迹、Teleop、VLA、纯重力补偿及拖动示教中按轴限制前馈。只有重力补偿控制器实际激活时才会提供重力前馈。
+
+| 电机槽位 | 峰值扭矩的 90% | 重力补偿输出 |
+|---|---:|---|
+| joint1–joint3 | ±24.3 N·m | 六轴机械臂 |
+| joint4–joint6 | ±6.3 N·m | 六轴机械臂 |
+| joint7 | ±6.3 N·m | 仅为带夹爪配置的插件上限，六轴重力控制器不向夹爪输出 |
+
+这些值只限制瞬时前馈，不能作为连续额定扭矩或长期保持目标。示教夹爪及未启用轴仍为零输出。Motor 手动 Effort 和重力辨识继续使用各自的限制。POS_VEL 不启用重力补偿。
 
 ### Trajectory 驱动切换入口
 
