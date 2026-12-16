@@ -21,6 +21,36 @@ function setup(info: Partial<BridgeEnvelope> = {}) {
   return { ...hook, request, emit: (m: BridgeEnvelope) => act(() => listener(m)) };
 }
 describe("saved MoveIt motion", () => {
+  it("keeps the matched TCP terminal snapshot through late events and never carries it to another task", async () => {
+    const { result, emit, rerender } = setup({ tcp_pose_supported: true });
+    await waitFor(() => expect(result.current.tcpPoseReason).toBe(""));
+    act(() => result.current.setArmed(true));
+    const run = () => act(async () => result.current.executeTcpPose!({
+      frame_id: "base_link", tcp_link: "gripper_link", position: [.2, .1, .3], orientation: [0, 0, 0, 1],
+    }));
+    await run();
+    const tcp_arrival = { position_error_m: .01401, position_tolerance_m: .005, orientation_error_rad: .01917, orientation_tolerance_rad: .02 };
+    const arrival_errors = [{ joint_name: "joint3", unit: "rad" as const, position_error: .0407, target: -.6135, actual: -.5728,
+      position_tolerance: .02, velocity: 0, velocity_tolerance: .03 }];
+    const event = { op: "position_motion", command_id: result.current.state.commandId, motion_phase: "failed", tcp_arrival, arrival_errors };
+    emit({ ...event, motion_phase: "verifying" });
+    expect(result.current.state.tcpArrival).toBeUndefined();
+    emit(event);
+    emit({ ...event, motion_phase: "executing", tcp_arrival: undefined });
+    expect(result.current.state).toMatchObject({ phase: "failed", tcpGoal: true, tcpArrival: tcp_arrival, arrivalErrors: arrival_errors });
+    await run();
+    emit(event);
+    expect(result.current.state.tcpArrival).toBeUndefined();
+    expect(result.current.state.arrivalErrors).toBeUndefined();
+    emit({ ...event, command_id: result.current.state.commandId, tcp_arrival: undefined });
+    expect(result.current.state.tcpArrival).toBeUndefined();
+    expect(result.current.state.arrivalErrors).toEqual(arrival_errors);
+    await act(async () => result.current.execute(point));
+    emit({ ...event, command_id: result.current.state.commandId });
+    expect(result.current.state.tcpArrival).toBeUndefined();
+    rerender({ connected: false, profile: "jetson", block: "" });
+    expect(result.current.state.arrivalErrors).toBeUndefined();
+  });
   it("blocks a pose before submission while another window is changing the control environment", async () => {
     shared.task = {kind:"arm_mode",phase:"running"};
     const {result, request, rerender} = setup();

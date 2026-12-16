@@ -5,8 +5,8 @@ import { nativeDesktop } from "./nativeWorkspaceLogic";
 import { useNativeTaskSnapshot } from "./nativeTaskSnapshotLogic";
 import { controlTaskReason } from "./controlStateLogic";
 import type { BridgeClient } from "./bridge";
-import type { BridgeEnvelope, TrajectoryDriveStatus, MotionArrivalError, MotionHoldFailure, MotionLogEntry, TcpPose } from "./types";
-import { parseMotionArrivalErrors, parseMotionHoldFailure } from "./motionFeedbackLogic";
+import type { BridgeEnvelope, TrajectoryDriveStatus, MotionArrivalError, MotionHoldFailure, MotionLogEntry, MotionTcpArrival, TcpPose } from "./types";
+import { parseMotionArrivalErrors, parseMotionHoldFailure, parseMotionTcpArrival } from "./motionFeedbackLogic";
 import type { CustomPosition } from "./positionLogic";
 import { ARM_JOINT_NAMES, GRIPPER_JOINT_NAME } from "./positionLogic";
 import { cloneMotionGroup } from "./motionGroupsTimelineLogic";
@@ -15,7 +15,7 @@ import { validateMotionGroup, groupDeviceReason, type MotionGroup } from "./moti
 export type PositionMotionPhase = "idle" | "validating" | "planning" | "executing" | "verifying" | "waiting" | "paused" | "canceling" | "stopping" | "stop_failed" | "succeeded" | "failed" | "canceled";
 export type MotionGroupProgress = { id: string; index: number; count: number; phase: "preparing" | "moving" | "holding" | "paused"; elapsed: number; stepLabel?: string };
 export type MotionCaptureResult = { id: string; name: string; path: string; imageStamp: number; jointStamp: number; thumbnail?: string };
-export type PositionMotionState = { commandId: string; label: string; phase: PositionMotionPhase; message: string; code?: number; recommendedDuration?: number; group?: MotionGroupProgress; capture?: MotionCaptureResult; arrivalErrors?: MotionArrivalError[]; holdFailure?: MotionHoldFailure; positionErrorCheckEnforced?: boolean };
+export type PositionMotionState = { commandId: string; label: string; phase: PositionMotionPhase; message: string; code?: number; recommendedDuration?: number; group?: MotionGroupProgress; capture?: MotionCaptureResult; arrivalErrors?: MotionArrivalError[]; holdFailure?: MotionHoldFailure; positionErrorCheckEnforced?: boolean; tcpGoal?: boolean; tcpArrival?: MotionTcpArrival };
 export const positionMotionBusy = (phase: PositionMotionPhase) => !["idle", "succeeded", "failed", "canceled"].includes(phase);
 export type PositionMotionControls = {
   trajectoryDrive?: TrajectoryDriveStatus;
@@ -220,7 +220,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
         setInfo((value) => ({ ...value, gripper: { ...value.gripper, fresh: true, position } }));
         return;
       }
-      if (message.op !== "position_motion" || message.command_id !== active.current) return;
+      if (message.op !== "position_motion" || !active.current || message.command_id !== active.current) return;
       const eventId = active.current;
       const phase = message.motion_phase as PositionMotionPhase;
       if (!phases.includes(phase)) return;
@@ -235,9 +235,20 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
       const capture = c && typeof c.id === "string" && typeof c.name === "string" && typeof c.path === "string" && c.path.length <= 4096 &&
         Number.isFinite(c.image_stamp) && Number.isFinite(c.joint_stamp) && (!c.thumbnail || typeof c.thumbnail === "string" && c.thumbnail.length < 100000 && /^[A-Za-z0-9+/=]+$/.test(c.thumbnail))
         ? { id: c.id, name: c.name, path: c.path, imageStamp: c.image_stamp, jointStamp: c.joint_stamp, thumbnail: c.thumbnail } : undefined;
-      setState((previous) => ({ capture: capture ?? previous.capture, commandId: eventId, label: message.label || "位置", phase, message: message.message || "", code: message.code, recommendedDuration: message.recommended_duration_s, group: group ?? (expected ? previous.group : undefined), arrivalErrors: parseMotionArrivalErrors(message.arrival_errors), holdFailure: parseMotionHoldFailure(message.hold_failure), positionErrorCheckEnforced: typeof message.position_error_check_enforced === "boolean" ? message.position_error_check_enforced : undefined }));
+      const terminal = phase === "succeeded" || phase === "failed" || phase === "canceled";
+      const tcpArrival = terminal ? parseMotionTcpArrival(message.tcp_arrival) : undefined;
+      const arrivalErrors = parseMotionArrivalErrors(message.arrival_errors);
+      setState((previous) => ({
+        capture: capture ?? previous.capture, commandId: eventId, label: message.label || "位置", phase,
+        message: message.message || "", code: message.code, recommendedDuration: message.recommended_duration_s,
+        group: group ?? (expected ? previous.group : undefined), arrivalErrors,
+        tcpGoal: previous.tcpGoal, tcpArrival: previous.tcpGoal ? tcpArrival : undefined,
+        holdFailure: parseMotionHoldFailure(message.hold_failure),
+        positionErrorCheckEnforced: typeof message.position_error_check_enforced === "boolean" ? message.position_error_check_enforced : undefined,
+      }));
       locked.current = positionMotionBusy(phase);
-      if (expected && !locked.current) { active.current = ""; activeGroup.current = null; groupAction.current = false; setGroupActionBusy(false); }
+      if (terminal) active.current = "";
+      if (expected && !locked.current) { activeGroup.current = null; groupAction.current = false; setGroupActionBusy(false); }
       if (!locked.current) void poll();
     });
     void poll();
@@ -309,7 +320,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
     locked.current = true; active.current = id;
     groupAction.current = false; setGroupActionBusy(false);
     activeGroup.current = group;
-    setState({ commandId: id, label, phase: "validating", message: "正在校验执行条件…", group: initialGroup });
+    setState({ commandId: id, label, phase: "validating", message: "正在校验执行条件…", group: initialGroup, tcpGoal: !!tcp });
     try {
       const reply = await bridge.request({
         op: group ? "position_group_start" : "position_move", command_id: id, label, confirmation: "ARMED",
@@ -326,7 +337,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
       const ack = group ? "position_group_start_ack" : "position_move_ack";
       if (reply.op === ack && reply.accepted === false) {
         locked.current = false;
-        if (group) { active.current = ""; activeGroup.current = null; }
+        active.current = ""; activeGroup.current = null;
         recordLog("rejected", reply.message || "未通过执行校验", "error", id);
         setState({ commandId: id, label, phase: "failed", message: reply.message || "未通过执行校验", group: initialGroup });
         return;

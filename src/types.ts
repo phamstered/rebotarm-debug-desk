@@ -230,6 +230,14 @@ export type MotionHoldFailureEnvelope = {
   required_stable_ms?: number;
 };
 
+/** TCP pose errors measured by Bridge at the same stop as arrival_errors. */
+export type MotionTcpArrival = {
+  position_error_m: number;
+  orientation_error_rad: number;
+  position_tolerance_m: number;
+  orientation_tolerance_rad: number;
+};
+
 export type MotionArrivalError = {
   joint_name: string;
   target: number;
@@ -395,6 +403,7 @@ export type BridgeEnvelope = {
   group_elapsed_s?: number;
   group_step_label?: string;
   arrival_errors?: MotionArrivalError[];
+  tcp_arrival?: MotionTcpArrival;
   hold_failure?: MotionHoldFailureEnvelope;
   position_error_check_enforced?: boolean;
   joint_targets?: Record<string, number>;

@@ -2313,7 +2313,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
               tcpLink={profile.tcpLink}
               trajectoryController={positionMotion.busy && trajectoryController ? { ...trajectoryController, readinessError: "点位运动尚未结束，请先取消或等待完成" } : trajectoryController}
               motionInfo={positionMotion.state.phase !== "idle" ? {
-                state: "position", label: positionMotion.state.label, phase: positionMotion.state.phase, message: positionMotion.state.message,
+                state: "position", ...positionMotion.state,
               } : positionMotion.busy ? { state: "position", label: "点位运动", phase: "validating", message: "已有会话的点位任务尚未结束" } : { state: "idle" }}
               onSendTrajectory={sendTrajectory}
               jointMotion={positionMotion}

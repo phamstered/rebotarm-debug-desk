@@ -147,6 +147,7 @@ class MockRobot(Node):
         self.hold_plan = False
         self.invalid_pose_plan = False
         self.pose_measurement_bias = False
+        self.pose_translation_bias = False
         self.arm_pub = self.create_publisher(JointTrajectoryControllerState, '/arm_trajectory_controller/controller_state', qos_profile_sensor_data)
         self.gripper_pub = self.create_publisher(JointTrajectoryControllerState, '/gripper_trajectory_controller/controller_state', qos_profile_sensor_data)
         self.broadcaster_pub = self.create_publisher(JointState, '/joint_states', qos_profile_sensor_data)
@@ -270,6 +271,10 @@ class MockRobot(Node):
         if self.pose_measurement_bias:
             self.positions['joint1'] += .015
             self.positions['joint6'] += .015
+        if self.pose_translation_bias:
+            # Parallel axes 150 mm apart. Opposite rotations preserve orientation.
+            self.positions['joint2'] += .045
+            self.positions['joint5'] -= .045
         result = ExecuteTrajectory.Result()
         result.error_code.val = 1
         handle.succeed()
@@ -482,6 +487,7 @@ def main(binary):
             assert reply.get('accepted') is not False, reply
             wait_for(completed)
             assert robot.groups[-1] == 'arm' and robot.positions[GRIPPER] == held
+            assert 'tcp_arrival' not in ws.events[ws.command_id]
             def pose(yaw):
                 return dict(frame_id='base_link', tcp_link='gripper_link',
                             position=[.02*math.cos(yaw), .02*math.sin(yaw), .4],
@@ -502,10 +508,15 @@ def main(binary):
             wait_for(completed)
             assert robot.groups[-1] == 'arm'
             assert abs(robot.positions['joint1']-.2) < 1e-8
+            settled = ws.events[ws.command_id]['tcp_arrival']
+            assert settled['position_tolerance_m'] == .005 and settled['orientation_tolerance_rad'] == .02
+            assert 0 <= settled['position_error_m'] < 1e-8 and 0 <= settled['orientation_error_rad'] < 1e-8
             reply = move(tcp_pose=pose(.1), gripper_position=.025, motion_duration_s=6.)
             assert reply.get('accepted') is not False, reply
             wait_for(completed)
             assert robot.groups[-1] == 'arm_with_gripper' and abs(robot.positions[GRIPPER]-.025)<1e-8
+            assert len(ws.events[ws.command_id]['arrival_errors']) == 7
+            assert ws.events[ws.command_id]['tcp_arrival']['position_error_m'] < 1e-8
             held = robot.positions[GRIPPER]
             # A planner's success flag cannot override a wrong TCP orientation.
             robot.invalid_pose_plan = True
@@ -514,6 +525,7 @@ def main(binary):
             assert reply.get('accepted') is not False, reply
             wait_for(lambda: completed('failed'))
             assert len(robot.executions) == before
+            assert 'tcp_arrival' not in ws.events[ws.command_id] and 'arrival_errors' not in ws.events[ws.command_id]
             robot.invalid_pose_plan = False
             # Per-joint errors <0.02rad can still exceed the orientation tolerance.
             robot.pose_measurement_bias = True
@@ -521,6 +533,28 @@ def main(binary):
             assert reply.get('accepted') is not False, reply
             wait_for(lambda: completed('failed'))
             robot.pose_measurement_bias = False
+            settled = ws.events[ws.command_id]['tcp_arrival']
+            assert math.isclose(settled['orientation_error_rad'], .03, abs_tol=1e-8), settled
+            assert math.isclose(settled['position_error_m'], .04 * math.sin(.015), abs_tol=1e-8), settled
+            # A small error on each joint can leave the TCP outside its 5 mm bound.
+            robot.pose_translation_bias = True
+            reply = move(tcp_pose=pose(.1), motion_duration_s=6.)
+            assert reply.get('accepted') is not False, reply
+            wait_for(lambda: completed('failed'))
+            robot.pose_translation_bias = False
+            failure = ws.events[ws.command_id]
+            settled = failure['tcp_arrival']
+            assert failure['code'] == 1 and settled['orientation_error_rad'] < 1e-8, failure
+            assert math.isclose(settled['position_error_m'], .30 * math.sin(.045 / 2), abs_tol=1e-8), settled
+            errors = {e['joint_name']: e for e in failure['arrival_errors']}
+            assert math.isclose(errors['joint2']['position_error'], .045, abs_tol=1e-8)
+            assert math.isclose(errors['joint5']['position_error'], -.045, abs_tol=1e-8)
+            robot.positions['joint2'] = robot.positions['joint5'] = 0.
+            time.sleep(.25)
+            info()
+            info()  # A status response precedes its replayed motion event.
+            replay = ws.events[ws.command_id]
+            assert replay['tcp_arrival'] == settled and replay['arrival_errors'] == failure['arrival_errors']
             for held_goal in [dict(joint_targets={GRIPPER: .02}), dict(tcp_pose=pose(.1), gripper_position=.02)]:
                 robot.hold_plan = True
                 command_id = str(uuid.uuid4())
@@ -531,6 +565,9 @@ def main(binary):
                 ws.request('position_cancel', command_id=command_id)
                 wait_for(lambda: completed('canceled'))
                 assert len(robot.executions) == before and robot.positions[GRIPPER] == held
+                assert 'tcp_arrival' not in ws.events[ws.command_id]
+                if 'tcp_pose' in held_goal:
+                    assert 'arrival_errors' not in ws.events[ws.command_id]
                 robot.hold_plan = False
             robot.pause = True
             wait_for(lambda: not info()['available'])

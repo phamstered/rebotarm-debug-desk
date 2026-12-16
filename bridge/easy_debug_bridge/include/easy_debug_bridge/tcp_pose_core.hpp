@@ -79,4 +79,23 @@ inline double tcp_pose_orientation_error(const TcpPose &a, const TcpPose &b) {
   const auto delta = tcp_quaternion_product({-q[0], -q[1], -q[2], q[3]}, y.orientation);
   return 2. * std::atan2(std::hypot(std::hypot(delta[0], delta[1]), delta[2]), std::abs(delta[3]));
 }
+
+// The TCP pose check is independent of the JTC's per-joint tracking tolerances.
+struct TcpArrival {
+  static constexpr double position_tolerance_m = .005;
+  static constexpr double orientation_tolerance_rad = .02;
+  double position_error_m, orientation_error_rad;
+
+  bool valid() const {
+    return std::isfinite(position_error_m) && position_error_m >= 0 &&
+           std::isfinite(orientation_error_rad) && orientation_error_rad >= 0;
+  }
+  bool reached() const {
+    return valid() && position_error_m <= position_tolerance_m &&
+           orientation_error_rad <= orientation_tolerance_rad;
+  }
+};
+inline TcpArrival tcp_arrival_error(const TcpPose &pose, const TcpPose &target) {
+  return {tcp_pose_position_error(pose, target), tcp_pose_orientation_error(pose, target)};
+}
 }

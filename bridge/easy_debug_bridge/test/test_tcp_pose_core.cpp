@@ -31,6 +31,15 @@ int main() {
   near(tcp_pose_orientation_error(near_pi, across_pi), 2*epsilon, 1e-14);
   near(tcp_pose_orientation_error(TcpPose{}, {{0., 0., 0.}, {5e-10, 0., 0., 1.}}), 1e-9, 1e-15);
   near(tcp_pose_position_error({{1., 2., 3.}}, {{4., 6., 3.}}), 5.);
+  const auto sample = tcp_arrival_error({{.014, 0., 0.}, {0., std::sin(.0095), 0., std::cos(.0095)}}, TcpPose{});
+  near(sample.position_error_m, .014);
+  near(sample.orientation_error_rad, .019);
+  assert(sample.valid() && !sample.reached());
+  assert((TcpArrival{.005, .02}.reached()));
+  assert((!TcpArrival{std::nextafter(.005, 1.), 0.}.reached()));
+  assert((!TcpArrival{0., std::nextafter(.02, 1.)}.reached()));
+  const auto overflow = tcp_arrival_error({{1e308, 0., 0.}}, {{-1e308, 0., 0.}});
+  assert(!overflow.valid() && !overflow.reached());
   const auto normalized = validate_tcp_pose({{0., 0., 0.}, {0., 0., 0., 1.0005}});
   near(normalized.orientation[3], 1.);
   const auto negative = validate_tcp_pose({{0., 0., 0.}, {0., 0., 0., -1.0005}});
