@@ -21,6 +21,31 @@ function setup(info: Partial<BridgeEnvelope> = {}) {
   return { ...hook, request, emit: (m: BridgeEnvelope) => act(() => listener(m)) };
 }
 describe("saved MoveIt motion", () => {
+  it("requires jog capability and carries matched terminal measurements with the motion lock", async () => {
+    const pose = { frame_id:"base_link",tcp_link:"gripper_link",position:[.1,0,.2] as [number,number,number],orientation:[0,0,0,1] as [number,number,number,number] };
+    const jog = {axis:"x",frame:"base",delta:.001,planning_time_s:2} as const;
+    const old = setup({tcp_pose_supported:true});
+    await waitFor(()=>expect(old.result.current.tcpPoseReason).toBe(""));
+    act(()=>old.result.current.setArmed(true));
+    await act(()=>old.result.current.executeJog!(jog,5,pose));
+    expect(old.request.mock.calls.some(([m])=>m.op==="position_move")).toBe(false);
+    old.unmount();
+    const {result,request,emit}=setup({tcp_pose_supported:true,jog_supported:true});
+    await waitFor(()=>expect(result.current.jogReason).toBe(""));
+    act(()=>result.current.setArmed(true));
+    await act(async()=>{await Promise.all([result.current.executeJog!(jog,5,pose),result.current.executeJog!(jog,5,pose)])});
+    const moves=request.mock.calls.filter(([m])=>m.op==="position_move");
+    expect(moves).toHaveLength(1);
+    expect(moves[0][0]).toMatchObject({tcp_pose:pose,motion_duration_s:5,jog,confirmation:"ARMED"});
+    const arrival={axis:jog.axis,frame:jog.frame,delta:jog.delta,actual:.001,error:0,tolerance:.00025};
+    const event={op:"position_motion",command_id:result.current.state.commandId,motion_phase:"succeeded",jog_arrival:arrival};
+    emit({...event,command_id:"unrelated"});emit({...event,motion_phase:"verifying"});
+    expect(result.current.state.jogArrival).toBeUndefined();
+    emit(event);
+    expect(result.current.state.jogArrival).toEqual(arrival);
+    await act(()=>result.current.executeJog!(jog,5,pose));emit(event);
+    expect(result.current.state.jogArrival).toBeUndefined();
+  });
   it("keeps the matched TCP terminal snapshot through late events and never carries it to another task", async () => {
     const { result, emit, rerender } = setup({ tcp_pose_supported: true });
     await waitFor(() => expect(result.current.tcpPoseReason).toBe(""));

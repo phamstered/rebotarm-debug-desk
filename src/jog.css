@@ -1,0 +1,354 @@
+.viewer-overlay:has(.jog) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.viewer-floating-controls .viewer-floating-body:has(.jog) .viewer-overlay {
+  height: 100%;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.viewer-floating-controls .jog {
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+.jog-scroll {
+  display: grid;
+  gap: 6px;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+}
+.viewer-floating-controls .jog-scroll {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.viewer-interaction:has(+ .jog) button {
+  min-width: 0;
+  padding: 5px 2px;
+  white-space: normal;
+}
+.jog {
+  --edge: #315261;
+  --teal: #72e1cf;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  min-width: 0;
+  container-type: inline-size;
+  color: #b4ceda;
+  font-size: 12px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+.jog :is(button, input, select) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 3px;
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  background: #10232f;
+  color: #d7ebf4;
+  font: inherit;
+}
+.jog button {
+  font-weight: 600;
+  touch-action: manipulation;
+}
+.jog button:hover:not(:disabled) {
+  border-color: var(--teal);
+  background: #21404e;
+}
+.jog button:disabled {
+  opacity: 0.52;
+  cursor: default;
+}
+.jog button[aria-pressed="true"],
+.jog button.moving,
+.jog button:active:not(:disabled) {
+  color: #adfff1;
+  background: #15433e;
+  border-color: #53bfb0;
+  opacity: 1;
+}
+.jog button:focus-visible {
+  outline: 2px solid var(--teal);
+  outline-offset: -3px;
+}
+.jog input[aria-invalid="true"] {
+  border-color: #ffa577;
+}
+.jog-tabs,
+.jog-values,
+.jog-time,
+.jog-steps,
+.jog-grip,
+.jog-bound {
+  display: grid;
+  align-items: center;
+  gap: 4px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.jog-values,
+.jog-caption {
+  font-size: 11px;
+  color: #94b0c0;
+  overflow-wrap: anywhere;
+}
+.jog-values span:nth-child(2) {
+  text-align: center;
+}
+.jog-values span:last-child {
+  text-align: right;
+}
+.jog-values b,
+.jog-caption b {
+  color: #e1f2fc;
+}
+.jog-steps {
+  grid-template-columns: 74px repeat(3, 1fr) minmax(55px, 1.45fr);
+  font-size: 11px;
+}
+.jog-steps :is(button, input) {
+  font-size: 12px;
+  text-align: center;
+  width: 100%;
+}
+.jog-enable {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 550;
+  border-radius: 5px;
+  background: #34291e;
+  color: #ffca8d;
+  padding: 6px;
+  cursor: pointer;
+}
+.jog-enable:has(:checked) {
+  color: #98f6e5;
+  background: #123531;
+}
+.jog .jog-enable input {
+  appearance: auto;
+  accent-color: var(--teal);
+  margin: 0;
+  min-height: 16px;
+  width: 16px;
+  height: 16px;
+  flex: none;
+}
+.jog-pad,
+.jog-turn {
+  height: 176px;
+  display: grid;
+  gap: 7px;
+}
+.jog-pad {
+  grid-template-columns: minmax(0, 176px) minmax(56px, 1fr);
+  align-items: center;
+}
+.jog-dial {
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #426576;
+}
+.jog-dial button {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 50%;
+  padding: 0;
+  border: none;
+  border-radius: 50% 50% 0 0 / 100% 100% 0 0;
+  background: #162f3d;
+  clip-path: polygon(50% 98%, 1% 0, 99% 0);
+  transform: rotate(var(--turn));
+  transform-origin: 50% 100%;
+}
+.jog-dial .north {
+  --turn: 0deg;
+}
+.jog-dial .west {
+  --turn: -90deg;
+}
+.jog-dial .east {
+  --turn: 90deg;
+}
+.jog-dial .south {
+  --turn: 180deg;
+}
+.jog-dial button span {
+  position: absolute;
+  top: 34%;
+  left: 50%;
+  transform: translate(-50%, -50%) rotate(calc(-1 * var(--turn)));
+  white-space: nowrap;
+}
+.jog-dial button:focus-visible {
+  background: #214c54;
+}
+.jog :is(.jog-pad, .jog-turn) button span {
+  font-size: 14px;
+}
+.jog button b {
+  display: block;
+  font-size: 11px;
+  color: var(--teal);
+}
+.jog :is(.north, .south) b {
+  color: #ffaaa1;
+}
+.jog-z button b {
+  color: #87c6ff;
+}
+.jog-center {
+  position: absolute;
+  inset: 33%;
+  border-radius: 50%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  background: #09222d;
+  border: 1px solid #436575;
+  box-shadow: 0 0 0 3px #08161f;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--teal);
+  overflow-wrap: anywhere;
+  line-height: 1.2;
+}
+.jog-center small {
+  font-size: 10px;
+  color: #acc3ce;
+}
+.jog-z {
+  height: 100%;
+  display: grid;
+  gap: 6px;
+  grid-template-rows: 1fr 1fr;
+}
+.jog-turn > div {
+  display: grid;
+  grid-template-columns: 1fr 78px 1fr;
+  align-items: center;
+  text-align: center;
+  gap: 4px;
+}
+.jog-turn button {
+  height: 100%;
+}
+.jog-caption {
+  display: flex;
+  justify-content: space-between;
+  border-top: 1px solid var(--edge);
+  padding-top: 5px;
+}
+.jog-grip {
+  grid-template-columns: 1fr 1fr;
+}
+.jog-grip button {
+  min-height: 34px;
+}
+.jog-grip button b {
+  display: inline;
+  margin-left: 5px;
+  overflow-wrap: anywhere;
+}
+.jog-settings {
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.jog-settings summary,
+.motion-jog-result summary {
+  cursor: pointer;
+  color: #aed1df;
+}
+.jog-time {
+  margin: 6px 0;
+}
+.jog-time input,
+.jog-bound input {
+  width: 100%;
+}
+.jog-bound {
+  grid-template-columns: auto 1fr 1fr;
+  margin-top: 4px;
+}
+.jog-foot {
+  background: #0b1d28;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 5px;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+  z-index: 1;
+  padding: 3px 0;
+}
+.jog button.jog-stop {
+  background: #3b2428;
+  color: #ffb7ad;
+  border-color: #92524c;
+  flex: none;
+  padding: 5px 8px;
+  min-height: 32px;
+}
+.motion-jog-result {
+  display: grid;
+  gap: 2px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.motion-jog-result .ok {
+  color: #73e2cd;
+}
+.motion-jog-result .error {
+  color: #ffac91;
+}
+@container (max-width:242px) {
+  .jog-steps {
+    grid-template-columns: repeat(3, minmax(0, 1fr)) 57px;
+  }
+  .jog-steps span {
+    grid-column: 1/-1;
+  }
+  .jog-pad {
+    grid-template-columns: 1fr;
+    justify-items: center;
+    height: auto;
+  }
+  .jog-dial {
+    max-width: 176px;
+  }
+  .jog-z {
+    width: 100%;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto;
+  }
+  .jog-tabs select {
+    grid-column: 1/-1;
+    width: 100%;
+  }
+  .jog-tabs {
+    grid-template-columns: 1fr 1fr;
+  }
+  .jog-turn > div {
+    grid-template-columns: 1fr 55px 1fr;
+  }
+  .jog-values {
+    grid-template-columns: 1fr;
+  }
+  .jog-values span:nth-child(n) {
+    text-align: left;
+  }
+  .jog-time {
+    grid-template-columns: 1fr;
+  }
+  .jog-grip button b {
+    display: block;
+    margin: 0;
+  }
+}

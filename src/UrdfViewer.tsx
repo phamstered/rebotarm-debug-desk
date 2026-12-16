@@ -38,6 +38,7 @@ import { useWorkspaceMenu } from "./WorkspaceMenu";
 import { useMotionLayout } from "./MotionLayout";
 import { TcpPosePanel } from "./TcpPosePanel";
 import type { TcpHandleFrame, TcpTargetPose } from "./tcpPoseInteractionLogic";
+import { JogPanel } from "./JogPanel";
 import { JointRotationPanel } from "./JointRotationPanel";
 import { pickedRotationJoint, rotationalJoints, type JointRotationPreview } from "./jointRotationLogic";
 import type { PositionMotionControls } from "./positionMotionLogic";
@@ -155,7 +156,7 @@ function JointAxisMarker({ robot, joint }: { robot: URDFRobot; joint: KinematicJ
 }
 export function UrdfViewer({
   xml,
-  jointState: rawJointState,
+  jointState: rawJointState, jointAt, controllerAt,
   bridge,
   tcpLink,
   trajectoryController,
@@ -190,6 +191,8 @@ export function UrdfViewer({
   savePoseError?: string;
   xml: string;
   jointState: JointState | null;
+  jointAt?: number;
+  controllerAt?: number;
   bridge: BridgeClient;
   tcpLink: string;
   trajectoryController: TrajectoryController | null;
@@ -264,7 +267,7 @@ export function UrdfViewer({
   const seedRef = useRef<number[]>([]);
   const jointStateRef = useRef<JointState | null>(jointState);
   const controllerRef = useRef<TrajectoryController | null>(trajectoryController);
-  const [interaction, setInteraction] = useState<"tcp" | "joint">("tcp");
+  const [interaction, setInteraction] = useState<"tcp" | "joint" | "jog">("tcp");
   const [selectedJoint, setSelectedJoint] = useState("");
   const [jointPreviewReset, setJointPreviewReset] = useState(0);
   const [jointPreview, setJointPreview] = useState<JointRotationPreview | null>(null);
@@ -463,7 +466,7 @@ export function UrdfViewer({
       <div className="viewer-layout" onContextMenu={event=>{if(!(event.target as Element).closest('.viewer-heads-up'))canvasMenu.onContextMenu(event);}}>
       {canvasMenu.menu}<div className="viewer-canvas-menu">{canvasMenu.trigger}</div>
       {!xml && <div className="viewer-placeholder">等待 URDF Topic 数据…</div>}
-      <ViewerHeadsUp revealControls={revealControls} error={overlayError} leading={<MotionControlPanel info={motionInfo} />}
+      <ViewerHeadsUp jogCommand={jointMotion?.state.jog ? jointMotion.state.commandId : undefined} revealControls={revealControls} error={overlayError} leading={<MotionControlPanel info={motionInfo} />}
         rgbPreview={rgbdStatus?.enabled !== false && (
           <RgbdLivePreview frame={active && !rgbdStatus?.stale && rgbdStatus?.tfOk !== false
             && (!rgbdCloud?.subscriptionId || !rgbdSubscriptionId || rgbdCloud.subscriptionId === rgbdSubscriptionId)
@@ -514,9 +517,16 @@ export function UrdfViewer({
         )}>
         {loading && <div className="viewer-overlay-status" role="status">{loading}</div>}
         <div className="viewer-interaction" aria-label="Robot View 操作方式">
-          <ActionButton type="button" aria-pressed={interaction === "tcp"} disabled={dragging} onClick={() => { previewJoint(null); handleDragCancel(); setInteraction("tcp"); }}>TCP 拖拽</ActionButton>
-          <ActionButton type="button" aria-pressed={interaction === "joint"} disabled={dragging} onClick={() => { previewJoint(null); handleDragCancel(); setInteraction("joint"); }}>关节调整</ActionButton>
+          <ActionButton type="button" aria-pressed={interaction === "tcp"} disabled={dragging || (interaction === "jog" && jointMotion?.busy)} onClick={() => { previewJoint(null); handleDragCancel(); if (interaction === "jog") jointMotion?.setArmed(false); setInteraction("tcp"); }}>TCP 拖拽</ActionButton>
+          <ActionButton type="button" aria-pressed={interaction === "joint"} disabled={dragging || (interaction === "jog" && jointMotion?.busy)} onClick={() => { previewJoint(null); handleDragCancel(); if (interaction === "jog") jointMotion?.setArmed(false); setInteraction("joint"); }}>关节调整</ActionButton>
+          <ActionButton type="button" aria-pressed={interaction === "jog"} disabled={dragging || jointMotion?.busy} onClick={() => {
+            if (interaction === "jog") return;
+            previewJoint(null); handleDragCancel(); setInteraction("jog");
+          }}>快速点动</ActionButton>
         </div>
+        {interaction === "jog" && <JogPanel key={handleSession} active={active && Boolean(robot) && !overlayError}
+          motion={jointMotion} model={model instanceof Error ? null : model} tcpLink={tcp.name} pose={actualPose}
+          controller={trajectoryController} jointState={jointState} jointAt={jointAt} controllerAt={controllerAt} />}
         {interaction === "joint" && <JointRotationPanel joints={rotationJoints} selected={selectedJoint}
           jointState={jointState} active={active && Boolean(robot) && !overlayError} motion={jointMotion} hasPreview={Boolean(jointPreview)} resetKey={jointPreviewReset}
           onSelect={selectJoint} onPreview={previewJoint} />}

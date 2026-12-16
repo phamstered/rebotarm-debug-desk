@@ -145,6 +145,8 @@ RViz-style arrows/rings manipulate a desired pose independently of the URDF prev
 
 All Pose requests use plan-only and the existing shared ExecuteTrajectory/cancel/lease state machine. Before dispatch the Bridge checks the planned endpoint by FK. After execution it checks the measured TCP against the same limits (5 mm and 0.02 rad) and requires fresh, settled feedback for 200 ms. The terminal event can carry both the TCP result and per-joint deviations from the accepted plan, captured from the same feedback sample. Robot View displays these values without reconstructing the endpoint from a later pose. The ROS 2 stack applies a separate JTC joint1–6 goal tolerance of 0.1 rad for MIT and 0.05 rad for POS_VEL. The Bridge does not apply an extra joint-position gate to the trajectory result.
 
+Robot View jog commands use the same position motion session, cancellation, lease and MoveIt execution path. The desktop computes a full pose or a single calibrated finger target and sends the signed step and planning budget. The Bridge checks the increment against its own start feedback and the planned endpoint, then reports a command-scoped measurement after settling. Local XYZ bounds apply only to requested endpoints. No new ROS or firmware interfaces are required.
+
 ## Navigation and Motion workspace
 
 Topics (`dashboard` remains its persisted identifier) owns the topic list, Graph,

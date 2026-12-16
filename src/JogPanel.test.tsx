@@ -1,0 +1,180 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { useState } from "react";
+import { JogPanel } from "./JogPanel";
+import { MotionControlPanel } from "./MotionControlPanel";
+import type { PositionMotionControls } from "./positionMotionLogic";
+import { jogTarget, jogFresh, jogFinger, parseJogArrival, jogStepValue } from "./jogLogic";
+import { parseKinematics } from "./kinematicsLogic";
+import type { JogStep } from "./types";
+import * as trajectory from "./trajectoryLogic";
+import xml from "./testFixtures/rebotarm-kinematics.urdf?raw";
+
+const step: JogStep = { axis: "x", frame: "tool", delta: 0.001, planning_time_s: 2 };
+const pose = {
+  position: [0.25, 0, 0.1] as [number, number, number],
+  orientation: [0, 0, Math.SQRT1_2, Math.SQRT1_2] as [number, number, number, number],
+};
+const model = parseKinematics(xml),
+  names = Array.from({ length: 6 }, (_, i) => "joint" + (i + 1));
+const bounds = Array(6).fill("");
+const click = (el: HTMLElement) => fireEvent.click(el);
+const safety = () => screen.getByRole("checkbox");
+const btn = (name: RegExp) => screen.getByRole("button", { name });
+function fixture() {
+  const executeJog = vi.fn(),
+    cancel = vi.fn();
+  const motion: PositionMotionControls = {
+    logs: [],
+    recordLog: vi.fn(),
+    reason: "",
+    homePositions: [],
+    jointRotationReason: "",
+    jointTargetsReason: "",
+    state: { label: "", phase: "idle", commandId: "", message: "" },
+    armed: false,
+    busy: false,
+    setArmed: vi.fn(),
+    execute: vi.fn(),
+    executeJoints: vi.fn(),
+    executeJoint: vi.fn(),
+    executeJog,
+    cancel,
+    gripper: {
+      supported: true,
+      available: true,
+      lower: 0,
+      upper: 0.02,
+      position: 0.008,
+      fresh: true,
+      message: "",
+    },
+  };
+  const at = performance.now();
+  function Panel() {
+    const [armed, setArmed] = useState(false);
+    return (
+      <JogPanel
+        active
+        motion={{ ...motion, armed, setArmed }}
+        pose={pose}
+        model={model}
+        jointAt={at}
+        controllerAt={at}
+        tcpLink="gripper_link"
+        controller={{ name: "arm", topic: "/arm/joint_trajectory", jointNames: names }}
+        jointState={{ name: names, position: [0, 0, 0, 0, 0, 0] }}
+      />
+    );
+  }
+  const view = render(<Panel />);
+  return { motion, executeJog, cancel, refresh: () => view.rerender(<Panel />) };
+}
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  localStorage.clear();
+});
+describe("快速点动", () => {
+  it("translates along the selected axes, rotates about TCP, rejects bad steps and checks base bounds", () => {
+    expect(jogTarget(pose, step, bounds).position[1]).toBeCloseTo(0.001);
+    expect(jogTarget(pose, { ...step, frame: "base" }, bounds).position[0]).toBeCloseTo(0.251);
+    const spin = { ...step, axis: "roll" as const, delta: Math.PI / 2 };
+    const target = jogTarget(pose, spin, bounds);
+    expect(target.position).toEqual(pose.position);
+    expect(target.orientation[1]).toBeCloseTo(0.5);
+    expect(jogTarget(pose, { ...spin, frame: "base" }, bounds).orientation[1]).toBeCloseTo(-0.5);
+    expect(() => jogTarget(pose, step, ["", "", "", "0", "", ""])).toThrow("超出");
+    expect(() => jogTarget(pose, step, ["3", "2", "", "", "", ""])).toThrow("无效");
+    expect(() => jogFinger(0.02, 0.001, 0, 0.02)).toThrow("标定");
+    expect(jogStepValue("180", true)).toBeNull();
+    for (const v of ["", "-1", "0", "0.001", "Infinity"]) expect(jogStepValue(v)).toBeNull();
+    expect(jogFresh(100, 99)).toBe(false);
+    expect(jogFresh(100, 1100)).toBe(false);
+  });
+  it("requires opt-in, applies independent times and steps without a second confirmation, never repeats", () => {
+    vi.useFakeTimers();
+    const { executeJog } = fixture();
+    const plan = vi
+      .spyOn(trajectory, "planTrajectory")
+      .mockReturnValue({ plan: { positionError: 0, orientationError: 0 } as trajectory.TrajectoryPlan });
+    expect(btn(/↑ 前/)).toBeDisabled();
+    click(safety());
+    click(within(screen.getByRole("group", { name: "TCP 步长" })).getByText("5"));
+    click(screen.getByText(/时间与目标/));
+    fireEvent.change(screen.getByLabelText(/规划上限/), { target: { value: "2" } });
+    fireEvent.change(screen.getByLabelText(/TCP 时长/), { target: { value: "1.5" } });
+    fireEvent.change(screen.getByLabelText(/夹爪时长/), { target: { value: "3" } });
+    fireEvent.click(btn(/↑ 前/), { detail: 2 });
+    expect(executeJog).not.toHaveBeenCalled();
+    click(btn(/↑ 前/));
+    expect(executeJog).toHaveBeenCalledWith(
+      { ...step, frame: "base", delta: 0.005 },
+      1.5,
+      expect.objectContaining({ position: [0.255, 0, 0.1] }),
+    );
+    click(btn(/^旋转$/));
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "tool" } });
+    click(btn(/Yaw \+/));
+    expect(executeJog).toHaveBeenLastCalledWith(
+      { ...step, axis: "yaw", delta: Math.PI / 180 },
+      1.5,
+      expect.objectContaining({ position: pose.position }),
+    );
+    click(within(screen.getByRole("group", { name: "夹爪步长" })).getByText("自定义"));
+    expect(btn(/闭合/)).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("自定义夹爪步长"), { target: { value: "0.25" } });
+    click(btn(/闭合/));
+    expect(executeJog).toHaveBeenLastCalledWith(
+      { ...step, frame: "base", axis: "gripper", delta: -0.00025 },
+      3,
+      0.00775,
+    );
+    plan.mockReturnValue({ error: "IK 未收敛" });
+    click(btn(/Pitch −/));
+    expect(screen.getByText("IK 未收敛")).toBeVisible();
+    expect(executeJog).toHaveBeenCalledTimes(3);
+    fireEvent.change(screen.getByLabelText(/规划上限/), { target: { value: "0" } });
+    expect(btn(/张开/)).toBeDisabled();
+    act(() => vi.advanceTimersByTime(1001));
+    expect(safety()).not.toBeChecked();
+    expect(btn(/Yaw −/)).toBeDisabled();
+  });
+  it("locks out stale gripper, invalid direction and busy actions, cancels on disarm", () => {
+    const { motion, executeJog, cancel, refresh } = fixture();
+    click(safety());
+    click(within(screen.getByRole("group", { name: "夹爪步长" })).getByText("10"));
+    click(btn(/闭合/));
+    expect(screen.getByText("夹爪超出标定行程")).toBeVisible();
+    expect(executeJog).not.toHaveBeenCalled();
+    motion.gripper!.fresh = false;
+    refresh();
+    expect(btn(/张开/)).toBeDisabled();
+    motion.busy = true;
+    motion.state = { commandId: "a", label: "X+", phase: "executing", message: "", jog: step };
+    refresh();
+    expect(btn(/↑ 前/)).toBeDisabled();
+    expect(btn(/停止点动/)).toBeEnabled();
+    click(safety());
+    expect(cancel).toHaveBeenCalledTimes(1);
+  });
+  it("shows signed settled measurements, reports missed steps and rejects unrelated snapshots", () => {
+    const sample = { ...step, actual: 0, error: 0.001, tolerance: 0.00025 };
+    expect(parseJogArrival(step, { ...sample, delta: -0.001 })).toBeUndefined();
+    expect(parseJogArrival(step, { ...sample, error: NaN })).toBeUndefined();
+    const info = {
+      state: "position" as const,
+      commandId: "id123",
+      phase: "failed" as const,
+      message: "失败",
+      label: "X",
+      jog: step,
+    };
+    const view = render(<MotionControlPanel info={{ ...info, jogArrival: sample }} />);
+    expect(screen.getByLabelText("运动控制")).toHaveTextContent("目标 1 mm · 实测 0 mm");
+    expect(screen.getByText(/未通过核验/)).toBeVisible();
+    view.rerender(<MotionControlPanel info={{ ...info, commandId: "id124" }} />);
+    expect(screen.getByText(/未取得停稳核验/)).toBeVisible();
+    expect(screen.queryByText(/实测 0/)).toBeNull();
+  });
+});

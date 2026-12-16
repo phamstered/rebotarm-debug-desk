@@ -2309,6 +2309,8 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
               active={appPage === "motion" && motionTab === "robot" && windowVisible}
               xml={urdf}
               jointState={jointState}
+              jointAt={messages[profile.jointStateTopic]?.lastAt}
+              controllerAt={controllerStateSample?.lastAt}
               bridge={bridge}
               tcpLink={profile.tcpLink}
               trajectoryController={positionMotion.busy && trajectoryController ? { ...trajectoryController, readinessError: "点位运动尚未结束，请先取消或等待完成" } : trajectoryController}

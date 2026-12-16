@@ -12,6 +12,7 @@
 #include "easy_debug_bridge/group_hold_core.hpp"
 #include "easy_debug_bridge/position_group_parser.hpp"
 #include "easy_debug_bridge/tcp_pose_model.hpp"
+#include "easy_debug_bridge/jog_core.hpp"
 #include <shape_msgs/msg/solid_primitive.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <rcl_interfaces/srv/get_parameters.hpp>
@@ -68,6 +69,22 @@ std::string tcp_arrival_json(const TcpArrival &value) {
       ",\"orientation_error_rad\":" + motion_number(value.orientation_error_rad) +
       ",\"position_tolerance_m\":" + motion_number(TcpArrival::position_tolerance_m) +
       ",\"orientation_tolerance_rad\":" + motion_number(TcpArrival::orientation_tolerance_rad) + "}";
+}
+JogStep read_jog(const Tree &request) {
+  const auto &field = request.get_child("jog");
+  if (request.count("jog") != 1 || field.size() != 4 || !field.data().empty())
+    throw std::runtime_error("jog 必须为完整点动对象");
+  for (const auto key : {"axis", "frame", "delta", "planning_time_s"})
+    if (field.count(key) != 1 || !field.get_child(key).empty()) throw std::runtime_error("点动字段无效或重复");
+  JogStep step{field.get<std::string>("axis"),field.get<std::string>("frame"),
+               field.get<double>("delta"),field.get<double>("planning_time_s"),{},0};
+  step.validate();
+  return step;
+}
+std::string jog_json(const JogStep &step, const JogMeasurement &value) {
+  return "{\"axis\":" + quote(step.axis) + ",\"frame\":" + quote(step.frame) +
+      ",\"delta\":" + motion_number(step.delta) + ",\"actual\":" + motion_number(value.actual) +
+      ",\"error\":" + motion_number(value.error) + ",\"tolerance\":" + motion_number(value.tolerance) + "}";
 }
 TcpPose read_tcp_pose(const Tree &request) {
   const auto &field = request.get_child("tcp_pose");
@@ -134,6 +151,8 @@ struct PositionMotion::Impl {
     std::optional<std::vector<MotionArrivalError>> arrival_errors;
     bool execution_accepted{false};
     std::optional<TcpArrival> tcp_arrival;
+    std::optional<JogStep> jog;
+    std::optional<JogMeasurement> jog_arrival;
     GroupHoldRecovery hold_recovery;
     std::optional<GroupHoldFailure> hold_failure;
     size_t capture_index{};
@@ -244,6 +263,7 @@ struct PositionMotion::Impl {
     return "{\"op\":\"position_motion\",\"command_id\":" + quote(m.id) + ",\"label\":" + quote(m.label) +
         ",\"motion_phase\":" + quote(m.phase) + ",\"message\":" + quote(m.message) + ",\"code\":" + std::to_string(m.code) +
         ",\"position_error_check_enforced\":" + (m.no_motion ? "true" : "false") + (m.arrival_errors ? ",\"arrival_errors\":" + motion_arrival_json(*m.arrival_errors) : "") +
+        (m.jog && m.jog_arrival ? ",\"jog_arrival\":" + jog_json(*m.jog,*m.jog_arrival) : "") +
         (m.tcp_arrival ? ",\"tcp_arrival\":" + tcp_arrival_json(*m.tcp_arrival) : "") +
         (m.hold_failure ? ",\"hold_failure\":" + group_hold_failure_json(*m.hold_failure) : "") +
         ",\"recommended_duration_s\":" + std::to_string(m.recommended_duration) + ",\"elapsed_s\":" + std::to_string(std::chrono::duration<double>(Clock::now()-m.started).count()) + group_fields + (m.group && !m.group->last_capture.empty() ? ",\"capture_result\":" + m.group->last_capture : "") + "}";
@@ -599,13 +619,28 @@ struct PositionMotion::Impl {
     m->plan_only = bool(group) || duration > 0 || has_gripper || bool(pose_field) ||
         (drive.drive.have && drive.drive.runtime.managed);
     m->tcp = bool(pose_field); m->tcp_model = std::move(pose_model); m->tcp_target = pose_target;
+    if (r.data.count("jog")) {
+      auto step = read_jog(r.data);
+      if (group || duration <= 0 || (step.gripper() ? (has_arm || !joint_targets || edits.size()!=1) : (!m->tcp || has_gripper)))
+        throw std::runtime_error("点动只允许带时长的独立 TCP 或夹爪目标");
+      if (step.gripper()) {
+        step.finger = actual.back();
+        step.check_start({}, target.back()-step.delta);
+      } else {
+        step.start = tcp_forward_pose(m->tcp_model,ordered_arm_values(joints.name,joints.position));
+        auto expected = step;
+        expected.start = step.expected();
+        expected.check_start(m->tcp_target,0);
+      }
+      m->jog = step;
+    }
     if (m->plan_only && !execute_action->action_server_is_ready()) throw std::runtime_error("MoveIt /execute_trajectory 未启动");
     if (group && current && current->group == group) m->lease_at = current->lease_at;
     current = m; in_motion.store(true);
     if (!group || group->timeline.index == 0) { seen.emplace_back(id, r.owner); if (seen.size() > 256) seen.pop_front(); }
     Group::Goal goal;
     goal.request.group_name = has_gripper ? (has_arm ? "arm_with_gripper" : "gripper") : "arm"; goal.request.pipeline_id = "ompl";
-    goal.request.allowed_planning_time = 5; goal.request.num_planning_attempts = 1;
+    goal.request.allowed_planning_time = m->jog ? m->jog->planning_s : 5; goal.request.num_planning_attempts = 1;
     goal.request.max_velocity_scaling_factor = 1.0; goal.request.max_acceleration_scaling_factor = 1.0;
     goal.request.start_state.is_diff = true;
     goal.request.start_state.joint_state.name = arm_motion_joints();
@@ -625,7 +660,8 @@ struct PositionMotion::Impl {
       shape_msgs::msg::SolidPrimitive sphere;
       const auto actual_tcp = tcp_forward_pose(m->tcp_model, ordered_arm_values(joints.name, joints.position));
       sphere.type = shape_msgs::msg::SolidPrimitive::SPHERE;
-      sphere.dimensions = {tcp_planning_position_radius(tcp_pose_position_error(actual_tcp,m->tcp_target))};
+      sphere.dimensions = {m->jog ? (m->jog->rotation() ? .0005 : m->jog->tolerance()*.5)
+                                  : tcp_planning_position_radius(tcp_pose_position_error(actual_tcp,m->tcp_target))};
       geometry_msgs::msg::Pose region;
       region.position.x = tip.position[0]; region.position.y = tip.position[1]; region.position.z = tip.position[2];
       region.orientation.w = 1;
@@ -636,14 +672,15 @@ struct PositionMotion::Impl {
       orientation.header.frame_id = m->tcp_model.root_link; orientation.link_name = m->tcp_model.arm_tip_link;
       orientation.orientation.x = tip.orientation[0]; orientation.orientation.y = tip.orientation[1];
       orientation.orientation.z = tip.orientation[2]; orientation.orientation.w = tip.orientation[3];
-      orientation.absolute_x_axis_tolerance = orientation.absolute_y_axis_tolerance = orientation.absolute_z_axis_tolerance = .005;
+      orientation.absolute_x_axis_tolerance = orientation.absolute_y_axis_tolerance = orientation.absolute_z_axis_tolerance =
+          m->jog && m->jog->rotation() ? m->jog->tolerance()*.25 : .005;
       orientation.parameterization = moveit_msgs::msg::OrientationConstraint::ROTATION_VECTOR; orientation.weight = 1;
       constraints.orientation_constraints.push_back(orientation);
     }
     for (size_t i = 0; i < motion_model.joint_names.size(); ++i) {
       if (m->tcp && motion_model.joint_names[i] != gripper_motion_joint()) continue;
       moveit_msgs::msg::JointConstraint c; c.joint_name = motion_model.joint_names[i]; c.position = target[i];
-      c.tolerance_above = c.tolerance_below = motion_goal_tolerance(c.joint_name); c.weight = 1; constraints.joint_constraints.push_back(c);
+      c.tolerance_above = c.tolerance_below = m->jog ? m->jog->tolerance()*.5 : motion_goal_tolerance(c.joint_name); c.weight = 1; constraints.joint_constraints.push_back(c);
       const bool group_gripper_hold = group && group->spec.uses_gripper && c.joint_name == gripper_motion_joint() &&
           !group->spec.steps.at(group->timeline.index).gripper_position;
       if (group_gripper_hold || ((joint_targets || rotation_joint) && std::none_of(edits.begin(), edits.end(),
@@ -804,6 +841,7 @@ struct PositionMotion::Impl {
     }
     if (points.size() == 1) {
       m->validation_stage = "no_motion_goal";
+      if (m->jog) throw std::runtime_error("点动未产生有效位移，未下发轨迹");
       const auto actual = measured(m->model, false, &m->calibration);
       if (m->tcp || !valid_gripper_no_motion_plan(points.front(), m->model, m->target, actual))
         throw std::runtime_error("单点规划不满足已到位夹爪核验条件；未下发轨迹 target=" + numbers(m->target) + " actual=" + numbers(actual));
@@ -854,6 +892,10 @@ struct PositionMotion::Impl {
     if (m->tcp) {
       const std::vector<double> arm_goal(points.back().positions.begin(), points.back().positions.begin() + 6);
       const auto final_pose = tcp_forward_pose(m->tcp_model, arm_goal);
+      if (m->jog) {
+        m->jog->check_start(tcp_forward_pose(m->tcp_model,actual),0);
+        if (!m->jog->measure(final_pose,0).passed()) throw std::runtime_error("规划 TCP 点动增量超差，未执行");
+      }
       const auto planned = tcp_arrival_error(final_pose, m->tcp_target);
       if (!planned.reached())
         throw std::runtime_error("MoveIt 轨迹终点未满足 TCP 位置/姿态目标，未执行 position_error_m=" +
@@ -861,6 +903,10 @@ struct PositionMotion::Impl {
             " orientation_error_rad=" + motion_number(planned.orientation_error_rad) +
             " orientation_tolerance_rad=" + motion_number(TcpArrival::orientation_tolerance_rad));
       m->target = points.back().positions;
+    }
+    if (m->jog && m->jog->gripper()) {
+      m->jog->check_start({},actual.back());
+      if (!m->jog->measure({},points.back().positions.back()).passed()) throw std::runtime_error("规划夹爪点动增量超差，未执行");
     }
     m->validation_stage = "held_axes";
     for (const auto &point : points) for (const auto i : m->held_axes)
@@ -1316,7 +1362,7 @@ struct PositionMotion::Impl {
       const auto after = r.data.get<std::string>("motion_log_session", "") == log_session ? r.data.get<uint64_t>("motion_log_after", 0) : 0;
       r.send("{\"op\":\"position_motion_info\",\"request_id\":" + quote(r.data.get<std::string>("request_id", "")) +
           ",\"available\":" + (reason.empty() ? "true" : "false") + ",\"message\":" + quote(reason) +
-          ",\"joint_rotation_supported\":true,\"joint_targets_supported\":true,\"motion_duration_supported\":true,\"tcp_pose_supported\":true,\"motion_group_supported\":true,\"motion_capture_supported\":true" +
+          ",\"joint_rotation_supported\":true,\"joint_targets_supported\":true,\"motion_duration_supported\":true,\"tcp_pose_supported\":true,\"jog_supported\":true,\"motion_group_supported\":true,\"motion_capture_supported\":true" +
           ",\"position_error_check_enforced\":false" +
           ",\"trajectory_drive\":" + drive_registry->snapshot().json() +
           ",\"motion_duration_message\":" + quote(execute_action->action_server_is_ready() ? "" : "MoveIt /execute_trajectory 未启动") +
@@ -1427,12 +1473,15 @@ struct PositionMotion::Impl {
       const bool stopped = motion_stopped(m->model.joint_names, velocity) && motion_stopped(arm_motion_joints(), ordered_arm_values(joints.name, joints.velocity)) &&
           (!(m->group && m->group->spec.uses_gripper) || motion_stopped({gripper_motion_joint()}, {calibrated_gripper_value(joints.name, joints.velocity, m->calibration, true)}));
       std::optional<TcpArrival> measured_tcp;
+      std::optional<JogMeasurement> measured_jog;
+      if (m->jog && m->jog->gripper()) measured_jog = m->jog->measure({},actual.back());
       if (m->tcp) {
         const auto measured_pose = tcp_forward_pose(m->tcp_model, ordered_arm_values(joints.name, joints.position));
         measured_tcp = tcp_arrival_error(measured_pose, m->tcp_target);
+        if (m->jog) measured_jog = m->jog->measure(measured_pose,0);
       }
       const bool pose_reached = !measured_tcp || measured_tcp->reached();
-      const bool reached = stopped && pose_reached && (!m->no_motion || gripper_no_motion_reached(m->model, m->target, actual)) && motion_completion_stopped(m->model.joint_names, actual, velocity);
+      const bool reached = stopped && pose_reached && (!measured_jog || measured_jog->passed()) && (!m->no_motion || gripper_no_motion_reached(m->model, m->target, actual)) && motion_completion_stopped(m->model.joint_names, actual, velocity);
       const auto stop_drive = drive_registry->snapshot();
       const bool held_after_cancel = !(m->cancel_requested || m->failed_result) || !m->drive_managed || !m->execution_sent ||
           (m->explicit_disable ? stop_drive.firmware.fresh(stop_drive.at) && stop_drive.firmware.status.disabled() && hardware.mode == 3 :
@@ -1449,6 +1498,14 @@ struct PositionMotion::Impl {
             }
             update(m, m->group->timeline.phase == "paused" ? "paused" : "waiting", m->group->timeline.phase == "paused" ? "动作组已在停稳边界暂停，保留运动锁" : "本项 Action 成功且已停稳，正在停留（关节目标误差仅诊断）");
             return;
+          }
+          if (measured_jog && m->execution_accepted && clock_snapshot().generation == m->clock_generation &&
+              stop_drive.identity() == m->drive_identity) {
+            m->jog_arrival = measured_jog;
+            if (m->failed_result && !m->cancel_requested && !measured_jog->passed()) {
+              update(m, "failed", "已停稳，点动增量未达标", true, measured_tcp);
+              return;
+            }
           }
           update(m, m->group && m->group->failed ? "failed" : m->cancel_requested ? "canceled" : m->failed_result ? "failed" : "succeeded",
             m->group && m->group->failed ? "动作组失败，后续步骤未执行；" + m->message + "；已确认停稳" : m->cancel_requested ? "已取消且确认关节停稳" : m->failed_result ? (m->no_motion ? "夹爪无运动核验未通过，已确认停稳" : m->code == 1 ? "执行已结束但未满足 TCP 位姿精度，已确认停稳" : "MoveIt 失败（error_code=" + moveit_error_label(m->code) + "），已确认停稳") : (m->no_motion ? "夹爪已在目标容差内并连续停稳 200 ms，未下发轨迹" : m->tcp ? "已到达 TCP 位姿（位置误差 ≤5 mm、姿态误差 ≤0.02 rad，已停稳）" : "Action 成功且已停稳（关节目标误差仅诊断）"),

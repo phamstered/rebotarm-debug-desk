@@ -531,11 +531,23 @@ MoveIt 编译依赖缺失时 info 返回 unavailable，move/cancel 返回明确�
 - `position` 为精确三个有限米值；`orientation` 为四个有限 xyzw 值，四元数范数与 1 差不超过 1e-3，再在服务端归一化。零四元数、重复/未知字段、错误数组长度拒绝。
 - `frame_id` 必须是当前 URDF 根 link；`tcp_link` 必须在完整 joint1–joint6 链之后、仅通过 fixed joint 连接，或为 joint6 子 link。可动手指、mimic link 目标、未知/循环/断开的模型均拒绝；不提供任意 TF/命令入口。
 - `tcp_pose` 不能与任何 `home`（包括 false）、`positions`、`joint_targets`、`joint_name`、`joint_position` 字段混用。可附带现有 `gripper_position`（m）与 `motion_duration_s`；省略夹爪保持当前，省略时长先采用 MoveIt 推荐时长，样条动态超限时按自动执行时长规则延长并复验。
-- Bridge 将 TCP fixed 偏移转换为机械臂求解器 tip 的位置与姿态约束，位置球半径 3 mm、旋转向量分量容差 0.005 rad。夹爪存在时附带独立 JointConstraint；其模型、标定、接口与硬件门禁不变。
+- Bridge 将 TCP fixed 偏移转换为机械臂求解器 tip 的位置与姿态约束，普通目标位置球半径按距离的 25% 取 0.1–3 mm（原地旋转为 3 mm），旋转向量分量容差 0.005 rad。平移点动的位置球半径为增量门槛的一半，旋转点动使用 0.5 mm 位置球和角度门槛四分之一的分量容差。夹爪存在时附带独立 JointConstraint；其模型、标定、接口与硬件门禁不变。
 - Pose 始终 plan-only；执行前核对关节集合、限位、全段时序/速度/加速度、实测起点及 FK 终点（TCP 位置 ≤5 mm、姿态最短角 ≤0.02 rad）。姿态被规划器忽略时，即使 Action success 也拒绝 ExecuteTrajectory。
 - Action 结果、取消和心跳沿用点位协议。实测 TCP 位姿仍须达标、所有受控轴停稳持续 200 ms 才成功。Bridge 不再额外检查计划关节最终位置误差是否达标。TCP 位置或姿态任一超差均报告失败。MoveIt 的关节空间路径不保证笛卡尔直线或逐点跟随鼠标。
 - TCP 的 ExecuteTrajectory 已受理并确认停稳后，终态 `position_motion` 事件可在 `arrival_errors` 同级携带 `tcp_arrival`。该对象包含四个有限非负数，分别为目标与同一帧实测 FK 的位置距离 `position_error_m`（m）、姿态最短角 `orientation_error_rad`（rad），以及核验所用的 `position_tolerance_m`（0.005）和 `orientation_tolerance_rad`（0.02）。等于门槛视为达标。位置与姿态均达标也不能替代 Action 结果。
 - TCP 的 `arrival_errors` 以实际受理的规划终点为目标，`position_tolerance` 仅为诊断参考值，不代表 JTC 当前配置。规划拒绝、未执行、无有效反馈或会话已变更时不提供 TCP 位姿快照。查询终态返回当时的快照。客户端兼容不带 `tcp_arrival` 的旧消息，不将缺失值视为零或用当前关节状态补算。
+
+### 快速点动增量与停稳快照
+
+`position_motion_info.jog_supported=true` 时允许在 `position_move` 中附加 `jog`。保留原有命令 ID、`confirmation: "ARMED"`、正数 `motion_duration_s` 和目标。缺少能力时禁用点动。未带 `jog` 的旧请求保持 5 秒规划上限。
+
+```json
+{"axis":"yaw","frame":"tool","delta":0.08726646259971647,"planning_time_s":5}
+```
+
+- 以上为 `jog` 对象，四项必填，不接受未知或重复字段。规划预算为有限正秒数，最大 120。执行时长单独指定。轴 `x/y/z` 的增量为 m，`roll/pitch/yaw` 为 rad（绝对值小于 π），均搭配单独的 `tcp_pose`。轴方向为 `base` 或起点的 `tool`，位置和四元数目标仍以基座表示。夹爪轴 `gripper` 固定 `frame=base`，按单指行程 m 增减，仅搭配夹爪单轴 `joint_targets`。增量须有限且非零。
+- Bridge 从新鲜实测起点独立推算相对目标并核对客户端绝对目标，执行前再次检查起点与规划终点。单点无运动计划不用于点动。原有硬件、规划、限幅和停稳条件继续生效。
+- 执行已受理且停稳、时钟和驱动身份有效时，终态 `position_motion.jog_arrival` 返回 `axis,frame,delta,actual,error,tolerance`。单位同 delta。actual 为实测前后位移投影、四元数相对转动绕目标轴的有符号角，或单指行程差。error 为三维位移向量误差的模、目标与实测姿态最短角，或行程增量绝对误差。tolerance 为增量绝对值的 25%，平移最多 0.005 m，旋转最多 0.02 rad，夹爪最多 0.0005 m。超限不能成功。停止失败、未执行、无有效终态快照时不得推算通过。客户端只使用当前命令匹配的快照，`elapsed_s` 是从请求受理开始的总耗时。
 
 ## 时钟同步健康
 
@@ -655,7 +667,7 @@ Action ID 为至多 128 字节的 ASCII 字母、数字、下划线或连字符�
 
 `RgbTargetState` in preview/RCT1 optionally includes `diagnostic` and `handoff_reason` strings. `diagnostic` describes the last depth evaluation (capture stamps, pairing delta, valid samples/fraction and surface height error where available); `handoff_reason` retains the first RGB fallback cause and capture-time distance. They do not authorize motion. `pick_guard` logs the rejected observation or observation exception before cancellation.
 
-A successful single-point gripper-only MoveIt plan can enter `verifying` without ExecuteTrajectory (`plan_no_motion`). The zero-time stationary point and fresh measured position must both satisfy the requested 0.5 mm goal tolerance and calibrated bounds. Completion requires that position tolerance and whole-arm stopped feedback hold for 200 ms after verification starts. Existing health, freshness, lease and cancellation checks apply; other single-point plans remain invalid. Its motion event reports `position_error_check_enforced=true` and a 0.0005 m arrival tolerance. No synthetic Action success or motor command is emitted.
+Outside jog mode, a successful single-point gripper-only MoveIt plan can enter `verifying` without ExecuteTrajectory (`plan_no_motion`). The zero-time stationary point and fresh measured position must both satisfy the requested 0.5 mm goal tolerance and calibrated bounds. Completion requires that position tolerance and whole-arm stopped feedback hold for 200 ms after verification starts. Existing health, freshness, lease and cancellation checks apply; other single-point plans remain invalid. Its motion event reports `position_error_check_enforced=true` and a 0.0005 m arrival tolerance. No synthetic Action success or motor command is emitted.
 
 `waiting` / `recovering` 必须同时令 `identity_valid=false`、`metric_ready=false`。500 ms 过期撤销运动资格，最多 2 秒短时窗口保留 UUID；服务端仅在任务空闲和新鲜健康反馈证明停稳 200 ms 后进行连续多帧核验。恢复只更新观测，不重启已取消的任务。`rgb_tracking` 是 Motion 诊断事件，记录帧龄/源时间/序号、TF 和深度最近等待耗时、CV 耗时、阶段及原因；每秒或状态变化时输出。RCT1 仍最高 10 Hz，内部跟踪最高 30 Hz。
 

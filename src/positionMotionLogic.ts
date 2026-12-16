@@ -1,3 +1,4 @@
+import { jogLabel, parseJogArrival, validJog } from "./jogLogic";
 import { terminalPublish } from "./terminalLogLogic";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { bridgeReceivedAt } from "./nativeBridgeLogic";
@@ -5,7 +6,7 @@ import { nativeDesktop } from "./nativeWorkspaceLogic";
 import { useNativeTaskSnapshot } from "./nativeTaskSnapshotLogic";
 import { controlTaskReason } from "./controlStateLogic";
 import type { BridgeClient } from "./bridge";
-import type { BridgeEnvelope, TrajectoryDriveStatus, MotionArrivalError, MotionHoldFailure, MotionLogEntry, MotionTcpArrival, TcpPose } from "./types";
+import type { JogStep, JogArrival, BridgeEnvelope, TrajectoryDriveStatus, MotionArrivalError, MotionHoldFailure, MotionLogEntry, MotionTcpArrival, TcpPose } from "./types";
 import { parseMotionArrivalErrors, parseMotionHoldFailure, parseMotionTcpArrival } from "./motionFeedbackLogic";
 import type { CustomPosition } from "./positionLogic";
 import { ARM_JOINT_NAMES, GRIPPER_JOINT_NAME } from "./positionLogic";
@@ -15,7 +16,7 @@ import { validateMotionGroup, groupDeviceReason, type MotionGroup } from "./moti
 export type PositionMotionPhase = "idle" | "validating" | "planning" | "executing" | "verifying" | "waiting" | "paused" | "canceling" | "stopping" | "stop_failed" | "succeeded" | "failed" | "canceled";
 export type MotionGroupProgress = { id: string; index: number; count: number; phase: "preparing" | "moving" | "holding" | "paused"; elapsed: number; stepLabel?: string };
 export type MotionCaptureResult = { id: string; name: string; path: string; imageStamp: number; jointStamp: number; thumbnail?: string };
-export type PositionMotionState = { commandId: string; label: string; phase: PositionMotionPhase; message: string; code?: number; recommendedDuration?: number; group?: MotionGroupProgress; capture?: MotionCaptureResult; arrivalErrors?: MotionArrivalError[]; holdFailure?: MotionHoldFailure; positionErrorCheckEnforced?: boolean; tcpGoal?: boolean; tcpArrival?: MotionTcpArrival };
+export type PositionMotionState = { jog?: JogStep; jogArrival?: JogArrival; elapsed?: number; commandId: string; label: string; phase: PositionMotionPhase; message: string; code?: number; recommendedDuration?: number; group?: MotionGroupProgress; capture?: MotionCaptureResult; arrivalErrors?: MotionArrivalError[]; holdFailure?: MotionHoldFailure; positionErrorCheckEnforced?: boolean; tcpGoal?: boolean; tcpArrival?: MotionTcpArrival };
 export const positionMotionBusy = (phase: PositionMotionPhase) => !["idle", "succeeded", "failed", "canceled"].includes(phase);
 export type PositionMotionControls = {
   trajectoryDrive?: TrajectoryDriveStatus;
@@ -33,6 +34,8 @@ export type PositionMotionControls = {
   executeJoint(jointName: string, position: number): Promise<void>;
   jointTargetsReason: string;
   executeJoints(targets: Record<string, number>, duration: number): Promise<void>;
+  jogReason?: string;
+  executeJog?(step: JogStep, duration: number, target: TcpPose | number): Promise<void>;
   tcpPoseReason?: string;
   executeTcpPose?(pose: TcpPose, duration?: number, gripperPosition?: number): Promise<void>;
   groupReason?: string;
@@ -66,7 +69,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
     setLogs((value) => [...value, entry].slice(-5000));
   }, [logContext]);
   const [state, setState] = useState<PositionMotionState>(idle);
-  const initialInfo = { trajectoryDrive: undefined as TrajectoryDriveStatus | undefined, available: false, message: "等待 MoveIt 状态", home: [] as number[], busy: false, tcpPose: false, jointRotation: false, jointTargets: false, duration: false, group: false, capture: false, durationMessage: "", gripper: { supported: false, available: false, message: "当前 Bridge 不支持夹爪，请更新 Bridge", lower: 0, upper: 0, position: undefined as number | undefined, fresh: false } };
+  const initialInfo = { trajectoryDrive: undefined as TrajectoryDriveStatus | undefined, available: false, message: "等待 MoveIt 状态", home: [] as number[], busy: false, jog: false, tcpPose: false, jointRotation: false, jointTargets: false, duration: false, group: false, capture: false, durationMessage: "", gripper: { supported: false, available: false, message: "当前 Bridge 不支持夹爪，请更新 Bridge", lower: 0, upper: 0, position: undefined as number | undefined, fresh: false } };
   const [info, setInfo] = useState(initialInfo);
   const [armed, setArmed] = useState(false);
   const generation = useRef(0);
@@ -175,7 +178,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
         }, remaining);
         const home = Array.isArray(reply.home_positions) && reply.home_positions.length === 6 && reply.home_positions.every(Number.isFinite) ? reply.home_positions : [];
         setInfo({ trajectoryDrive, available: reply.available === true, message: reply.message || "", home, busy: reply.busy === true,
-          tcpPose: reply.tcp_pose_supported === true, jointRotation: reply.joint_rotation_supported === true, jointTargets: reply.joint_targets_supported === true, duration: reply.motion_duration_supported === true, group: reply.motion_group_supported === true, capture: reply.motion_capture_supported === true, durationMessage: reply.motion_duration_message || "",
+          jog: reply.jog_supported === true, tcpPose: reply.tcp_pose_supported === true, jointRotation: reply.joint_rotation_supported === true, jointTargets: reply.joint_targets_supported === true, duration: reply.motion_duration_supported === true, group: reply.motion_group_supported === true, capture: reply.motion_capture_supported === true, durationMessage: reply.motion_duration_message || "",
           gripper: { supported: reply.gripper_supported === true && reply.gripper_joint_name === GRIPPER_JOINT_NAME,
             available: reply.gripper_supported === true && reply.gripper_joint_name === GRIPPER_JOINT_NAME && reply.gripper_available === true && gripperFresh &&
               Number.isFinite(reply.gripper_lower) && Number.isFinite(reply.gripper_upper) && reply.gripper_lower! < reply.gripper_upper!,
@@ -239,7 +242,9 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
       const tcpArrival = terminal ? parseMotionTcpArrival(message.tcp_arrival) : undefined;
       const arrivalErrors = parseMotionArrivalErrors(message.arrival_errors);
       setState((previous) => ({
-        capture: capture ?? previous.capture, commandId: eventId, label: message.label || "位置", phase,
+        capture: capture ?? previous.capture, commandId: eventId, label: previous.jog ? previous.label : message.label || "位置", phase,
+        jog: previous.jog, jogArrival: terminal && previous.jog ? parseJogArrival(previous.jog, message.jog_arrival) : undefined,
+        elapsed: Number.isFinite(message.elapsed_s) && message.elapsed_s! >= 0 ? message.elapsed_s : undefined,
         message: message.message || "", code: message.code, recommendedDuration: message.recommended_duration_s,
         group: group ?? (expected ? previous.group : undefined), arrivalErrors,
         tcpGoal: previous.tcpGoal, tcpArrival: previous.tcpGoal ? tcpArrival : undefined,
@@ -256,7 +261,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
     return () => { generation.current++; abort.abort(); releaseGripper(); window.clearInterval(timer); if (driveExpiry !== undefined) window.clearTimeout(driveExpiry); if (gripperExpiry !== undefined) window.clearTimeout(gripperExpiry); if (liveExpiry !== undefined) window.clearTimeout(liveExpiry); off(); };
   }, [bridge, connected, profileKey]);
 
-  async function execute(position: CustomPosition | "home" | { kind: "joint"; jointName: string; position: number } | { kind: "joints"; targets: Record<string, number>; duration: number } | { kind: "tcp"; pose: TcpPose; duration?: number; gripperPosition?: number } | { kind: "group"; group: MotionGroup }) {
+  async function execute(position: CustomPosition | "home" | { kind: "joint"; jointName: string; position: number } | { kind: "joints"; jog?: JogStep; targets: Record<string, number>; duration: number } | { kind: "tcp"; jog?: JogStep; pose: TcpPose; duration?: number; gripperPosition?: number } | { kind: "group"; group: MotionGroup }) {
     const value = context.current;
     if (locked.current || value.info.busy) { recordLog("rejected", "已有运动任务，未重复下发", "warn"); return; }
     const groupInput = typeof position === "object" && "kind" in position && position.kind === "group" ? position.group : undefined;
@@ -270,12 +275,15 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
     const group = groupInput ? cloneMotionGroup(groupInput) : null;
     const initialGroup: MotionGroupProgress | undefined = group ? { id: group.id, index: 0, count: group.steps.length, phase: "preparing", elapsed: 0, stepLabel: group.steps[0].positionName } : undefined;
     const saved = typeof position === "object" && !("kind" in position) ? position : null;
-    const label = group ? group.name : joint ? joint.jointName === GRIPPER_JOINT_NAME ? `夹爪（joint7） → ${(joint.position * 1000).toFixed(2)} mm` : `${joint.jointName} → ${(joint.position * 180 / Math.PI).toFixed(2)}°` : multi ? `关节联合调整 · ${multi.duration} s` : tcp ? "TCP 位姿目标" : saved?.name ?? "HOME";
+    const jog = tcp?.jog ?? multi?.jog;
+    const label = jog ? jogLabel(jog) : group ? group.name : joint ? joint.jointName === GRIPPER_JOINT_NAME ? `夹爪（joint7） → ${(joint.position * 1000).toFixed(2)} mm` : `${joint.jointName} → ${(joint.position * 180 / Math.PI).toFixed(2)}°` : multi ? `关节联合调整 · ${multi.duration} s` : tcp ? "TCP 位姿目标" : saved?.name ?? "HOME";
     const fail = (message: string) => {
       recordLog("rejected", `${label} · ${message}`, "error");
       setState({ ...idle, commandId: group ? crypto.randomUUID() : "", label, phase: "failed", message, group: initialGroup });
     };
     const block = !value.connected ? "请先连接 Jetson" : value.localBlock || (!value.info.available ? value.info.message : "") ||
+      (jog && (!value.info.jog || !value.info.available) ? "快速点动不可用，请检查 Bridge 版本及状态" : "") ||
+      (jog && (!validJog(jog) || (jog.axis === "gripper") !== !!multi) ? "点动参数无效" : "") ||
       (tcp && !value.info.tcpPose ? "当前 Bridge 不支持 TCP 位姿规划，请更新 Bridge" : "") ||
       (tcp && tcp.duration !== undefined && (!value.info.duration || value.info.durationMessage) ? value.info.durationMessage || "当前 Bridge 不支持指定位姿运动时长" : "") ||
       (joint && !value.info.jointRotation ? "当前 Bridge 不支持单关节旋转，请更新 Bridge" : "") ||
@@ -320,14 +328,14 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
     locked.current = true; active.current = id;
     groupAction.current = false; setGroupActionBusy(false);
     activeGroup.current = group;
-    setState({ commandId: id, label, phase: "validating", message: "正在校验执行条件…", group: initialGroup, tcpGoal: !!tcp });
+    setState({ commandId: id, label, jog, phase: "validating", message: "正在校验执行条件…", group: initialGroup, tcpGoal: !!tcp });
     try {
       const reply = await bridge.request({
         op: group ? "position_group_start" : "position_move", command_id: id, label, confirmation: "ARMED",
         group_id: group?.id, preparation_duration_s: group?.preparationDuration,
         steps: group?.steps.map((step) => ({ id: step.id, label: step.positionName, positions: [...step.positions], gripper_position: step.gripperPosition, motion_duration_s: step.duration, hold_duration_s: step.hold,
           captures: group.actions?.some(a => a.afterStepId === step.id) ? group.actions.filter(a => a.afterStepId === step.id).map(a => ({ id: a.id, label: a.name, type: a.type, topic: a.topic, timeout_s: a.timeout })) : undefined })),
-        tcp_pose: tcp ? { ...tcp.pose, position: [...tcp.pose.position], orientation: [...tcp.pose.orientation] } : undefined,
+        jog, tcp_pose: tcp ? { ...tcp.pose, position: [...tcp.pose.position], orientation: [...tcp.pose.orientation] } : undefined,
         gripper_position: tcp?.gripperPosition ?? saved?.gripperPosition,
         home: tcp || group ? undefined : position === "home", positions: saved ? [...saved.positions] : undefined,
         joint_name: joint?.jointName, joint_position: joint?.position,
@@ -339,7 +347,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
         locked.current = false;
         active.current = ""; activeGroup.current = null;
         recordLog("rejected", reply.message || "未通过执行校验", "error", id);
-        setState({ commandId: id, label, phase: "failed", message: reply.message || "未通过执行校验", group: initialGroup });
+        setState({ commandId: id, label, jog, phase: "failed", message: reply.message || "未通过执行校验", group: initialGroup });
         return;
       }
       if (reply.op !== ack && reply.op !== "position_motion") throw new Error("Bridge 未确认运动");
@@ -396,6 +404,10 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
       (!info.jointRotation ? "当前 Bridge 不支持单关节旋转，请更新 Bridge" : ""),
     jointTargetsReason: !connected ? "请先连接 Jetson" : localBlock || (!info.available ? info.message : "") ||
       (!info.jointTargets || !info.duration ? "当前 Bridge 不支持联合关节及指定时长，请更新 Bridge" : "") || info.durationMessage,
+    jogReason: !info.jog || !info.duration ? "当前 Bridge 不支持快速点动，请更新 Bridge" : info.durationMessage,
+    executeJog: (jog, duration, target) => typeof target === "number"
+      ? execute({kind:"joints", jog, duration, targets:{[GRIPPER_JOINT_NAME]:target}})
+      : execute({kind:"tcp", jog, duration, pose:target}),
     tcpPoseReason: !connected ? "请先连接 Jetson" : localBlock || (!info.available ? info.message : "") || (!info.tcpPose ? "当前 Bridge 不支持 TCP 位姿规划，请更新 Bridge" : ""),
     groupReason: !connected ? "请先连接 Jetson" : localBlock || (!info.available ? info.message : "") || (!info.group || !info.duration ? "当前 Bridge 不支持动作组，请更新 Bridge" : "") || info.durationMessage,
     groupActionBusy, captureSupported: info.capture,
