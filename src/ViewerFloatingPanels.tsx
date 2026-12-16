@@ -8,7 +8,8 @@ import { boundViewerPanel, defaultViewerPanel, FLOATING_HEADER_HEIGHT, loadViewe
 const titles = { status: "运动控制", rgbd: "时钟同步 / RGBD", controls: "TCP / 关节操作" };
 const labels = { status: "运动状态面板", rgbd: "RGBD 面板", controls: "Robot View 操作面板" };
 
-export function ViewerFloatingPanels({ error, leading, children, rgbd, rgbPreview, revealControls = 0 }: {
+export function ViewerFloatingPanels({ error, leading, children, rgbd, rgbPreview, jogCommand, revealControls = 0 }: {
+  jogCommand?: string;
   revealControls?: number;
   error: string; leading?: ReactNode; children: ReactNode; rgbd?: ReactNode; rgbPreview?: ReactNode;
 }) {
@@ -20,6 +21,11 @@ export function ViewerFloatingPanels({ error, leading, children, rgbd, rgbPrevie
   const [bounds, setBounds] = useState<ViewerBounds>({ width: 1000, height: 600 });
   const [order, setOrder] = useState<ViewerPanelId[]>([...panelIds]);
   const host = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!jogCommand) return;
+    setSaved(old => ({ ...old, status: { ...boundViewerPanel(old.status ?? defaultViewerPanel("status",bounds),bounds), collapsed:false } }));
+    host.current?.querySelector(".viewer-floating-status .viewer-floating-body")?.scrollTo?.(0,0);
+  }, [jogCommand]);
   const cleanup = useRef<(() => void) | null>(null);
   const previousReset = useRef(layout?.resetVersion);
   const active = layout?.active ?? true;

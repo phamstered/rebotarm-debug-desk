@@ -197,6 +197,9 @@ export type TrajectoryPoint = {
   time_from_start: number;
 };
 
+export type JogAxis = "x" | "y" | "z" | "roll" | "pitch" | "yaw" | "gripper";
+export type JogStep = { axis: JogAxis; frame: "base" | "tool"; delta: number; planning_time_s: number };
+export type JogArrival = Omit<JogStep,"planning_time_s"> & { actual: number; error: number; tolerance: number };
 export type TcpPose = { frame_id: string; tcp_link: string; position: [number, number, number]; orientation: [number, number, number, number] };
 
 export type ClockSyncInfo = {
@@ -392,6 +395,10 @@ export type BridgeEnvelope = {
   joint_rotation_supported?: boolean;
   joint_targets_supported?: boolean;
   motion_duration_supported?: boolean;
+  jog_supported?: boolean;
+  jog?: JogStep;
+  jog_arrival?: JogArrival;
+  elapsed_s?: number;
   motion_duration_message?: string;
   motion_group_supported?: boolean;
   group_id?: string;

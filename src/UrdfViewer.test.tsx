@@ -19,6 +19,31 @@ const robot = () => Object.assign(new Group(), { setJointValue: vi.fn() }) as un
 
 describe("Robot View lifecycle", () => {
   beforeEach(() => { vi.clearAllMocks(); doubles.hydrate.mockResolvedValue({ dispose: doubles.assetsDispose }); doubles.load.mockResolvedValue(robot()); });
+  it("opens quick jog with a separate unchecked safety gate and reveals settled displacement in motion control", async () => {
+    const names = ["joint1","joint2","joint3","joint4","joint5","joint6"];
+    const at = performance.now();
+    const motion: PositionMotionControls = { logs: [], recordLog: vi.fn(), state: { phase: "idle", commandId: "", label: "", message: "" },
+      homePositions: [], reason: "", jointRotationReason: "", jointTargetsReason: "", executeJog: vi.fn(), armed: true, busy: false,
+      setArmed: vi.fn(), execute: vi.fn(), executeJoint: vi.fn(), executeJoints: vi.fn(), cancel: vi.fn() };
+    const viewer = () => <MotionLayoutProvider active><UrdfViewer {...props} xml={rebotarmUrdf} tcpLink=""
+      jointState={{name:names,position:[0,0,0,0,0,0]}} jointAt={at} controllerAt={at} jointMotion={motion}
+      motionInfo={{state:"position",...motion.state}} trajectoryController={{name:"arm",topic:"/arm/joint_trajectory",jointNames:names}} /></MotionLayoutProvider>;
+    const view = render(viewer());
+    fireEvent.click(screen.getByText("快速点动"));
+    const safety = screen.getByLabelText("已确认工具区安全，开启运动");
+    await waitFor(()=>expect(safety).toBeEnabled());
+    expect(safety).not.toBeChecked();
+    expect(screen.getByRole("button",{name:/前 X/})).toBeDisabled();
+    fireEvent.click(safety);
+    fireEvent.click(screen.getByText("旋转"));
+    expect(screen.getByRole("button",{name:/Yaw −/})).toBeEnabled();
+    const jog = {axis:"x",delta:.001,frame:"base",planning_time_s:5} as const;
+    motion.state={phase:"succeeded",label:"X+",commandId:"jog1",message:"完成",jog,jogArrival:{...jog,actual:.0009,error:.0001,tolerance:.00025}};
+    view.rerender(viewer());
+    expect(screen.getByText("目标 1 mm · 实测 0.9 mm")).toBeVisible();
+    expect(screen.getByLabelText("运动状态面板")).toHaveTextContent("核验通过");
+  });
+
   it("updates the wrist RGB canvas without requiring a selection, points or a second subscription", async ({ onTestFinished }) => {
     const putImageData = vi.fn();
     const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext")

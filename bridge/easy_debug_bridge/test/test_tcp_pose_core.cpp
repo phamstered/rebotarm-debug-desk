@@ -1,4 +1,5 @@
 #include "easy_debug_bridge/tcp_pose_core.hpp"
+#include "easy_debug_bridge/jog_core.hpp"
 #include <cassert>
 #include <limits>
 using namespace easy_debug_bridge;
@@ -16,6 +17,29 @@ int main() {
   const double pi = std::acos(-1.), s = std::sqrt(.5);
   const TcpPose z90{{1., 2., 3.}, {0., 0., s, s}};
   const TcpPose x90{{1., 0., 0.}, {s, 0., 0., s}};
+  JogStep step{"x","tool",.001,5,z90,0};
+  step.validate();
+  auto end = step.expected();
+  near(end.position[0],1); near(end.position[1],2.001);
+  near(step.measure(end,0).actual,.001);
+  assert(step.measure(end,0).passed() && !step.measure(z90,0).passed());
+  assert(rejects([&]{step.check_start(end,0);}));
+  end.position[0] += .00026;
+  assert(!step.measure(end,0).passed());
+  for (const auto frame : {"base","tool"}) for (const auto axis : {"roll","pitch","yaw"}) {
+    JogStep spin{axis,frame,-.03,3,z90,0};
+    auto turned = spin.expected();
+    for (auto &v : turned.orientation) v = -v;
+    near(tcp_pose_position_error(turned,z90),0);
+    near(spin.measure(turned,0).actual,-.03);
+    assert(spin.measure(turned,0).passed() && !spin.measure(z90,0).passed());
+    spin.delta=pi; assert(rejects([&]{spin.validate();}));
+  }
+  JogStep finger{"gripper","base",-.001,5,{},.02};
+  assert(finger.measure({},.019).passed() && !finger.measure({},.02).passed());
+  for (double seconds : {0.,-1.,121.,std::numeric_limits<double>::infinity()}) {
+    step.planning_s=seconds; assert(rejects([&]{step.validate();}));
+  }
   const auto composed = tcp_pose_compose(z90, x90);
   near(composed.position[0], 1.); near(composed.position[1], 3.); near(composed.position[2], 3.);
   for (const auto q : composed.orientation) near(q, .5);

@@ -1,8 +1,9 @@
 import type { PositionMotionState } from "./positionMotionLogic";
+import { displayScale, jogUnit } from "./jogLogic";
 import type { MotionArrivalError } from "./types";
 
 type PositionInfo = { state: "position"; commandId?: string } &
-  Pick<PositionMotionState, "label" | "phase" | "message" | "tcpGoal" | "tcpArrival" | "arrivalErrors">;
+  Pick<PositionMotionState, "label" | "phase" | "message" | "tcpGoal" | "tcpArrival" | "arrivalErrors" | "jog" | "jogArrival" | "elapsed">;
 
 export type MotionControlInfo =
   | { state: "idle" }
@@ -58,7 +59,26 @@ function JointErrors({ joints, message }: { joints: MotionArrivalError[]; messag
   </details>;
 }
 
+function JogStatus({ info }: { info: PositionInfo }) {
+  const step = info.jog!, sample = info.jogArrival;
+  const scale = displayScale(step.axis), unit = jogUnit(step.axis);
+  const value = (n: number) => Number((n * scale).toFixed(4));
+  const ok = sample && sample.error <= sample.tolerance && info.phase === "succeeded";
+  const terminal = ["succeeded","failed","canceled"].includes(info.phase);
+  return <div className="motion-jog-result" role="status">
+    <div><b>{info.label}</b> <span title={info.commandId}>#{info.commandId?.slice(0,8)}</span></div>
+    {sample ? <>
+      <div className={ok ? "ok" : "error"}>{info.phase === "canceled" ? "已取消" : ok ? "已停稳 · 核验通过" : "未通过核验"}
+        {info.elapsed !== undefined && " · 总计 " + info.elapsed.toFixed(2) + " s"}</div>
+      <div>目标 {value(step.delta)} {unit} · 实测 {value(sample.actual)} {unit}</div>
+      <div>增量误差 {value(sample.error)} / 限 {value(sample.tolerance)} {unit}</div>
+    </> : <p>{terminal && "未取得停稳核验 · "}{info.message}</p>}
+    {sample && <details><summary>到位详情</summary><PositionStatus info={{...info,jog:undefined}} /></details>}
+  </div>;
+}
+
 function PositionStatus({ info }: { info: PositionInfo }) {
+  if (info.jog) return <JogStatus info={info} />;
   const { label, message, phase, tcpArrival: tcp } = info;
   const terminal = phase === "failed" || phase === "succeeded" || phase === "canceled";
   // Earlier bridges can populate arrival_errors with the start joints if planning failed.

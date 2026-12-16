@@ -230,7 +230,11 @@ class MockRobot(Node):
             assert position.header.frame_id == orientation.header.frame_id == 'base_link'
             assert orientation.parameterization == orientation.ROTATION_VECTOR
             center = position.constraint_region.primitive_poses[0].position
-            assert abs(center.x) < 1e-8 and abs(center.y) < 1e-8 and abs(center.z-.3) < 1e-8
+            if request.allowed_planning_time == 3.:
+                assert abs(math.hypot(center.x,center.y) - .04*math.sin(.005)) < 1e-8
+                assert abs(center.z-.3) < 1e-8
+            else:
+                assert abs(center.x) < 1e-8 and abs(center.y) < 1e-8 and abs(center.z-.3) < 1e-8
             q = orientation.orientation
             yaw = 2*math.atan2(q.z, q.w)
             assert abs(q.x) < 1e-8 and abs(q.y) < 1e-8
@@ -404,6 +408,17 @@ def main(binary):
             entries = command_logs()
             assert any(e['phase']=='plan_request' and 'allowed_planning_time_s=5' in e['message'] for e in entries),entries
             assert any(e['phase']=='plan_timing' and 'duration_source=automatic' in e['message'] for e in entries),entries
+            assert info()['jog_supported'] is True
+            jog = dict(axis='gripper', frame='base', delta=-.001, planning_time_s=2.5)
+            for invalid in [dict(jog, axis='x'), dict(jog, planning_time_s=0), dict(jog, extra=1), dict(jog, delta=.001)]:
+                assert move(joint_targets={GRIPPER: .029}, motion_duration_s=6., jog=invalid)['accepted'] is False
+            for delta, goal in [(-.001, .029), (.001, .030)]:
+                reply = move(joint_targets={GRIPPER: goal}, motion_duration_s=6., jog=dict(jog, delta=delta))
+                assert reply.get('accepted') is not False, reply
+                wait_for(completed)
+                arrival = ws.events[ws.command_id]['jog_arrival']
+                assert abs(arrival['actual'] - delta) < 1e-8 and arrival['error'] < arrival['tolerance'], arrival
+                assert any('allowed_planning_time_s=2.5' in e['message'] for e in command_logs())
             robot.single_point_plan = True
             before = len(robot.executions)
             reply = move(joint_targets={GRIPPER: robot.positions[GRIPPER] + .000434670653491825})
@@ -517,6 +532,16 @@ def main(binary):
             assert robot.groups[-1] == 'arm_with_gripper' and abs(robot.positions[GRIPPER]-.025)<1e-8
             assert len(ws.events[ws.command_id]['arrival_errors']) == 7
             assert ws.events[ws.command_id]['tcp_arrival']['position_error_m'] < 1e-8
+            # Small yaw about the fixed TCP. The mock can only move joint1, so
+            # the measured TCP also drifts by 0.2 mm (still within pose tolerance).
+            for angle, delta in [(.11,.01),(.10,-.01)]:
+                goal = dict(pose(angle), position=pose(angle-delta)['position'])
+                reply = move(tcp_pose=goal, motion_duration_s=6.,
+                             jog=dict(axis='yaw',frame='tool',delta=delta,planning_time_s=3.))
+                assert reply.get('accepted') is not False, reply
+                wait_for(completed)
+                arrival = ws.events[ws.command_id]['jog_arrival']
+                assert arrival['axis']=='yaw' and abs(arrival['actual']-delta)<1e-8, arrival
             held = robot.positions[GRIPPER]
             # A planner's success flag cannot override a wrong TCP orientation.
             robot.invalid_pose_plan = True
