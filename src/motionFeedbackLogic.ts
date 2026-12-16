@@ -1,5 +1,16 @@
 import { ARM_JOINT_NAMES, GRIPPER_JOINT_NAME } from "./positionLogic";
-import type { MotionArrivalError, MotionHoldFailure } from "./types";
+import type { MotionArrivalError, MotionHoldFailure, MotionTcpArrival } from "./types";
+
+export function parseMotionTcpArrival(value: unknown): MotionTcpArrival | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const tcp = value as Record<string, unknown>;
+  const valid = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
+  const { position_error_m, orientation_error_rad, position_tolerance_m, orientation_tolerance_rad } = tcp;
+  if (!valid(position_error_m) || !valid(orientation_error_rad) || !valid(position_tolerance_m) ||
+      !valid(orientation_tolerance_rad) || !Number.isFinite(position_error_m * 1000) ||
+      !Number.isFinite(position_tolerance_m * 1000)) return undefined;
+  return { position_error_m, orientation_error_rad, position_tolerance_m, orientation_tolerance_rad };
+}
 
 /** Feedback is a verification snapshot; malformed/absent data never inherits an earlier sample. */
 export function parseMotionArrivalErrors(value: unknown): MotionArrivalError[] | undefined {

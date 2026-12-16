@@ -1,7 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { parseMotionArrivalErrors, parseMotionHoldFailure } from "./motionFeedbackLogic";
+import { parseMotionArrivalErrors, parseMotionHoldFailure, parseMotionTcpArrival } from "./motionFeedbackLogic";
 const row = { joint_name: "joint4", target: 0, actual: -.043679, position_error: -.043679, position_tolerance: .02, velocity: -.007326, velocity_tolerance: .03, unit: "rad" };
 describe("motion verification diagnostics", () => {
+  it("copies complete TCP diagnostics and rejects missing, negative, nonfinite or overflowing fields", () => {
+    const tcp = { position_error_m: .01401, position_tolerance_m: .005, orientation_error_rad: .01917, orientation_tolerance_rad: .02 };
+    expect(parseMotionTcpArrival(tcp)).toEqual(tcp);
+    expect(parseMotionTcpArrival(tcp)).not.toBe(tcp);
+    for (const field of Object.keys(tcp)) {
+      for (const value of [undefined, null, "0.005", NaN, Infinity, -.001]) {
+        expect(parseMotionTcpArrival({ ...tcp, [field]: value })).toBeUndefined();
+      }
+    }
+    for (const data of [null, [], undefined, {}, { ...tcp, position_error_m: Number.MAX_VALUE }])
+      expect(parseMotionTcpArrival(data)).toBeUndefined();
+  });
   it("preserves signed position errors and velocity as diagnostic snapshots", () => {
     expect(parseMotionArrivalErrors([row])).toEqual([row]);
     expect(parseMotionArrivalErrors([{ ...row, joint_name: "gripper_finger_left_joint", unit: "m", position_tolerance: .001 }])).toHaveLength(1);

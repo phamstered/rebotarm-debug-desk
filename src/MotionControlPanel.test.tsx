@@ -1,8 +1,61 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { MotionControlPanel } from "./MotionControlPanel";
+import type { MotionArrivalError } from "./types";
+
+const tcpArrival = { position_error_m: .0140107769, orientation_error_rad: .0191689022,
+  position_tolerance_m: .005, orientation_tolerance_rad: .02 };
+function row(i: number, target: number, actual: number): MotionArrivalError {
+  return { joint_name: "joint" + i, unit: "rad", position_error: actual - target, target, actual,
+    position_tolerance: .02, velocity: 0, velocity_tolerance: .03 };
+}
+const result = { state: "position", tcpGoal: true, phase: "failed", label: "TCP 位姿目标",
+  message: "未满足 TCP 位姿精度，已确认停稳", tcpArrival,
+  arrivalErrors: [row(1, -.068, -.0521), row(2, -.3841, -.3717), row(3, -.61348, -.57279),
+    row(4, .199, .1837), row(5, -.0137, -.0086), row(6, .0054, .0055)],
+} as const;
 
 describe("MotionControlPanel", () => {
+  it("shows TCP checks, highlights the largest signed arm error, and expands all six measurements", () => {
+    const gripper = { ...row(7, 0, .2), joint_name: "gripper_finger_left_joint", unit: "m" as const };
+    const { rerender } = render(<MotionControlPanel info={{ ...result, arrivalErrors: [...result.arrivalErrors, gripper] }} />);
+    const panel = screen.getByRole("region", { name: "运动控制" });
+    expect(panel).toHaveTextContent("失败 · 已停稳");
+    expect(panel).toHaveTextContent(/位置误差14.01 mm限 5 mm超限/);
+    expect(panel).toHaveTextContent(/姿态误差0.01917 rad限 0.02 rad达标/);
+    const summary = screen.getByText(/最大偏差/);
+    expect(summary).toHaveTextContent("joint3 +0.0407 rad");
+    expect(summary.closest("details")).not.toHaveAttribute("open");
+    fireEvent.click(summary);
+    const table = screen.getByRole("table", { name: "关节位置误差" });
+    expect(within(table).getAllByRole("rowheader")).toHaveLength(6);
+    const worst = within(table).getByRole("rowheader", { name: "joint3" }).closest("tr")!;
+    expect(within(worst).getAllByRole("cell").map(cell => cell.textContent)).toEqual(["-0.6135", "-0.5728", "+0.0407"]);
+    expect(table).toHaveTextContent("-0.0153");
+    expect(screen.getByText(result.message)).toBeVisible();
+    rerender(<MotionControlPanel info={{ ...result, commandId: "next", arrivalErrors: [row(2, 0, -.047), row(4, .2, .238)] }} />);
+    expect(panel).toHaveTextContent("joint2 -0.0470 rad");
+    expect(screen.getByText(/最大偏差/).closest("details")).not.toHaveAttribute("open");
+  });
+  it("compares full precision to the reported limits and keeps the Bridge result independent", () => {
+    render(<MotionControlPanel info={{ ...result, arrivalErrors: [], tcpArrival: {
+      ...tcpArrival, position_error_m: .006, position_tolerance_m: .006, orientation_error_rad: .0200001,
+    } }} />);
+    const panel = screen.getByRole("region", { name: "运动控制" });
+    expect(panel).toHaveTextContent("位置误差6.00 mm限 6 mm达标");
+    expect(panel).toHaveTextContent(/姿态误差>\s*0.02 rad限 0.02 rad超限/);
+    expect(panel).toHaveTextContent("未提供关节偏差");
+    expect(panel).toHaveTextContent("失败 · 已停稳");
+  });
+  it("keeps the original message without ranking unconfirmed legacy targets or implying arrival during a stop", () => {
+    const { rerender } = render(<MotionControlPanel info={{ ...result, tcpArrival: undefined, arrivalErrors: [...result.arrivalErrors] }} />);
+    const panel = screen.getByRole("region", { name: "运动控制" });
+    expect(panel).toHaveTextContent(result.message);
+    expect(panel).not.toHaveTextContent(/最大偏差|joint3|mm/);
+    rerender(<MotionControlPanel info={{ ...result, arrivalErrors: [...result.arrivalErrors], phase: "stop_failed", message: "停止尚未确认" }} />);
+    expect(panel).toHaveTextContent("停止尚未确认");
+    expect(panel).not.toHaveTextContent(/最大偏差|已停稳|位置误差/);
+  });
   it("shows an empty motion state", () => {
     render(<MotionControlPanel info={{ state: "idle" }} />);
     expect(screen.getByRole("region", { name: "运动控制" })).toHaveTextContent("无运动");

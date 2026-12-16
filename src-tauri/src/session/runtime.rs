@@ -3007,6 +3007,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn routes_tcp_and_joint_errors_together_on_failed_motion() {
+        let (port, events, _seen, server) = fake_bridge().await;
+        let hub = Runtime::default();
+        hub.connect_profile(port, offline_profile("fixture")).await.unwrap();
+        seed_idle_activity(&hub).await;
+        let (motion, _) = hub.attach("page-motion").unwrap();
+        let timeout = Duration::from_secs(2);
+        hub.request(
+            "page-motion", &motion, "test",
+            json!({"op":"position_move", "command_id":"tcp-1"}), timeout,
+        ).await.unwrap();
+        let event = json!({
+            "op":"position_motion", "command_id":"tcp-1", "motion_phase":"failed", "code":1,
+            "tcp_arrival":{"position_error_m":0.01401, "orientation_error_rad":0.01917,
+                "position_tolerance_m":0.005, "orientation_tolerance_rad":0.02},
+            "arrival_errors":[{"joint_name":"joint3","unit":"rad","target":-0.6135,
+                "actual":-0.5728,"position_error":0.0407,"position_tolerance":0.02,
+                "velocity":0.0,"velocity_tolerance":0.03}]
+        });
+        events.send(event.clone()).unwrap();
+        let packed = tokio::time::timeout(timeout, hub.next("page-motion", &motion))
+            .await.unwrap().unwrap();
+        let terminal = WireFrame::parse(Arc::from(&packed[17..]), false).unwrap();
+        for key in ["op", "command_id", "motion_phase", "code", "tcp_arrival", "arrival_errors"] {
+            assert_eq!(terminal.metadata[key], event[key], "missing or modified {key}");
+        }
+        hub.close();
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn native_task_owner_controls_heartbeats_and_detach_waits_for_real_terminal() {
         let (port, events, seen, server) = fake_bridge().await;
         let hub = Runtime::default();
