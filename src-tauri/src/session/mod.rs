@@ -38,6 +38,7 @@ pub mod controller_stop;
 pub mod bag_operation;
 
 pub mod arm_operation;
+mod arm_exit;
 
 pub mod collection_operation;
 

@@ -1103,9 +1103,8 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         const stopResult = await armWorkflow.run(forceExit ? "force-exit" : disable ? "disable-stop" : "stop", disable);
         if (actionGeneration !== connectionGenerationRef.current) return;
         if (!stopResult.ok) throw new Error(`${stopResult.message}：${stopResult.detail || stopResult.exitCode}`);
-      }
-      if (alsoStopArm) {
-        setStatusActionNotice(disable ? "输出已关闭，控制环境已退出" : "已回零并关闭输出，控制环境已退出");
+        // Explicit shutdown already reports the native verification result in ArmModeWorkflow.
+        if (!disable) setStatusActionNotice("已回零并关闭输出，控制环境已退出");
       } else if (isVlaControllerActive(latestControllers)) {
         try {
           const message = await switchVlaControllers([], [VLA_POSITION_CONTROLLER]);
@@ -1169,7 +1168,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         }
         // Teleop/Trajectory use SSH safe_stop (fail closed); do not publish one-shot Bridge HOLD.
         // Native lifecycle safely stops the owning hardware before removing any controller.
-        setStatusActionNotice(trajectoryDrive ? "保持并核验静止 → 已确认关闭输出 → 配置驱动并核验新会话…" : "安全回零 → 清理旧进程 → 启动并核验目标模式…");
+        setStatusActionNotice(trajectoryDrive ? "保持并核验静止 → 核验输出关闭 → 配置驱动并核验新会话…" : "安全回零 → 清理旧进程 → 启动并核验目标模式…");
       }
       const result = await armWorkflow.run(mode, mode === "teaching" || Boolean(trajectoryDrive), trajectoryDrive);
       if (actionGeneration !== connectionGenerationRef.current) return;

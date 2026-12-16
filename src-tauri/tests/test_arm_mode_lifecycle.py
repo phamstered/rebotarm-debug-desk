@@ -367,6 +367,9 @@ class LifecycleTests(unittest.TestCase):
         arm_clean_environment disable'''
         result, events, _ = self.run_shell(body)
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ARM_STAGE|safe-stop|检查当前输出状态，按需请求 DISABLE", result.stdout)
+        self.assertIn("ARM_STAGE|cleanup|清理旧控制器进程", result.stdout)
+        self.assertNotIn("回零", result.stdout)
         self.assertEqual(events.splitlines(), ["safe:disable", "controller", "stop:teleop:start_arm_teleop", "stop:trajectory:start_arm_teleop", "orphans", "verify"])
 
     def test_mode_cleanup_failure_never_advances_to_next_stage(self):

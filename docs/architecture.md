@@ -284,7 +284,9 @@ Humble 容器使用 host 网络及独立 PID 命名空间，构建目录与 host
 Controller SSH helper 仅使用 Python 标准库，通过现有 SSH 传入固定 helper 及结构化请求，不安装额外守护进程。提交先在 `~/.cache/rebotarm-debug-desk/controller-operations-v1` 的私有目录持久化记录，再启动脱离 SSH 标准流的有限子进程。记录使用原子替换和 fsync；输出仅保留尾部 2048 字节。每条记录最多 16 KiB、至多保留 256 条，满时仅淘汰成功/启动前拒绝记录，未确认记录不自动淘汰。保留期内同编号同摘要的重复提交返回原记录；Mac 的恢复路径始终只查询，因此淘汰或记录丢失不会导致重新执行。CLI 自身最多等待 20 秒（既有 ROS 命令内部另有 10 秒 timeout）；超时停止本次 CLI 进程组，但不能据此宣称已取消 ROS 服务，故记录为 uncertain。目录和记录不是跨用户认证机制；访问仍由 SSH 用户权限控制。
 
 
-Controller 停止证明由 session/controller_stop.rs 持有，与远端完成记录分开。Tasks 在同一互斥锁内登记停止意图和远端完成时的动作编号；运行中提前发送的 DISABLE 不能作为最终证明，完成后需重新发送，并由持续存在的原生 HardwareStatus 订阅确认。watch 结果保留最终状态，使后台 Controller 工作在任务锁释放后仍可获知“输出已关闭”，避免向原调用者返回切换成功。此协调覆盖显式 DISABLE 和已确认支撑的 disable-stop；正常 RETURN 停止流程保留，其他 arm mode 工作由下文的 arm_operation 管理。
+Controller 操作进行中收到停止请求时，`session/controller_stop.rs` 与远端完成记录分别保存停止证明和操作结果。Tasks 在同一互斥锁内登记停止意图和远端完成时的动作编号。运行中提前发送的 DISABLE 不能作为最终证明，完成后需重新发送并核验。watch 保留最终结果，避免把中途停止误报为切换成功。
+
+独立的 `disable-stop` 任务也负责强制退出的最后一步。远端先由现有控制器处理停机，清理旧进程。对于已经是 DISABLE 的重启状态，远端允许回收旧进程，避免旧控制器执行 RETURN。收到远端成功记录并核对进程状态后，`session/arm_exit.rs` 在同一任务占用内检查原生 HardwareStatus 和 MotorControlStatus 订阅。缺少关闭证明时，使用现有 Bridge 连接和序列分配器补发停止请求。发送前重新检查任务所有权、连接代次和固件反馈。此步骤不另建 ROS 发布者，不触发对自身任务的取消。只有确认七轴关闭和进程退出后才提示成功。桌面重启恢复不会重放该操作。
 
 
 rosbag 录制与回放的只读状态也由 `session/observations.rs` 调度，分别通过固定 SSH status 命令读取，所有 WebView 只消费带连接代次和帧龄的快照。窗口不发起启动时的重复 bag 查询，手动刷新及操作后复查走相同的串行源。查询不依赖主窗口存活；断开会话取消查询，不把取消只读探测等同于停止远端录制或回放。

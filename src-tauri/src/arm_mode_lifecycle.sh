@@ -401,10 +401,14 @@ arm_verify_clean() {
 
 arm_clean_environment() {
     local service="${1:-safe_stop}"
-    arm_progress safe-stop "安全回零或确认下位机已关闭输出"
+    if [[ "$service" == disable ]]; then
+        arm_progress safe-stop "检查当前输出状态，按需请求 DISABLE"
+    else
+        arm_progress safe-stop "安全回零或确认下位机已关闭输出"
+    fi
     echo "[mode] safe stop and confirm DISABLE"
     arm_safe_stop "$service" || return 1
-    arm_progress cleanup "停止已确认 DISABLE 的旧控制器"
+    arm_progress cleanup "清理旧控制器进程"
     arm_stop_controller || return 1
     echo "[mode] cleaning previous arm supervisors"
     stop_pg "$teleop_pid_file" "start_arm_teleop" || return 1

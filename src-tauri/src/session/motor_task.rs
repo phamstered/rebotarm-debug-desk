@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 pub struct Status {
     pub sequence: u32,
     pub mode: u64,
+    pub fault_code: Option<u64>,
     pub stamp: u64,
     pub at: Instant,
 }
@@ -103,6 +104,7 @@ impl Context {
         self.status = Some(Status {
             sequence,
             mode,
+            fault_code: data["fault_code"].as_u64(),
             stamp,
             at: now,
         });

@@ -16,11 +16,15 @@ export type ArmStage = typeof ARM_STEPS[number]["id"];
 export type ArmProgress = { stage: ArmStage; message: string; failed: boolean };
 export type ArmWorkflow = ArmProgress & { mode: string; profile?: "MIT" | "POS_VEL"; running: boolean };
 
+export function isExplicitDisable(mode: string) {
+  return mode === "force-exit" || mode === "disable-stop";
+}
+
 export function workflowSteps(mode: string) {
-  if (mode === "force-exit") return ARM_STEPS.filter((s) => !["startup", "planner"].includes(s.id));
+  if (isExplicitDisable(mode)) return ARM_STEPS.filter((s) => !["startup", "planner"].includes(s.id));
   if (mode === "moveit") return ARM_STEPS.filter((s) => ["prepare", "planner", "ready"].includes(s.id));
   return ARM_STEPS.filter((s) => (mode === "trajectory" || s.id !== "planner") &&
-    (!["stop", "disable-stop"].includes(mode) || !["startup", "verify"].includes(s.id)));
+    (mode !== "stop" || !["startup", "verify"].includes(s.id)));
 }
 
 export function useArmModeWorkflow(profile: ConnectionProfile, connected: boolean) {
@@ -42,6 +46,8 @@ export function useArmModeWorkflow(profile: ConnectionProfile, connected: boolea
     setWorkflow({ mode, profile: trajectoryDrive?.mode, stage: "prepare", message: "正在连接控制环境", failed: false, running: true });
     channel.onmessage = (event) => {
       if (finished || !current() || !ARM_STEPS.some((step) => step.id === event.stage)) return;
+      // Only the final native result confirms both output-off feedback and cleanup.
+      if (isExplicitDisable(mode) && event.stage === "ready") return;
       setWorkflow({ ...event, mode, profile: trajectoryDrive?.mode, running: event.stage !== "ready" && !event.failed });
     };
     try {

@@ -40,7 +40,7 @@ import {
 } from "./statusLogic";
 import { ControlPageGuidance } from "./ControlPageGuidance";
 import { ArmModeWorkflow } from "./ArmModeWorkflow";
-import type { ArmWorkflow } from "./armModeWorkflowLogic";
+import { isExplicitDisable, type ArmWorkflow } from "./armModeWorkflowLogic";
 import { isArmTeleopControllerActive, isArmTrajectoryControllerActive, isVlaControllerActive } from "./vlaLogic";
 
 function ToneBadge({ tone }: { tone: StatusTone }) {
@@ -219,7 +219,9 @@ export function StatusPage({
   const [confirmDisable, setConfirmDisable] = useState(false);
   const [supported, setSupported] = useState(false);
   useEffect(() => { setConfirmTeaching(false); setConfirmDisable(false); setForceExit(false); setSupported(false); }, [stage, profile.host, profile.rosDomainId, profile.rosSetupScript]);
-  const controlStopped = Boolean(workflow && ["stop", "disable-stop"].includes(workflow.mode) && workflow.stage === "ready" && !workflow.failed && hardwareStatus?.mode === 3 && hardwareStatus?.fault_code === 0);
+  const controlStopped = Boolean(workflow && workflow.stage === "ready" && !workflow.failed && !workflow.running &&
+    hardwareStatus?.mode === 3 && hardwareStatus.fault_code === 0 &&
+    (workflow.mode === "stop" || (isExplicitDisable(workflow.mode) && (hardwareStatus.last_command_sequence ?? 0) > 0)));
   const displayFresh = useStableTrajectoryFeedback(trajectoryDrive, `${stage}:${profile.host}:${profile.rosDomainId}:${profile.rosSetupScript}`);
   const cards = buildStatusCards({
     clockSync,
@@ -280,6 +282,7 @@ export function StatusPage({
   const modeNames = { teleop: "Teleop", trajectory: "Trajectory", vla: "VLA", teaching: "拖动示教" };
   const disabledSession = Boolean(activeMode && hardwareStatus?.mode === 3);
   const returningSession = Boolean(activeMode && hardwareStatus?.mode === 2);
+  const outputSuffix = disabledSession ? "（DISABLE · 关闭待核验）" : returningSession ? "（回零中）" : "";
   const trajectoryDetail = trajectoryStatus === "mismatch" ? " · 驱动与重力补偿配置不一致"
     : trajectoryStatus === "unverified" && !disabledSession && !returningSession ? " · 驱动待核验"
     : trajectoryStatus === "ready" ? ` · ${trajectoryDrive?.drive_mode}` : "";
@@ -366,7 +369,7 @@ export function StatusPage({
                 <section className="status-mode-strip" aria-label="控制模式启停">
                   <header className="status-mode-current" aria-live="polite">
                     <span>当前模式</span>
-                    <strong data-testid="current-control-mode">{!modeConfirmed ? (managedView && reconciled.state === "conflict" ? "状态不一致 · 待核验" : "待确认") : modeConflict ? "控制器状态冲突" : awaitingProcesses ? "待确认" : customCombination ? `自定义组合${disabledSession ? "（输出已关闭）" : returningSession ? "（回零中）" : ""}` : activeMode ? `${modeNames[activeMode]}${disabledSession ? "（输出已关闭）" : returningSession ? "（回零中）" : ""}${trajectoryDetail}` : "未启用控制"}</strong>
+                    <strong data-testid="current-control-mode">{!modeConfirmed ? (managedView && reconciled.state === "conflict" ? "状态不一致 · 待核验" : "待确认") : modeConflict ? "控制器状态冲突" : awaitingProcesses ? "待确认" : customCombination ? `自定义组合${outputSuffix}` : activeMode ? `${modeNames[activeMode]}${outputSuffix}${trajectoryDetail}` : "未启用控制"}</strong>
 
                   </header>
                   <div className="status-mode-selection">
@@ -455,8 +458,9 @@ export function StatusPage({
         <section className="toolbar-modal" role="dialog" aria-modal="true" aria-label="解除电机输出确认">
           <header className="toolbar-modal-title"><strong>{forceExit ? "强制退出并恢复初始状态" : "解除电机输出并停止"}</strong></header>
           <div className="toolbar-modal-content">
-            {forceExit && <p>先核验原控制步骤已结束，再关闭输出、清理 Controller 与 MoveIt 并释放任务占用。关闭回执缺失或固件故障仍在时保留占用；不会抹除故障或强行启用电机。</p>}
-            <p>DISABLE 会解除机械臂与夹爪的电机输出。请先在现场支撑机械臂，确认夹爪释放无风险。此操作不会清除 STM32 锁存故障。</p>
+            {forceExit && <p>先核验原控制步骤已结束。输出关闭且 Controller 与 MoveIt 清理完成后才会提示恢复成功。</p>}
+            <p>STM32 显示 DISABLE 时仍需核验七轴反馈。缺少有效回执时会发送 DISABLE 并等待确认。</p>
+            <p>此操作不回零，机械臂和夹爪会失去电机输出。请先可靠支撑机械臂，确认夹爪可安全释放。不会清除 STM32 锁存故障。</p>
             <label className="safety-check"><input type="checkbox" checked={supported} onChange={(event) => setSupported(event.target.checked)} />机械臂已支撑，可以解除输出</label>
           </div>
           <footer className="toolbar-modal-actions">
