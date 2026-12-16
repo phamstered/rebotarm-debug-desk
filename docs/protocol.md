@@ -790,7 +790,11 @@ Controller 的 SSH 记录协议（不经过 Bridge）：请求为 `{op: submit|q
 拖动示教在持有共享任务占用后、写入本地恢复记录和提交远端控制 journal 前，执行有界的只读能力检查（启动脚本的 teaching 支持、`teaching_gripper.py --help` 的 `check-manual` 支持）。此阶段不停止、启动或发布控制指令；失败按尚未提交处理并释放占用。检查通过后仍须重新通过取消、连接代次与 Profile 门禁，才能提交原操作。真正的控制命令保留能力复查；提交后的异常仍沿用 uncertain 恢复规则，不凭错误文案解除占用。
 
 
-Controller 任务停止协调复用现有 joint_command mode=3 和 HardwareStatus 协议，不新增 Bridge 字段。显式 DISABLE 立即可下发；受支撑确认保护的 start_arm_mode(disable-stop) 仅向匹配原机器人身份的 Controller 任务登记停止意图。任务记录远端完成时已分配的原生停止动作编号，只有严格晚于该编号的 DISABLE ACK 可用于最终确认，防止完成前请求的迟到 ACK 解锁。确认要求原机器人及当前连接代次、mode=3、last_command_sequence 覆盖新 ACK、源时间推进、原生接收时刻不早于此次停止请求且接收龄小于 1 秒。发布失败、旧序列、旧源时间和另一机器人反馈不能完成任务；重连后重新发送并确认。这里证明固件输出关闭，不是机械静止，也不保证故障情况下的固定停止时延。普通 stop 的 RETURN 流程不登记立即 DISABLE 意图。
+Controller 任务停止协调复用现有 `joint_command mode=3` 和 HardwareStatus 协议，不新增 Bridge 字段。有匹配的在途 Controller 任务时，已确认支撑的 `start_arm_mode(disable-stop)` 向该任务登记停止意图。任务记录远端完成时已分配的原生停止动作编号，只有严格晚于该编号的 DISABLE ACK 可用于最终确认，防止完成前请求的迟到 ACK 解锁。确认要求原机器人及当前连接代次、mode=3、last_command_sequence 覆盖新 ACK、源时间推进、原生接收时刻不早于此次停止请求且接收龄小于 1 秒。发布失败、旧序列、旧源时间和另一机器人反馈不能完成任务。普通 stop 的 RETURN 流程不登记立即 DISABLE 意图。
+
+独立 `disable-stop` 和 `force-exit` 的最终核验使用原生会话的两路反馈。远端清理成功后，HardwareStatus 与 MotorControlStatus 必须同时更新，反馈龄均小于 500 ms，均报告 mode=3、故障码为零且序列号相同。驱动必须无租约、无切换或待处理事务。只有非零序列、`enabled_joint_mask=0` 和 `disabled_verified=true` 才能确认关闭。
+
+满足上述反馈前提但尚未确认关闭时，Rust 最多提交一次 `joint_command mode=3`。Bridge 仍按既有协议分配并发送三帧，ACK 对应最后一帧。随后两路反馈的源时间必须推进，序列须覆盖该 ACK，且 STM32 启动编号和驱动控制代次保持一致。核验限时 4 秒，超时保留原任务供人工恢复。缺失或过期的反馈不能作为关闭证明，关闭证明本身不表示机械静止。
 
 
 workspace_open_motion 的 tab 现在允许 robot / positions / groups。主 WebView 可请求三种导航，实际 page-handeye WebView 只可请求 robot；其他调用者拒绝。带 revision 和 profile_key 的 motion_navigation 保存在 Rust 快照，延迟创建的 Motion 页面也会应用。页面保留最新导航，等待对应配置后应用；配置通知与导航通知乱序、旧版本或他页面均不改变另一机器人的目标 Tab。导航不包含控制指令或运动授权。

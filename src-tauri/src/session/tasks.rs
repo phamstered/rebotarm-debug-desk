@@ -439,6 +439,24 @@ impl Tasks {
         self.inner.lock().unwrap().motor_context.as_ref().is_some_and(|c| c.control_seen)
     }
 
+    pub(super) fn current_motor_boot(&self, epoch: u64) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        let motor = inner.motor_context.as_ref().filter(|c| c.epoch == epoch)?;
+        motor.control.as_ref().filter(|e| e.fresh(Instant::now())).map(|e| e.boot.clone())
+    }
+
+    /// Only the original live arm job may finish a supported exit. A recovered
+    /// journal, a replacement job or a concurrent stop cannot inherit this grant.
+    pub(super) fn arm_exit_context(&self, id: u64, epoch: u64) -> Option<super::motor_task::Context> {
+        let inner = self.inner.lock().unwrap();
+        inner.task.as_ref().filter(|t| {
+            t.snapshot.id == id && t.snapshot.kind == Kind::ArmMode && t.snapshot.epoch == epoch
+                && t.sent && !t.finite_restored && t.finite_terminal.is_none()
+                && t.controller.as_ref().is_some_and(|c| c.completed() && !c.requested())
+        })?;
+        inner.motor_context.as_ref().filter(|c| c.epoch == epoch).cloned()
+    }
+
     pub fn trajectory_activation_ready(&self) -> Result<(), String> {
         let inner = self.inner.lock().unwrap();
         let context = inner.motor_context.as_ref().ok_or("缺少当前硬件上下文")?;

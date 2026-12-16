@@ -149,6 +149,8 @@ fn verified_drive(snapshot: &Snapshot, mode: &str, drive: Option<crate::trajecto
         return arm["realsenseRunning"] == true;
     }
     if matches!(mode, "stop" | "disable-stop") {
+        // Process state only. Explicit exits also require arm_exit::verify
+        // before the task can report success.
         return teleop == Some(false) && trajectory == Some(false) && teaching == Some(false);
     }
     let Ok(controllers) = rows(snapshot) else {
@@ -222,6 +224,7 @@ struct Guard {
     tasks: Arc<Tasks>,
     id: u64,
     app: AppHandle,
+    failure: Option<String>,
 }
 impl Guard {
     fn finish(&self, success: bool, message: &str) -> bool {
@@ -233,10 +236,32 @@ impl Guard {
         self.tasks.arm_progress(self.id, message);
         let _ = self.app.emit("native-tasks-changed", ());
     }
+
+    async fn confirm_exit(
+        &mut self, epoch: u64, profile: &Value, boot: Option<&str>, progress: &Channel<Progress>,
+    ) -> Result<(), String> {
+        let message = "控制进程已退出，正在核验七轴输出关闭回执";
+        self.progress(message);
+        let _ = progress.send(Progress { stage: "verify".into(), message: message.into(), failed: false });
+        let hub = self.app.state::<Runtime>();
+        let result = super::arm_exit::verify(&hub, self.id, epoch, profile, boot).await;
+        let current = hub.context();
+        let detail = match result {
+            Err(reason) => reason,
+            Ok(()) if current["epoch"] == epoch && current["connected"] == true
+                && same_profile(profile, &current["profile"])
+                && verified_drive(&hub.observations.snapshot(), "disable-stop", None, &Value::Null) => return Ok(()),
+            Ok(()) => "连接或控制进程状态已变化".into(),
+        };
+        let message = format!("控制环境恢复未确认，保留占用。{detail}");
+        self.failure = Some(message.clone());
+        let _ = progress.send(Progress { stage: "verify".into(), message: message.clone(), failed: true });
+        Err(message)
+    }
 }
 impl Drop for Guard {
     fn drop(&mut self) {
-        self.finish(false, "控制环境任务结果未确认；保留占用，不重发操作");
+        self.finish(false, self.failure.as_deref().unwrap_or("控制环境任务结果未确认；保留占用，不重发操作"));
     }
 }
 
@@ -251,10 +276,11 @@ pub async fn start(
     progress: Channel<Progress>,
 ) -> Result<RemoteActionResult, String> {
     let id = hub.begin_arm_mode(&label, &profile)?;
-    let guard = Guard {
+    let mut guard = Guard {
         tasks: hub.tasks.clone(),
         id,
         app,
+        failure: None,
     };
     let mut outcome = hub.tasks.controller_outcome(id)?;
     let task = hub
@@ -266,7 +292,8 @@ pub async fn start(
     let original = serde_json::to_value(&profile).map_err(|e| e.to_string())?;
     guard.progress("控制环境操作已由原生会话接管");
     owned(async move {
-        let hub = guard.app.state::<Runtime>();
+        let app = guard.app.clone();
+        let hub = app.state::<Runtime>();
         // Reserve the original owner/epoch before this first await. A reconnect
         // during preflight/log preparation must not admit an old invocation to a new session.
         // Never delay a stop request for diagnostic preparation.
@@ -310,6 +337,8 @@ pub async fn start(
             message: "等待远端控制环境步骤".into(),
             failed: false,
         });
+        let explicit_exit = mode == "disable-stop";
+        let exit_boot = if explicit_exit { hub.tasks.current_motor_boot(task.epoch) } else { None };
         let mut proof = job.submit(&profile).await.ok();
         let mut completed = false;
         let mut manager_receipt: Option<Value> = None;
@@ -404,9 +433,16 @@ pub async fn start(
                         && latest["connected"] == true
                         && verified_drive(&hub.observations.snapshot(), &mode, drive, &drive_receipt)
                     {
-                        if guard.finish(true, "") {
+                        if explicit_exit {
+                            guard.confirm_exit(task.epoch, &original, exit_boot.as_deref(), &progress).await?;
+                        }
+                        if guard.finish(true, "") && *outcome.borrow() != Outcome::Disabled {
                             super::finite_recovery::wait_released(&guard.app, id).await;
-                            let message = format!("{mode} 操作完成，已核验新鲜控制环境状态");
+                            let message = if explicit_exit {
+                                "已核验七轴输出关闭，控制环境已退出".to_string()
+                            } else {
+                                format!("{mode} 操作完成，已核验新鲜控制环境状态")
+                            };
                             let _ = progress.send(Progress {
                                 stage: "ready".into(),
                                 message: message.clone(),
@@ -953,7 +989,7 @@ pub async fn force_exit(app: AppHandle, label: String, _hub: &Runtime,
         // start atomically reserves a new task and persists its cleanup ticket
         // before submitting anything. If another owner won, it refuses safely.
         let mut result = start(app.clone(), label, &hub, profile, "disable-stop".into(), remote, None, progress).await?;
-        if result.ok { result.message = "控制环境已恢复初始状态，可手动重新启动 Controller".into(); }
+        if result.ok { result.message = "已核验七轴输出关闭，控制环境已恢复初始状态，可手动重新启动 Controller".into(); }
         Ok(result)
     }).await
 }

@@ -1730,7 +1730,31 @@ describe("App workflow", () => {
     await user.click(screen.getByRole("button", { name: "直接解除电机输出" }));
     await user.click(screen.getByRole("checkbox", { name: "机械臂已支撑，可以解除输出" }));
     await user.click(screen.getByRole("button", { name: "确认 DISABLE 并停止" }));
-    await waitFor(() => expect(doubles.invoke).toHaveBeenCalledWith("start_arm_mode", expect.objectContaining({ mode: "disable-stop" })));
+    await waitFor(() => expect(doubles.invoke).toHaveBeenCalledWith("start_arm_mode", expect.objectContaining({ mode: "disable-stop", supportConfirmed: true })));
+    expect(doubles.request).not.toHaveBeenCalledWith(expect.objectContaining({ op: "joint_command" }));
+  });
+
+  it("waits for native force-exit proof and logs only the verified result", async () => {
+    localStorage.removeItem("easy-debug-navigate-status-on-connect");
+    const implementation = doubles.invoke.getMockImplementation()!;
+    let finish!: (result: unknown) => void;
+    doubles.invoke.mockImplementation((command, args) => command === "start_arm_mode"
+      ? new Promise(resolve => { finish = resolve; }) : implementation(command, args));
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "连接 Jetson" }));
+    await screen.findByRole("heading", { name: "Status" });
+    await user.click(screen.getByRole("button", { name: "控制模式" }));
+    await user.click(screen.getByRole("tab", { name: "模式预设" }));
+    await user.click(screen.getByRole("button", { name: "强制退出并恢复初始状态" }));
+    await user.click(screen.getByRole("checkbox", { name: "机械臂已支撑，可以解除输出" }));
+    await user.click(screen.getByRole("button", { name: "确认强制退出" }));
+    expect(doubles.invoke).toHaveBeenCalledWith("start_arm_mode", expect.objectContaining({ mode: "force-exit", supportConfirmed: true }));
+    const message = "已核验七轴关闭反馈，控制环境已恢复初始状态";
+    expect(await logText()).not.toContain(message);
+    await act(async () => finish({ ok: true, exitCode: 0, message, detail: "" }));
+    await waitFor(async () => expect(await logText()).toContain(message));
+    expect(await logText()).not.toContain("输出已关闭，控制环境已退出");
     expect(doubles.request).not.toHaveBeenCalledWith(expect.objectContaining({ op: "joint_command" }));
   });
 

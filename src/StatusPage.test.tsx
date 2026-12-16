@@ -251,7 +251,8 @@ it("offers explicit same-mode session rebuild after firmware DISABLE without aut
   const { rerender } = render(<StatusPage controlView {...props} />);
   expect(screen.getByRole("button", { name: "启动 / 重建 Trajectory…" })).toBeEnabled();
   rerender(<StatusPage controlView {...props} trajectoryDrive={{...drive,ready:false,active:false}} hardwareStatus={{ mode: 3, mode_name: "DISABLE", fault_code: 0, last_command_sequence: 0 }} />);
-  expect(screen.getByTestId("current-control-mode")).toHaveTextContent("Trajectory（输出已关闭）");
+  expect(screen.getByTestId("current-control-mode")).toHaveTextContent("Trajectory（DISABLE · 关闭待核验）");
+  expect(screen.getByTestId("current-control-mode")).not.toHaveTextContent("输出已关闭");
   expect(screen.queryByText("旧控制会话需要重建")).not.toBeInTheDocument();
   expect(action).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "启动 / 重建 Trajectory…" }));
@@ -289,6 +290,24 @@ it("moves workflow output to Terminal and shows only current progress at the top
  expect(screen.queryByRole("status",{name:"控制提示"})).not.toBeInTheDocument();
  expect(screen.queryByText("remote failure details")).not.toBeInTheDocument();
  expect((await readTerminal(0)).entries.some(row=>row.message==="remote failure details")).toBe(true);
+});
+
+it.each(["disable-stop", "force-exit"])("requires verified %s completion and discards it after a firmware reset", mode => {
+  const props = { ...baseProps, controlView: true,
+    hardwareStatus: { mode: 3, fault_code: 0, last_command_sequence: 13 },
+    armMode: { ...baseProps.armMode, trajectoryRunning: true, trajectoryOwnsRos2Control: true },
+    rosControl: { ...baseProps.rosControl, controllers: [{ name: "arm_trajectory_controller", state: "active", typeName: "t" }] },
+  };
+  const workflow = { mode, stage: "ready" as const, message: "已核验七轴关闭", running: false, failed: false };
+  const view = render(<StatusPage {...props} workflow={{ ...workflow, stage: "verify", running: true }} />);
+  const current = screen.getByTestId("current-control-mode");
+  expect(current).toHaveTextContent("关闭待核验");
+  view.rerender(<StatusPage {...props} workflow={{ ...workflow, failed: true }} />);
+  expect(current).toHaveTextContent("关闭待核验");
+  view.rerender(<StatusPage {...props} workflow={workflow} />);
+  expect(current).toHaveTextContent("未启用控制");
+  view.rerender(<StatusPage {...props} workflow={workflow} hardwareStatus={{ ...props.hardwareStatus, last_command_sequence: 0 }} />);
+  expect(current).toHaveTextContent("关闭待核验");
 });
 
 it("keeps the last target/log after verified stop and treats manager shutdown as expected", async () => {
@@ -426,6 +445,8 @@ it("requires fresh support confirmation for force exit and keeps ordinary stop s
   const user=userEvent.setup(), onQuickAction=vi.fn();
   const view=render(<StatusPage {...baseProps} controlView onQuickAction={onQuickAction}/>);
   await user.click(screen.getByRole("button", {name:"强制退出并恢复初始状态"}));
+  expect(screen.getByRole("dialog")).toHaveTextContent("缺少有效回执时会发送 DISABLE");
+  expect(screen.getByRole("dialog")).toHaveTextContent("七轴");
   expect(screen.getByRole("button", {name:"确认强制退出"})).toBeDisabled();
   expect(onQuickAction).not.toHaveBeenCalled();
   await user.click(screen.getByLabelText("机械臂已支撑，可以解除输出"));
@@ -433,6 +454,7 @@ it("requires fresh support confirmation for force exit and keeps ordinary stop s
   expect(onQuickAction).toHaveBeenCalledExactlyOnceWith("force-exit");
   await user.click(screen.getByText("直接关闭输出…"));
   await user.click(screen.getByRole("button", {name:"直接解除电机输出"}));
+  expect(screen.getByRole("dialog")).toHaveTextContent("缺少有效回执时会发送 DISABLE");
   expect(screen.getByRole("button", {name:"确认 DISABLE 并停止"})).toBeDisabled();
   await user.click(screen.getByLabelText("机械臂已支撑，可以解除输出"));
   await user.click(screen.getByRole("button", {name:"确认 DISABLE 并停止"}));

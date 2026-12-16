@@ -424,6 +424,26 @@ impl Runtime {
         Ok(true)
     }
 
+    /// This is the last step of the existing arm exit. Treating it as a new
+    /// page request would cancel the very job that must verify the receipt.
+    pub(super) async fn send_arm_exit_disable(
+        &self, epoch: u64, profile: &Value, permit: super::command_queue::SendPermit,
+    ) -> Result<Value, String> {
+        let transport = {
+            let core = self.core.lock().unwrap();
+            if core.epoch != epoch || core.gateway() || core.error.is_some()
+                || !super::controller_task::same_profile(&core.profile, profile)
+            {
+                return Err("原控制连接已改变，不能补发 DISABLE".into());
+            }
+            core.transport.clone().ok_or("Bridge 尚未连接")?
+        };
+        let ack = transport.request_guarded(
+            json!({"op":"joint_command","mode":3}), Duration::from_secs(2), Some(permit),
+        ).await?;
+        Ok(ack.metadata)
+    }
+
     pub fn send_controller(&self, label: &str, epoch: u64, id: u64, profile: &crate::ConnectionProfile) -> Result<(), String> {
         let core = self.core.lock().unwrap();
         if core.epoch != epoch || core.error.is_some() || core.transport.is_none()
@@ -2854,6 +2874,146 @@ mod tests {
         assert!(!seen.lock().unwrap().iter().any(|m|m["op"]=="unsubscribe" && m["topic"]=="/status"));
         hub.close();
         server.abort();
+    }
+
+    async fn completed_arm_exit(port: u16) -> (Runtime, Value, u64, u64) {
+        let hub = Runtime::default();
+        let mut profile = offline_profile("isolated-exit.invalid");
+        // Keep the robot identity, but make SSH readers fail before launching.
+        profile.as_object_mut().unwrap().remove("localPort");
+        hub.set_profile(profile.clone());
+        hub.connect(port).await.unwrap();
+        seed_idle_activity(&hub).await;
+        let (page, _) = hub.attach("page-control").unwrap();
+        let id = hub.tasks.begin_arm_mode(page.owner()).unwrap();
+        hub.tasks.controller_sent(id).unwrap();
+        hub.tasks.controller_remote_completed(id);
+        (hub, profile, id, page.epoch)
+    }
+
+    // Fake Bridge ACKs the last frame of a DISABLE with sequence 123. Keep
+    // advancing both firmware streams independently of the command reply.
+    async fn exit_feedback(events: &mpsc::UnboundedSender<Value>, mut sample: impl FnMut(&mut Value) -> (u32, bool)) {
+        let mut caps = super::super::motor_v2_task::tests::caps();
+        caps["protocol_version"] = json!(4);
+        caps["operation_state"] = json!(0);
+        caps["owner_source_id"] = json!("0");
+        caps["selected_joint_mask"] = json!(0);
+        caps["error_code"] = json!(0);
+        for stamp in 1u64.. {
+            let (sequence, verified) = sample(&mut caps);
+            caps["stamp_ns"] = json!((stamp * 1_000_000_000).to_string());
+            caps["last_command_sequence"] = json!(sequence);
+            caps["disabled_verified"] = json!(verified);
+            events.send(json!({"op":"motor_control_status","motor_control":caps})).unwrap();
+            events.send(json!({"op":"topic_message","topic":"/status","data":{
+                "last_command_sequence":sequence,"mode":3,"fault_code":0,
+                "header":{"stamp":{"sec":stamp,"nanosec":0}}}})).unwrap();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn arm_exit_after_reset_waits_for_verified_disable() {
+        let (port, events, seen, server) = fake_bridge().await;
+        let (hub, profile, id, epoch) = completed_arm_exit(port).await;
+        let mut after_ack = 0;
+        let result = tokio::select! {
+            result = super::super::arm_exit::verify(&hub, id, epoch, &profile, None) => result,
+            _ = exit_feedback(&events, |_| {
+                if !seen.lock().unwrap().iter().any(|m| m["op"] == "joint_command") {
+                    return (0, false);
+                }
+                after_ack += 1;
+                (123, after_ack >= 6)
+            }) => unreachable!(),
+        };
+        result.unwrap();
+        assert!(after_ack >= 6, "publish ACK and zero mask cannot prove output off");
+        let sent = seen.lock().unwrap();
+        let commands: Vec<_> = sent.iter().filter(|m| m["op"] == "joint_command").collect();
+        assert_eq!(commands.len(), 1);
+        assert_eq!(commands[0]["mode"], 3);
+        drop(sent);
+        assert!(hub.tasks.controller_finish(id, true, ""), "internal DISABLE must not cancel its own task");
+        hub.close();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn arm_exit_reuses_existing_verified_disable() {
+        let (port, events, seen, server) = fake_bridge().await;
+        let (hub, profile, id, epoch) = completed_arm_exit(port).await;
+        tokio::select! {
+            result = super::super::arm_exit::verify(&hub, id, epoch, &profile, None) => result.unwrap(),
+            _ = exit_feedback(&events, |_| (42, true)) => unreachable!(),
+        }
+        assert!(!seen.lock().unwrap().iter().any(|m| m["op"] == "joint_command"));
+        hub.close();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn arm_exit_missing_proof_keeps_reservation() {
+        let (port, events, seen, server) = fake_bridge().await;
+        let (hub, profile, id, epoch) = completed_arm_exit(port).await;
+        let result = tokio::select! {
+            result = super::super::arm_exit::verify(&hub, id, epoch, &profile, None) => result,
+            _ = exit_feedback(&events, |_| (0, false)) => unreachable!(),
+            _ = tokio::time::sleep(Duration::from_secs(6)) => panic!("unbounded stop verification"),
+        };
+        let reason = result.unwrap_err();
+        assert!(!hub.tasks.controller_finish(id, false, &reason));
+        assert_eq!(hub.tasks.snapshot().unwrap().id, id);
+        assert_eq!(seen.lock().unwrap().iter().filter(|m| m["op"] == "joint_command").count(), 1);
+        hub.close();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn arm_exit_cannot_use_a_new_boot_or_a_new_drive_session() {
+        for reboot in [true, false] {
+            let (port, events, seen, server) = fake_bridge().await;
+            let (hub, profile, id, epoch) = completed_arm_exit(port).await;
+            let result = tokio::select! {
+                result = super::super::arm_exit::verify(&hub, id, epoch, &profile, Some("99")) => result,
+                _ = exit_feedback(&events, |caps| {
+                    if !seen.lock().unwrap().iter().any(|m| m["op"] == "joint_command") {
+                        return (0, false);
+                    }
+                    if reboot { caps["boot_id"] = json!("100"); }
+                    else { caps["control_epoch"] = json!(8); }
+                    (123, true)
+                }) => unreachable!(),
+            };
+            assert!(result.unwrap_err().contains(if reboot { "重启" } else { "控制会话" }));
+            assert_eq!(seen.lock().unwrap().iter().filter(|m| m["op"] == "joint_command").count(), 1);
+            hub.close();
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn arm_exit_does_not_write_to_reconnected_bridge() {
+        let (port, _events, seen, server) = fake_bridge().await;
+        let (hub, profile, id, epoch) = completed_arm_exit(port).await;
+        hub.close();
+        server.await.unwrap();
+        let (new_port, events, next_seen, next_server) = fake_bridge().await;
+        hub.connect(new_port).await.unwrap();
+        seed_idle_activity(&hub).await;
+        let (page, _) = hub.attach("page-control").unwrap();
+        assert_ne!(epoch, page.epoch);
+        tokio::select! {
+            result = super::super::arm_exit::verify(&hub, id, epoch, &profile, None) => assert!(result.is_err()),
+            _ = exit_feedback(&events, |_| (0, false)) => unreachable!(),
+        }
+        for trace in [&seen, &next_seen] {
+            assert!(!trace.lock().unwrap().iter().any(|m| m["op"] == "joint_command"));
+        }
+        assert_eq!(hub.tasks.snapshot().unwrap().id, id);
+        hub.close();
+        next_server.abort();
     }
 
     #[tokio::test]

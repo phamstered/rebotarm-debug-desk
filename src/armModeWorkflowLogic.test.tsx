@@ -43,6 +43,22 @@ describe("arm mode workflow", () => {
     expect(hook.result.current.workflow?.stage).toBe("cleanup");
   });
 
+  it.each(["disable-stop", "force-exit"])("does not report %s success from progress before final native verification", async mode => {
+    let finish!: (result: unknown) => void;
+    mock.invoke.mockImplementation((_command, args) => new Promise(resolve => {
+      finish = resolve;
+      args.onProgress.onmessage({ stage: "verify", failed: false, message: "核验七轴反馈" });
+      args.onProgress.onmessage({ stage: "ready", failed: false, message: "进程已退出" });
+    }));
+    const hook = renderHook(() => useArmModeWorkflow(defaultProfile, true));
+    let pending!: Promise<unknown>;
+    act(() => { pending = hook.result.current.run(mode, true); });
+    expect(hook.result.current.workflow).toMatchObject({ stage: "verify", running: true });
+    expect(workflowSteps(mode).map(step => step.id)).toEqual(["prepare", "safe-stop", "cleanup", "verify", "ready"]);
+    await act(async () => { finish({ ok: false, detail: "七轴关闭回执缺失" }); await pending; });
+    expect(hook.result.current.workflow).toMatchObject({ stage: "verify", running: false, failed: true, message: "七轴关闭回执缺失" });
+  });
+
   it("discards old operation and connection events, including completion", async () => {
     const operations: Array<{ channel: {onmessage: (v: ArmProgress) => void}; resolve: (v: unknown) => void }> = [];
     mock.invoke.mockImplementation((_name, args) => new Promise((resolve) => { operations.push({ channel: args.onProgress, resolve }); }));
