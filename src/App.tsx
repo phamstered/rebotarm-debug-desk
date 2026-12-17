@@ -14,7 +14,7 @@ import { useNativeObservations, observationValue } from "./nativeObservationsLog
 import { UrdfInspectorPage } from "./UrdfInspectorPage";
 import { ARM_ERROR_CONTROLLER_TOPIC, EMPTY_MOTION_ERROR_STATUS, MotionErrorSampler, clearMotionErrorPoints, hasMotionErrorPanels, type MotionErrorStatus } from "./motionErrorMonitorLogic";
 import { captureTeachingPose, TEACHING_FEEDBACK_TOPIC, teachingControllersReady } from "./teachingLogic";
-import { MotionPage } from "./MotionPage";
+import { MotionPage, type RobotViewMode } from "./MotionPage";
 import { TopicsPage } from "./TopicsPage";
 import { ControllerList } from "./ControllerList";
 import { MotionControllersPanel } from "./MotionControllersPanel";
@@ -470,9 +470,11 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   const [gravitySessionActive, setGravitySessionActive] = useState(false);
   const [controlStreaming, setControlStreaming] = useState(false);
   const [effectiveLocalPort, setEffectiveLocalPort] = useState<number | null>(null);
-  const [motionFocus, setMotionFocus] = useState(false);
+  const [otherMotionFocus, setOtherMotionFocus] = useState(false);
+  const [robotMode, setRobotMode] = useState<RobotViewMode>("normal");
   const [motionNav, setMotionNav] = useWorkspacePreference<boolean>("motion-nav", false, undefined, ownsPagePreference("robot-console-workspace-motion-nav", hostedPage));
   const [motionTab, setMotionTab] = useState<MotionTab>(loadMotionTab);
+  const motionFocus = motionTab === "robot" ? robotMode !== "normal" : otherMotionFocus;
   const [motionControllersOpen, setMotionControllersOpen] = useState(loadMotionSidebar);
   const [motionLayoutReset, setMotionLayoutReset] = useState(0);
   const [managePositions, setManagePositions] = useState(false);
@@ -1600,7 +1602,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   }
 
   function resetWorkspaceLayout() {
-    if (appPage === "motion") { setMotionFocus(false);setMotionNav(false);setMotionLayoutReset((value) => value + 1); setMotionControllersOpen(false); setToolbarNotice("Motion 布局已恢复默认值"); return; }
+    if (appPage === "motion") { setRobotMode("normal");setOtherMotionFocus(false);setMotionNav(false);setMotionLayoutReset((value) => value + 1); setMotionControllersOpen(false); setToolbarNotice("Motion 布局已恢复默认值"); return; }
     setLayout({ ...defaultLayoutSizes });
     setPanels({ ...defaultPanelState });
     setSidebars({ ...defaultSidebarState });
@@ -2319,7 +2321,9 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       />}
       </TopicsPage>
       )}
-      {(!hostedPage || hostedPage === "motion") && <MotionPage compact focusMode={motionFocus} onToggleFocus={() => setMotionFocus(v => !v)} connection={connectionPanel}
+      {(!hostedPage || hostedPage === "motion") && <MotionPage compact focusMode={motionFocus}
+        robotMode={robotMode} onRobotModeChange={setRobotMode}
+        onToggleFocus={() => motionTab === "robot" ? setRobotMode("normal") : setOtherMotionFocus(v => !v)} connection={connectionPanel}
         connectionLabel={<span className={motionWarning ? "motion-health-warning" : "motion-health-ready"}>● {profile.name || profile.host} · {motionWarning || "就绪"}</span>}
         tools={workspaceTools} indicators={<>{!liveUpdates && <span className="motion-active-indicator">显示已暂停</span>}{rosbagStatus?.recording && <ActionButton className="motion-recording-indicator" disabled={!!toolbarBusy} onClick={() => void toggleRosbagRecording()}>● 录制中 · 停止</ActionButton>}{toolbarNotice && <TerminalLink source="System">查看操作结果</TerminalLink>}</>}
         resetVersion={motionLayoutReset} visible={appPage === "motion"} active={appPage === "motion" && windowVisible} tab={motionTab} onTabChange={setMotionTab}
@@ -2336,6 +2340,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         </>}
         robot={<>          {(robotVisited || (appPage === "motion" && motionTab === "robot")) && (
             <UrdfViewer
+              mode={robotMode}
               clockSync={clockSync}
               active={appPage === "motion" && motionTab === "robot" && windowVisible}
               xml={urdf}
@@ -2365,6 +2370,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
               rgbdNearM={rgbdSession.nearM}
               rgbdFarM={rgbdSession.farM}
               rgbdStatus={{
+                expiresAt: rgbdSession.expiresAt,
                 enabled: profile.rgbdEnabled,
                 stale: rgbdSession.stale,
                 tfOk: rgbdSession.tfOk,

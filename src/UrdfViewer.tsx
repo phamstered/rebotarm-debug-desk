@@ -39,6 +39,8 @@ import { useMotionLayout } from "./MotionLayout";
 import { TcpPosePanel } from "./TcpPosePanel";
 import type { TcpHandleFrame, TcpTargetPose } from "./tcpPoseInteractionLogic";
 import { JogPanel } from "./JogPanel";
+import { AiRobotView } from "./AiRobotView";
+import type { RobotViewMode } from "./MotionPage";
 import { JointRotationPanel } from "./JointRotationPanel";
 import { pickedRotationJoint, rotationalJoints, type JointRotationPreview } from "./jointRotationLogic";
 import type { PositionMotionControls } from "./positionMotionLogic";
@@ -162,6 +164,7 @@ export function UrdfViewer({
   trajectoryController,
   onSendTrajectory: _onSendTrajectory,
   active = true,
+  mode = "normal",
   motionInfo = { state: "idle" },
   jointMotion: providedJointMotion,
   onSavePose,
@@ -184,6 +187,7 @@ export function UrdfViewer({
   onRgbdNearFarChange,
 }: {
   active?: boolean;
+  mode?: RobotViewMode;
   motionInfo?: MotionControlInfo;
   jointMotion?: PositionMotionControls;
   onSavePose?(): void;
@@ -207,7 +211,7 @@ export function UrdfViewer({
   rgbdColorMode?: RgbdColorMode;
   rgbdNearM?: number;
   rgbdFarM?: number;
-  rgbdStatus?: Pick<RgbdSessionState, "stale" | "tfOk" | "tfError" | "waitingReason" | "fps" | "enabled"> & { stampDiffNs?: number; pointCount?: number } | null;
+  rgbdStatus?: Pick<RgbdSessionState, "stale" | "tfOk" | "tfError" | "waitingReason" | "fps" | "enabled" | "expiresAt"> & { stampDiffNs?: number; pointCount?: number } | null;
   onRgbdVisibleChange?(visible: boolean): void;
   onRgbdPointSizeChange?(size: number): void;
   onRgbdColorModeChange?(mode: RgbdColorMode): void;
@@ -216,6 +220,11 @@ export function UrdfViewer({
   const [visualBusy,setVisualBusy]=useState(false),[visualPreview,setVisualPreview]=useState<VisualPickPreview|null>(null);
   const [selection,setSelection]=useState<{token:string;id:number;box:ObjectBox;revision:number}|null>(null);
   const token=rgbdSubscriptionId??rgbdCloud?.subscriptionId??"";
+  const ai = mode === "ai";
+  const normal = mode === "normal";
+  const liveCloud = active && rgbdStatus?.enabled !== false && !rgbdStatus?.stale && rgbdStatus?.tfOk !== false
+    && (!rgbdCloud?.subscriptionId || !rgbdSubscriptionId || rgbdCloud.subscriptionId === rgbdSubscriptionId)
+    ? rgbdCloud : null;
   const selected=selection?.token===token?selection.box:null;
   const visualActive=active&&objectsEnabled&&rgbdVisible&&visualPickSupported&&Boolean(token);
   useEffect(()=>{if(!active||!objectsEnabled||!rgbdVisible||selection?.token!==token){setSelection(null);setVisualPreview(null);}},[active,objectsEnabled,rgbdVisible,token,selection?.token]);
@@ -238,7 +247,7 @@ export function UrdfViewer({
     {label:showGrid?'隐藏网格':'显示网格',run:()=>setShowGrid(v=>!v)},
     {label:showAxes?'隐藏坐标轴':'显示坐标轴',run:()=>setShowAxes(v=>!v)},
     {label:'打开 TCP / 关节操作',run:()=>{layout?.exitFocus?.();setRevealControls(v=>v+1);}}
-  ],'画布视图',active);
+  ],'画布视图',active && !ai);
   const [targetPose, setTargetPose] = useState<TcpTargetPose | null>(null);
   const [handleFrame, setHandleFrame] = useState<TcpHandleFrame>("base");
   const [poseInputError, setPoseInputError] = useState("");
@@ -409,7 +418,7 @@ export function UrdfViewer({
     setStatus({ kind: "info", text: "已取消拖拽，未下发轨迹" });
   }, [applyState, jointMotion?.recordLog]);
 
-  useEffect(() => { if (!active && draggingRef.current) handleDragCancel(); }, [active, handleDragCancel]);
+  useEffect(() => { if ((!active || !normal) && draggingRef.current) handleDragCancel(); }, [active, normal, handleDragCancel]);
 
   const handleDragEnd = useCallback(() => {
     draggingRef.current = false; setDragging(false);
@@ -447,13 +456,26 @@ export function UrdfViewer({
 
   const modelError = model instanceof Error ? model.message : "";
   const overlayError = error || modelError || tcp.error;
+  const jogProps = {
+    active: active && Boolean(robot) && !overlayError,
+    motion: jointMotion, model: model instanceof Error ? null : model, tcpLink: tcp.name,
+    pose: actualPose, controller: trajectoryController, jointState, jointAt, controllerAt,
+  };
+  // A safety acknowledgement is local to the visible operating mode.
+  const previousMode = useRef(mode);
+  useEffect(() => {
+    if (previousMode.current !== mode) {
+      previousMode.current = mode;
+      providedJointMotion?.setArmed(false);
+    }
+  }, [mode, providedJointMotion?.setArmed]);
   const enabled = Boolean(active && !jointMotion?.busy && interaction === "tcp" && trajectoryController?.jointNames?.length && !trajectoryController.readinessError && tcp.name && robot && !overlayError);
   const rotationJoints = useMemo(() => rotationalJoints(model instanceof Error ? null : model).map((joint) =>
     joint.name === GRIPPER_JOINT_NAME && jointMotion?.gripper?.supported
       ? { ...joint, lower: Math.max(joint.lower, jointMotion.gripper.lower), upper: Math.min(joint.upper, jointMotion.gripper.upper) } : joint), [model, jointMotion?.gripper?.supported, jointMotion?.gripper?.lower, jointMotion?.gripper?.upper]);
   const rotationJoint = rotationJoints.find((joint) => joint.name === selectedJoint);
   const pickJoint = (event: ThreeEvent<MouseEvent>) => {
-    if (!active || interaction !== "joint" || jointMotion?.busy || !model || model instanceof Error || event.delta > 4) return;
+    if (!active || !normal || interaction !== "joint" || jointMotion?.busy || !model || model instanceof Error || event.delta > 4) return;
     const names: string[] = [];
     let object = event.object;
     while (object) { names.push(object.name); if (!object.parent) break; object = object.parent; }
@@ -462,16 +484,15 @@ export function UrdfViewer({
   };
 
   return (
-    <div className={`viewer${interaction === "joint" ? " joint-mode" : ""}`}>
-      <div className="viewer-layout" onContextMenu={event=>{if(!(event.target as Element).closest('.viewer-heads-up'))canvasMenu.onContextMenu(event);}}>
-      {canvasMenu.menu}<div className="viewer-canvas-menu">{canvasMenu.trigger}</div>
+    <div className={`viewer${normal && interaction === "joint" ? " joint-mode" : ""}`}>
+      {ai && active && <AiRobotView key={handleSession + token} cloud={liveCloud} status={rgbdStatus}
+        error={overlayError || loading} info={motionInfo} jog={jogProps} />}
+      <div className="viewer-layout" hidden={ai} onContextMenu={event=>{if(!(event.target as Element).closest('.viewer-heads-up'))canvasMenu.onContextMenu(event);}}>
+      {canvasMenu.menu}{normal && <div className="viewer-canvas-menu">{canvasMenu.trigger}</div>}
       {!xml && <div className="viewer-placeholder">等待 URDF Topic 数据…</div>}
-      <ViewerHeadsUp jogCommand={jointMotion?.state.jog ? jointMotion.state.commandId : undefined} revealControls={revealControls} error={overlayError} leading={<MotionControlPanel info={motionInfo} />}
-        rgbPreview={rgbdStatus?.enabled !== false && (
-          <RgbdLivePreview frame={active && !rgbdStatus?.stale && rgbdStatus?.tfOk !== false
-            && (!rgbdCloud?.subscriptionId || !rgbdSubscriptionId || rgbdCloud.subscriptionId === rgbdSubscriptionId)
-            ? rgbdCloud?.rgbPreview : undefined} />
-        )}
+      <div className="viewer-tools-host" hidden={!normal}>
+      <ViewerHeadsUp jogCommand={jointMotion?.state.jog ? jointMotion.state.commandId : undefined} revealControls={revealControls} error={overlayError} leading={normal && <MotionControlPanel info={motionInfo} />}
+        rgbPreview={rgbdStatus?.enabled !== false && <RgbdLivePreview frame={normal ? liveCloud?.rgbPreview : undefined} />}
         rgbd={rgbdStatus?.enabled !== false && (
           <div className="viewer-overlay-rgbd" data-testid="rgbd-controls">
             {clockSync && <ClockSyncStatus value={clockSync} />}
@@ -524,9 +545,7 @@ export function UrdfViewer({
             previewJoint(null); handleDragCancel(); setInteraction("jog");
           }}>快速点动</ActionButton>
         </div>
-        {interaction === "jog" && <JogPanel key={handleSession} active={active && Boolean(robot) && !overlayError}
-          motion={jointMotion} model={model instanceof Error ? null : model} tcpLink={tcp.name} pose={actualPose}
-          controller={trajectoryController} jointState={jointState} jointAt={jointAt} controllerAt={controllerAt} />}
+        {normal && interaction === "jog" && <JogPanel key={handleSession} {...jogProps} />}
         {interaction === "joint" && <JointRotationPanel joints={rotationJoints} selected={selectedJoint}
           jointState={jointState} active={active && Boolean(robot) && !overlayError} motion={jointMotion} hasPreview={Boolean(jointPreview)} resetKey={jointPreviewReset}
           onSelect={selectJoint} onPreview={previewJoint} />}
@@ -593,12 +612,13 @@ export function UrdfViewer({
         </>}
 
       </ViewerHeadsUp>
-      <Canvas className="viewer-canvas" frameloop={active ? "always" : "never"} camera={{ position: [2, 2, 2], fov: 45 }} shadows>
+      </div>
+      <Canvas className="viewer-canvas" frameloop={active && !ai ? "always" : "never"} camera={{ position: [2, 2, 2], fov: 45 }} shadows>
         <color attach="background" args={["#08121d"]} />
         <Scene view={cameraView} showGrid={showGrid} showAxes={showAxes} robot={robot} controlsEnabled={active && !dragging} onPick={pickJoint}>
           {/* Cloud and robot share the scene root; cloud positions use the same ROS Z-up to scene Y-up rotation. */}
           <ObjectDetectionLayer frame={rgbdCloud?.objects} visible={active && rgbdVisible && objectsEnabled} labels={objectLabels} dimensions={objectDimensions} selectedId={selected?.id}
-            onSelect={visualActive&&!visualBusy?(id)=>{const box=rgbdCloud?.objects?.items.find(b=>b.id===id);if(box)setSelection(previous=>({token,id,box,revision:(previous?.revision??0)+1}));providedJointMotion?.setArmed(false);}:undefined}/>
+            onSelect={normal&&visualActive&&!visualBusy?(id)=>{const box=rgbdCloud?.objects?.items.find(b=>b.id===id);if(box)setSelection(previous=>({token,id,box,revision:(previous?.revision??0)+1}));providedJointMotion?.setArmed(false);}:undefined}/>
           <VisualPickPreviewLayer preview={visualActive&&selected?visualPreview:null}/>
           <RgbdPointCloudLayer
             cloud={rgbdCloud}
@@ -608,8 +628,8 @@ export function UrdfViewer({
             nearM={rgbdNearM}
             farM={rgbdFarM}
          />
-          {active && interaction === "joint" && robot && rotationJoint && <JointAxisMarker robot={robot} joint={rotationJoint} />}
-          {active && interaction === "tcp" && robot && tcp.name && (targetPose ?? actualPose) && (
+          {active && normal && interaction === "joint" && robot && rotationJoint && <JointAxisMarker robot={robot} joint={rotationJoint} />}
+          {active && normal && interaction === "tcp" && robot && tcp.name && (targetPose ?? actualPose) && (
             <TcpPoseHandle key={handleSession} pose={(targetPose ?? actualPose)!} frame={handleFrame}
               enabled={enabled} onDragStart={handleDragStart} onDragMove={handleDragMove}
               onDragEnd={handleDragEnd} onDragCancel={handleDragCancel} />

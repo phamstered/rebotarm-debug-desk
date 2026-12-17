@@ -5,6 +5,8 @@ import userEvent from "@testing-library/user-event";
 import rebotarmUrdf from "./testFixtures/rebotarm-kinematics.urdf?raw";
 import type { PositionMotionControls } from "./positionMotionLogic";
 import type { ColoredPointCloud } from "./rgbdPointCloudLogic";
+import type { RobotViewMode } from "./MotionPage";
+import { identity4 } from "./kinematicsLogic";
 import type { URDFRobot } from "urdf-loader";
 import type { BridgeClient } from "./bridge";
 const doubles = vi.hoisted(() => ({ hydrate: vi.fn(), load: vi.fn(), dispose: vi.fn(), assetsDispose: vi.fn(), children: null as any }));
@@ -42,6 +44,56 @@ describe("Robot View lifecycle", () => {
     view.rerender(viewer());
     expect(screen.getByText("目标 1 mm · 实测 0.9 mm")).toBeVisible();
     expect(screen.getByLabelText("运动状态面板")).toHaveTextContent("核验通过");
+  });
+
+  it("retains the scene in all modes and only shows the current wrist pair in AI mode", async ({onTestFinished}) => {
+    const putImageData = vi.fn();
+    const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext")
+      .mockReturnValue({ putImageData } as unknown as CanvasRenderingContext2D);
+    vi.stubGlobal("ImageData", class { constructor(public data: Uint8ClampedArray) {} });
+    onTestFinished(() => { context.mockRestore(); vi.unstubAllGlobals(); });
+    const cloud: ColoredPointCloud = {
+      subscriptionId:"wrist", count:0, sourceFrame:"camera", targetFrame:"base", stampDiffNs:0,
+      positions:new Float32Array(), colors:new Float32Array(), depths:new Float32Array(),
+      rgbPreview:{width:1,height:1,encoding:"rgb8",step:3,data_bytes:new Uint8Array([1,2,3])},
+      depthPreview:{
+        image:{width:1,height:1,encoding:"16UC1",step:2,data_offset:3,data_length:2},
+        bytes:new Uint8Array([244,1]), intrinsics:[100,0,.5,0,100,.5,0,0,1], opticalToTarget:identity4(),
+      },
+    };
+    const viewer = (mode: RobotViewMode, token = "wrist", stale = false) => (
+      <MotionLayoutProvider active compact focusMode={mode !== "normal"}>
+        <UrdfViewer {...props} mode={mode} rgbdCloud={cloud} jointAt={performance.now()}
+          rgbdSubscriptionId={token} rgbdStatus={{enabled:true,tfOk:true,tfError:"",fps:24,stale}} />
+      </MotionLayoutProvider>
+    );
+    const view = render(viewer("normal"));
+    const scene = screen.getByTestId("canvas");
+    await waitFor(() => expect(doubles.load).toHaveBeenCalledTimes(1));
+    view.rerender(viewer("focus"));
+    expect(scene).toBeVisible();
+    expect(screen.queryByRole("toolbar", {name:"Robot View 浮窗"})).toBeNull();
+    view.rerender(viewer("ai"));
+    expect(scene).not.toBeVisible();
+    expect(scene).toHaveAttribute("data-frameloop", "never");
+    expect(screen.getByLabelText("腕部相机实时 RGB")).toBeVisible();
+    expect(screen.getAllByText("未接入")).toHaveLength(2);
+    expect(screen.getByLabelText("俯视相机").querySelector("canvas")).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"多画面"}));
+    expect(screen.getByRole("button",{name:"多画面"})).toHaveAttribute("aria-pressed","true");
+    fireEvent.click(screen.getByRole("button",{name:"深度"}));
+    expect(screen.getByLabelText("腕部相机对齐深度")).toBeVisible();
+    expect(screen.getAllByText("500.0").length).toBeGreaterThan(0);
+    for (const unavailable of [viewer("ai","new"),viewer("ai","wrist",true)]) {
+      view.rerender(unavailable);
+      expect(screen.queryByRole("img", {name:"腕部相机对齐深度"})).toBeNull();
+      expect(view.container.querySelector(".ai-wrist canvas")).not.toBeVisible();
+      expect(screen.queryByText("500.0")).toBeNull();
+    }
+    view.rerender(viewer("normal"));
+    expect(screen.getByTestId("canvas")).toBe(scene);
+    expect(scene).toHaveAttribute("data-frameloop", "always");
+    expect(screen.getByRole("toolbar",{name:"Robot View 浮窗"})).toBeVisible();
   });
 
   it("updates the wrist RGB canvas without requiring a selection, points or a second subscription", async ({ onTestFinished }) => {
