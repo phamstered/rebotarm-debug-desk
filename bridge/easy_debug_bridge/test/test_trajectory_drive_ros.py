@@ -278,6 +278,11 @@ def main(binary):
                 assert result['tcp_arrival']['position_error_m'] > .005
                 assert not result['tcp_arrival'].get('diagnostic_only', False)
                 assert robot.holds > holds and robot.runtime['hold_for_switch'] and not robot.disables
+                # Outwait the registry's pending-service deadline (500 ms)
+                # and its next tick. A proven HOLD must not leave a late retry.
+                confirmed_holds = robot.holds
+                time.sleep(.8)
+                assert robot.holds == confirmed_holds, 'extra HOLD after terminal proof'
             robot.pose_translation_bias = False
 
             robot.configure_mode('MIT')

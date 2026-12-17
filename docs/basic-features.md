@@ -406,7 +406,7 @@ macOS 已安装应用在升级 Bridge 前按 `NODE_BINARY` → 应用 PATH → H
 
 TCP Pose 执行不保证末端走笛卡尔直线或复现鼠标路径，MoveIt 仍规划关节空间避碰路径。Bridge 只接受 URDF 根坐标系和 joint6 之后的稳定 fixed TCP link（或 joint6 子 link），拒绝可动手指、未知 link、非有限值或无效四元数。完整 Pose 请求始终 plan-only，FK 终点满足 ≤5 mm、≤0.02 rad 才进入 ExecuteTrajectory；所有任务都需要新鲜反馈和连续 200 ms 停稳。
 
-在已核验的 MIT 轨迹会话中，Robot View 的独立手动 TCP 和机械臂点动收到 ExecuteTrajectory 成功回执后，实测位置、姿态与点动增量只用于诊断。偏差本身不再触发 3 秒超时和 HOLD。终态仍显示实测误差，下一步必须由用户重新发起。MoveIt 执行失败、故障、取消、反馈失效及未停稳仍执行原保护逻辑。
+在已核验的 MIT 轨迹会话中，Robot View 的独立手动 TCP 和机械臂点动收到 ExecuteTrajectory 成功回执后，实测位置、姿态与点动增量只用于诊断。偏差本身不再触发 3 秒超时和 HOLD。终态仍显示实测误差，下一步必须由用户重新发起。MoveIt 执行失败、故障、取消、反馈失效及未停稳仍执行原保护逻辑。若确需 HOLD，插件和固件均确认保持后，Bridge 停止重复请求，避免影响下一次控制会话。
 
 POS_VEL、旧客户端、未经核验的驱动、自动抓取和带夹爪的 TCP 目标仍执行原精度要求。TCP+夹爪规划沿用现有 `arm_with_gripper` 组；已在隔离 MoveIt 环境验证其自动组合机械臂 IK 和夹爪关节采样，无需修改实际控制器配置。
 

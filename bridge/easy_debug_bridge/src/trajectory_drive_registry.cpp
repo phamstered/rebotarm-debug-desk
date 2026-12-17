@@ -68,10 +68,14 @@ struct TrajectoryDriveRegistry::Impl {
     timer = node.create_wall_timer(std::chrono::milliseconds(200), [this] { tick(); }, group);
   }
   void tick() {
+    const auto firmware = motor.snapshot();
     std::lock_guard<std::mutex> lock(mutex);
     const auto now = Clock::now();
     Snapshot current; current.drive = core;
-    if (hold_requested && (!core.fresh(now) || current.identity() != hold_identity)) hold_requested = false;
+    // A queued retry can outlive the task's terminal event. The Trigger carries
+    // no epoch, so never send it into a new session after HOLD was proven.
+    if (hold_requested && (!core.fresh(now) || current.identity() != hold_identity ||
+        core.holding(firmware, now, hold_started))) hold_requested = false;
     if (hold_pending && now - hold_sent >= std::chrono::milliseconds(500)) {
       hold_client->remove_pending_request(hold_request_id); hold_pending = false;
     }
@@ -111,12 +115,14 @@ TrajectoryDriveRegistry::TrajectoryDriveRegistry(rclcpp::Node &node, std::shared
     : impl_(std::make_unique<Impl>(node, std::move(c), m)) {}
 TrajectoryDriveRegistry::~TrajectoryDriveRegistry() = default;
 void TrajectoryDriveRegistry::request_hold(const std::string &expected_identity) {
+  const auto firmware = impl_->motor.snapshot();
   std::lock_guard<std::mutex> lock(impl_->mutex);
   Snapshot current; current.drive = impl_->core;
   if (!impl_->core.have || !impl_->core.runtime.managed || current.identity() != expected_identity) return;
   if (impl_->hold_identity != expected_identity || impl_->hold_started == Impl::Clock::time_point{})
     impl_->hold_started = Impl::Clock::now();
-  impl_->hold_identity = expected_identity; impl_->hold_requested = true;
+  impl_->hold_identity = expected_identity;
+  impl_->hold_requested = !impl_->core.holding(firmware, Impl::Clock::now(), impl_->hold_started);
 }
 TrajectoryDriveRegistry::Snapshot TrajectoryDriveRegistry::snapshot() const {
   Snapshot value;
