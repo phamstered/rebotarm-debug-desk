@@ -2,8 +2,36 @@
 #include <iostream>
 
 #include "easy_debug_bridge/object_detection.hpp"
+#include "easy_debug_bridge/object_worker.hpp"
 using namespace easy_debug_bridge;
 int main() {
+  {
+    using Clock = std::chrono::steady_clock;
+    ObjectWorker detector;
+    std::promise<void> gate;
+    auto delayed = detector.submit(ObjectWorker::Job([&] {
+      gate.get_future().wait();
+      return ObjectResult{"ok", "", {ObjectBox{44}}};
+    }));
+    auto missed = frame_objects(delayed, Clock::now());
+    assert(missed.status == "error" && missed.items.empty());
+    auto busy = detector.submit(ObjectWorker::Job([] { return ObjectResult{}; }));
+    assert(!busy.valid() && frame_objects(busy, Clock::now()).items.empty());
+    gate.set_value();
+    // A discarded, late frame must not populate the next request.
+    delayed.wait();
+    auto next = detector.submit([] { return ObjectResult{"ok", "", {ObjectBox{45}}}; });
+    const auto end = Clock::now() + std::chrono::seconds(2);
+    auto result = frame_objects(next, end);
+    assert(result.status == "ok" && result.items.size() == 1 && result.items[0].id == 45);
+    auto expired = detector.submit([] { return ObjectResult{"ok", "", {ObjectBox{46}}}; });
+    expired.wait();
+    assert(frame_objects(expired, Clock::time_point{}).status == "error");
+    auto error = detector.submit([]() -> ObjectResult { throw std::runtime_error("detector failed"); });
+    bool propagated = false;
+    try { error.get(); } catch (const std::runtime_error &) { propagated = true; }
+    assert(propagated);
+  }
   ObjectConfig config;
   config.roi_min = {-2, -2, -2};
   config.roi_max = {2, 2, 2};

@@ -17,6 +17,12 @@
 
 namespace easy_debug_bridge {
 
+// Gateway frames must match the external Runtime's observation stream.
+// Compatibility mode computes boxes directly from the claimed camera pair.
+inline double rgbd_preview_rate(double requested, bool detection, bool runtime) {
+  return detection ? std::min(requested, runtime ? 10. : 30.) : requested;
+}
+
 // Once a fragmented WebSocket write starts it cannot be abandoned in place.
 // Recheck after contention for the writer, before arming the socket watchdog.
 inline bool preview_write_fits(std::chrono::steady_clock::time_point now,

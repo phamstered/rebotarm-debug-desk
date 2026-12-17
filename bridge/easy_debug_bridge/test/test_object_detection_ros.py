@@ -23,6 +23,7 @@ class TableRobot(ClockRobot):
         self.with_objects = True
         self.images_enabled = True
         super().__init__()
+        self.camera_timer.timer_period_ns = 33_333_333
         self.raw_enabled = True
         self.camera_enabled = True
 
@@ -100,6 +101,7 @@ def main(binary):
             # DDS discovery/TF warm-up is not part of the steady-stream rate measurement.
             wait_detection('objects-a')
             frames=capture('ok',3.)
+            assert len(frames) <= 32, 'A lower client rate must still be honored'
             assert len(frames)>=8,(len(frames),[(m.get("objects"),m.get("pose")) for m in ws.rgbd[-2:]],ws.tf_errors[-2:])
             ids=None
             for frame in frames:
@@ -129,10 +131,16 @@ def main(binary):
             capture('ok',.8)
             assert ws.tf_errors,'Missing explicit stream failure'
             robot.images_enabled=True;robot.with_objects=True
-            params['subscription_id']='objects-b'
+            params.update(subscription_id='objects-b', max_fps=30.)
             assert ws.request('subscribe_rgbd',**params,detect_objects=True)['op']=='subscribed_rgbd'
             wait_detection('objects-b')
             frames=capture('ok');assert frames and all(m['subscription_id']=='objects-b' for m in frames)
+            # A 10 Hz cap could not deliver this many distinct frames in two seconds.
+            assert len(frames) >= 30, ('high-rate detection', len(frames))
+            stamps = [(m['depth']['header']['stamp']['sec'],m['depth']['header']['stamp']['nanosec']) for m in frames]
+            assert stamps == sorted(set(stamps))
+            assert all(m['depth']['header']['stamp'] == m['rgb']['header']['stamp'] and
+                       len(m['objects']['items']) == 2 for m in frames)
             assert ws.request('unsubscribe_rgbd')['op']=='unsubscribed_rgbd'
             print('PASS: same-frame tabletop boxes, IDs, empty scene, stream outage and new subscription isolation')
         except Exception:

@@ -210,6 +210,29 @@ it('subtracts Jetson source age from the 500ms display lease and rejects invalid
   hook.unmount();
 });
 
+it('renders only the newest complete cloud and its own boxes when 30 Hz input outpaces drawing', () => {
+  const { hook, emit, flush, frames } = setup(true, true);
+  for (const seq of [1, 2, 3]) {
+    vi.advanceTimersByTime(1000 / 30);
+    emit({
+      pose: { translation: { x: seq, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0, w: 1 } },
+      objects: { status: "ok", message: "ok", frame_seq: seq,
+        items: [{ id: seq, center: [seq, 0, 0], size: [.1, .1, .1], point_count: 30 }] },
+    });
+  }
+  expect(frames.size).toBe(1);
+  flush();
+  const cloud = hook.result.current[0].cloud;
+  expect(cloud?.positions[0]).toBeCloseTo(2.995, 5);
+  expect(cloud?.objects).toMatchObject({ frame_seq: 3, items: [{ id: 3 }] });
+  emit({ objects: { status: "error", message: "检测忙", frame_seq: 4, items: [] } });
+  flush();
+  expect(hook.result.current[0].cloud).toMatchObject({
+    count: 2, objects: { status: "error", frame_seq: 4, items: [] },
+  });
+  hook.unmount();
+});
+
 it('transports object enablement and replaces boxes with each complete frame or failure', () => {
   const { hook, emit, flush, bridge, token } = setup(true, true);
   expect(bridge.send.mock.calls[0][0]).toMatchObject({detect_objects:true,request_id:token()});
@@ -296,5 +319,7 @@ it('sends the configured preview frame rate and switches object detection explic
   hook.unmount();
   const detection = setup(true,true);
   expect(detection.bridge.send).toHaveBeenLastCalledWith(expect.objectContaining({op:'subscribe_rgbd',max_fps:30,detect_objects:true}));
+  detection.hook.rerender({active:true,profile:{...defaultProfile,rgbdMaxFps:8},connection:'a'});
+  expect(detection.bridge.send).toHaveBeenLastCalledWith(expect.objectContaining({op:'subscribe_rgbd',max_fps:8,detect_objects:true}));
   detection.hook.unmount();
 });

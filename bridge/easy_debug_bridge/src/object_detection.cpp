@@ -2,6 +2,9 @@
 #include <boost/property_tree/ptree.hpp>
 
 #include "easy_debug_bridge/object_detection.hpp"
+#ifdef EASY_DEBUG_HAS_OBJECT_CUDA
+#include "easy_debug_bridge/object_clusters_cuda.hpp"
+#endif
 #ifdef EASY_DEBUG_HAS_PCL
 #include <pcl/common/common.h>
 #include <pcl/filters/voxel_grid.h>
@@ -55,6 +58,39 @@ bool object_detection_supported() {
   return false;
 #endif
 }
+#ifdef EASY_DEBUG_HAS_OBJECT_CUDA
+// Keep voxel filtering, table fitting, box extraction and tracking identical.
+// PCL emits components by first input index, then sorts them largest first.
+static bool cuda_groups(const pcl::PointCloud<pcl::PointXYZ> &above, const ObjectConfig &config,
+                        std::vector<pcl::PointIndices> &groups) {
+  static_assert(sizeof(pcl::PointXYZ) == sizeof(float) * 4);
+  if (!config.use_cuda || above.size() > 30000) return false;
+  std::vector<int> labels(above.size());
+  if (!cuda_cluster_labels(above[0].data, above.size(), static_cast<float>(config.cluster_tolerance_m),
+                           labels.data())) return false;
+  std::vector<int> counts(above.size(), 0);
+  for (size_t i = 0; i < labels.size(); ++i) {
+    const int root = labels[i];
+    if (root < 0 || static_cast<size_t>(root) > i || labels[root] != root) return false;
+    ++counts[root];
+  }
+  for (auto &count : counts) {
+    if (count < config.min_cluster_points) {
+      count = -1;
+    } else {
+      groups.emplace_back();
+      groups.back().indices.reserve(count);
+      count = static_cast<int>(groups.size() - 1);
+    }
+  }
+  for (size_t i = 0; i < labels.size(); ++i) {
+    const int group = counts[labels[i]];
+    if (group >= 0) groups[group].indices.push_back(static_cast<int>(i));
+  }
+  std::sort(groups.rbegin(), groups.rend(), pcl::comparePointClusters);
+  return true;
+}
+#endif
 ObjectResult detect_objects(const std::vector<ObjectPoint> &points, const ObjectConfig &c) {
 #ifndef EASY_DEBUG_HAS_PCL
   (void)points;
@@ -63,6 +99,7 @@ ObjectResult detect_objects(const std::vector<ObjectPoint> &points, const Object
 #else
   using Cloud = pcl::PointCloud<pcl::PointXYZ>;
   auto input = Cloud::Ptr(new Cloud);
+  input->reserve(points.size());
   for (const auto &p : points) input->push_back(pcl::PointXYZ(p[0], p[1], p[2]));
   auto cloud = Cloud::Ptr(new Cloud);
   pcl::VoxelGrid<pcl::PointXYZ> voxel;
@@ -72,6 +109,7 @@ ObjectResult detect_objects(const std::vector<ObjectPoint> &points, const Object
   if (cloud->size() < 100) return {"no_table", "ROI 内有效点不足", {}};
   // Restrict table candidates by base-frame height; dominant surfaces inside this band still require scene tuning.
   auto candidates = Cloud::Ptr(new Cloud);
+  candidates->reserve(cloud->size());
   for (const auto &p : *cloud)
     if (p.z >= c.table_min_z && p.z <= c.table_max_z) candidates->push_back(p);
   if (candidates->size() < 100) return {"no_table", "桌面高度范围内点不足", {}};
@@ -100,22 +138,27 @@ ObjectResult detect_objects(const std::vector<ObjectPoint> &points, const Object
   if (normal < .99 || normal > 1.01 || p[2] / normal < std::cos(c.plane_angle_deg * 3.141592653589793 / 180.))
     return {"no_table", "桌面法向无效", {}};
   auto above = Cloud::Ptr(new Cloud);
+  above->reserve(cloud->size());
   for (const auto &point : *cloud) {
     double height = p[0] * point.x + p[1] * point.y + p[2] * point.z + p[3];
     if (height >= c.min_height_m && height <= c.max_height_m) above->push_back(point);
   }
   ObjectResult result{"empty", "未发现分离的桌面物体", {}};
   if (above->empty()) return result;
-  auto tree = pcl::search::KdTree<pcl::PointXYZ>::Ptr(new pcl::search::KdTree<pcl::PointXYZ>);
-  tree->setInputCloud(above);
-  pcl::EuclideanClusterExtraction<pcl::PointXYZ> cluster;
-  cluster.setClusterTolerance(c.cluster_tolerance_m);
-  cluster.setMinClusterSize(c.min_cluster_points);
-  cluster.setMaxClusterSize(30000);
-  cluster.setSearchMethod(tree);
-  cluster.setInputCloud(above);
   std::vector<pcl::PointIndices> groups;
-  cluster.extract(groups);
+#ifdef EASY_DEBUG_HAS_OBJECT_CUDA
+  if (cuda_groups(*above, c, groups)) result.backend = ClusterBackend::Cuda;
+#endif
+  if (result.backend == ClusterBackend::None) {
+    // extract builds the search tree for its input. Avoid building it twice.
+    pcl::EuclideanClusterExtraction<pcl::PointXYZ> cluster;
+    cluster.setClusterTolerance(c.cluster_tolerance_m);
+    cluster.setMinClusterSize(c.min_cluster_points);
+    cluster.setMaxClusterSize(30000);
+    cluster.setInputCloud(above);
+    cluster.extract(groups);
+    result.backend = ClusterBackend::Pcl;
+  }
   for (const auto &group : groups) {
     pcl::getMinMax3D(*above, group.indices, low, high);
     ObjectBox box;

@@ -86,6 +86,7 @@ import { createTrajectoryPayload, findActiveTrajectoryController, trajectoryJoin
 import { UrdfViewer } from "./UrdfViewer";
 import type { RgbdColorMode } from "./RgbdPointCloud";
 import { supportsDetectionSource, useRgbdStream } from "./rgbdStreamLogic";
+import { OBJECT_PREVIEW_RATE_HINT } from "./objectDetectionLogic";
 import type { TrajectorySendRequest } from "./UrdfViewer";
 import {
   applyRecentHostToProfile,
@@ -384,7 +385,7 @@ function ProfileForm({ profile, onChange }: { profile: ConnectionProfile; onChan
           <label>RGBD 目标 TF<input value={profile.rgbdTargetFrame} onChange={(e) => field("rgbdTargetFrame", e.target.value)} placeholder="base_link" /></label>
           <label>RGBD 最大宽<input type="number" value={profile.rgbdMaxWidth} onChange={(e) => field("rgbdMaxWidth", Number(e.target.value))} /></label>
           <label>RGBD 最大高<input type="number" value={profile.rgbdMaxHeight} onChange={(e) => field("rgbdMaxHeight", Number(e.target.value))} /></label>
-          <label title="开启物体检测时，Bridge 将预览限制在 10 FPS 以内">RGBD 预览帧率上限（FPS）<input type="number" value={profile.rgbdMaxFps} onChange={(e) => field("rgbdMaxFps", Number(e.target.value))} /></label>
+          <label title={OBJECT_PREVIEW_RATE_HINT}>RGBD 预览帧率上限（FPS）<input type="number" value={profile.rgbdMaxFps} onChange={(e) => field("rgbdMaxFps", Number(e.target.value))} /></label>
         </div>
       </details>
     </div>
