@@ -63,10 +63,11 @@ describe("Robot View lifecycle", () => {
     };
     const request = vi.fn().mockResolvedValue({ op: "subscribed" });
     const cameraBridge = { request, onMessage: vi.fn(() => vi.fn()) } as unknown as BridgeClient;
-    const viewer = (mode: RobotViewMode, token = "wrist", stale = false) => (
+    const fallback = { image: cloud.rgbPreview!, subscriptionId: "wrist", expiresAt: performance.now() + 5000, reason: "TF missing" };
+    const viewer = (mode: RobotViewMode, token = "wrist", stale = false, rgbOnly?: typeof fallback) => (
       <MotionLayoutProvider active compact focusMode={mode !== "normal"}>
         <UrdfViewer {...props} bridge={cameraBridge} auxState="live" mode={mode} rgbdCloud={cloud} jointAt={performance.now()}
-          rgbdSubscriptionId={token} rgbdStatus={{enabled:true,tfOk:true,tfError:"",fps:24,stale}} />
+          rgbdSubscriptionId={token} rgbdStatus={{enabled:true,tfOk:!rgbOnly,tfError:"",fps:24,stale,rgbOnly}} />
       </MotionLayoutProvider>
     );
     const view = render(viewer("normal"));
@@ -88,15 +89,31 @@ describe("Robot View lifecycle", () => {
     expect(request).toHaveBeenCalledWith({op:"subscribe",topic:"/cameras/external/d435i/color/preview",
       type:"sensor_msgs/msg/Image"}, 10000, undefined, "ai-aux-d435i");
     expect(screen.getByRole("button",{name:"多画面"})).toHaveAttribute("aria-pressed","true");
+    view.rerender(viewer("ai", "wrist", true, fallback));
+    expect(screen.getByLabelText("腕部相机实时 RGB")).toBeVisible();
+    expect(screen.getByText("仅 RGB · 观察")).toHaveAttribute("title", "TF missing");
+    expect(screen.getByRole("button",{name:"深度"})).toBeDisabled();
+    expect(screen.getByRole("button",{name:"居中"})).toBeDisabled();
+    expect(screen.getByText("仅 RGB，暂停取样与点动")).toBeVisible();
+    expect(view.container.querySelector(".ai-crosshair")).toBeNull();
+    expect(view.container.querySelector(".ai-axes")).toBeNull();
+    expect(screen.queryByText("500.0")).toBeNull();
+    view.rerender(viewer("ai"));
     fireEvent.click(screen.getByRole("button",{name:"深度"}));
     expect(screen.getByLabelText("腕部相机对齐深度")).toBeVisible();
     expect(screen.getAllByText("500.0").length).toBeGreaterThan(0);
+    view.rerender(viewer("ai", "wrist", true, fallback));
+    expect(view.container.querySelector(".ai-wrist [role=status]")).toHaveTextContent("暂无对齐深度，可切换到 RGB 观察");
+    expect(screen.getByLabelText("腕部相机对齐深度")).not.toBeVisible();
+    expect(screen.queryByText("500.0")).toBeNull();
+    view.rerender(viewer("ai"));
     expect(request).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole("button",{name:"多画面"}));
     expect(request).toHaveBeenLastCalledWith({op:"unsubscribe",topic:"/cameras/external/d435i/color/preview"},
       10000, undefined, "ai-aux-d435i");
     expect(screen.getByLabelText("腕部相机对齐深度")).toBeVisible();
-    for (const unavailable of [viewer("ai","new"),viewer("ai","wrist",true)]) {
+    for (const unavailable of [viewer("ai","new"),viewer("ai","wrist",true),
+      viewer("ai","old",true,fallback), viewer("ai","wrist",true,{...fallback,expiresAt:0})]) {
       view.rerender(unavailable);
       expect(screen.queryByRole("img", {name:"腕部相机对齐深度"})).toBeNull();
       expect(view.container.querySelector(".ai-wrist canvas")).not.toBeVisible();

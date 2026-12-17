@@ -1,6 +1,6 @@
 import { parseObjectDetection } from "./objectDetectionLogic";
 import type { RosImageMessage } from "./imageTopicLogic";
-import { defaultProfile, type ObjectDetectionFrame } from "./types";
+import { defaultProfile, type BridgeEnvelope, type ConnectionProfile, type ObjectDetectionFrame } from "./types";
 import { applyPoint, type Mat4, type Quat, type Vec3, urdfToScenePoint } from "./kinematicsLogic";
 
 /** RGBD binary frame magic: RCD1 */
@@ -87,6 +87,8 @@ export type RgbdSessionState = {
   subscriptionId?: string;
   sessionId: number;
   cloud: ColoredPointCloud | null;
+  /** This view can outlive a TF error only until its own original deadline. */
+  rgbOnly?: { image: RosImageMessage; subscriptionId: string; expiresAt: number; reason: string };
   stale: boolean;
   tfOk: boolean;
   tfError: string;
@@ -266,7 +268,47 @@ export function backProjectPixel(
 export type BuildCloudOptions = {
   nearM?: number;
   farM?: number;
+  /** AI displays the two image planes and samples single pixels without rendering 3D. */
+  planesOnly?: boolean;
 };
+
+function validPlane(image: RgbdImageMeta, length: number, depth = false) {
+  const { width, height, step, encoding, data_offset, data_length } = image;
+  const kind = typeof encoding === "string" ? encoding.toLowerCase() : "";
+  const bpp = depth
+    ? kind === "32fc1" ? 4 : ["16uc1", "mono16"].includes(kind) ? 2 : 0
+    : ["rgb8", "bgr8", "8uc3"].includes(kind) ? 3
+    : ["rgba8", "bgra8", "8uc4"].includes(kind) ? 4 : ["mono8", "8uc1"].includes(kind) ? 1 : 0;
+  return bpp && [width, height, step, data_offset, data_length].every(Number.isSafeInteger)
+    && width > 0 && height > 0 && step >= width * bpp && data_offset >= 0
+    && data_length === step * height && data_offset + data_length <= length ? bpp : 0;
+}
+
+export function rgbCaptureStamp(header?: RosHeader) {
+  const { sec, nanosec } = header?.stamp ?? {};
+  if (sec == null || nanosec == null || !Number.isInteger(sec) || sec <= 0 || sec > 0x7fffffff ||
+      !Number.isInteger(nanosec) || nanosec < 0 || nanosec >= 1e9) return null;
+  return BigInt(sec) * 1_000_000_000n + BigInt(nanosec);
+}
+
+/** Never infer a valid transform, depth, or sampling intrinsics from color-only data. */
+export function readRgbOnly(message: BridgeEnvelope, profile: ConnectionProfile, token: string) {
+  const { rgbd_payload: bytes, source_frame, frame_age_ms: age } = message;
+  const rgb = message.rgb as RgbdImageMeta | undefined;
+  if (message.subscription_id !== token || message.rgb_only !== true || message.tf_ok !== false ||
+      message.rgb_topic !== profile.rgbdRgbTopic || message.depth_topic !== profile.rgbdDepthTopic ||
+      message.camera_info_topic !== profile.rgbdCameraInfoTopic || message.target_frame !== profile.rgbdTargetFrame ||
+      message.pose !== undefined || message.depth !== undefined || message.camera_info !== undefined ||
+      message.objects !== undefined || typeof message.tf_error !== "string" || !message.tf_error ||
+      typeof age !== "number" || !Number.isFinite(age) || age < 0 ||
+      !(bytes instanceof Uint8Array) || message.data_length !== bytes.length ||
+      !rgb || typeof source_frame !== "string" || !source_frame || rgb.header?.frame_id !== source_frame ||
+      rgb.width > profile.rgbdMaxWidth || rgb.height > profile.rgbdMaxHeight ||
+      rgb.data_offset !== 0 || rgb.data_length !== bytes.length || !validPlane(rgb, bytes.length)) return null;
+  const stamp = rgbCaptureStamp(rgb.header);
+  if (stamp === null) return null;
+  return { stamp, age, image: { ...rgb, data_bytes: bytes }, reason: message.tf_error };
+}
 
 /**
  * Build a colored point cloud in target_frame (usually base_link) from a decoded RGBD frame.
@@ -289,8 +331,12 @@ export function buildColoredPointCloud(
     throw new Error("RGB 与 Depth 分辨率不一致");
   }
   if (info.k.length < 9) throw new Error("CameraInfo.K 无效");
-  if (rgb.data_offset + rgb.data_length > payload.length) throw new Error("RGB 负载越界");
-  if (depth.data_offset + depth.data_length > payload.length) throw new Error("Depth 负载越界");
+  const rgbBpp = validPlane(rgb, payload.length);
+  const depthBpp = validPlane(depth, payload.length, true);
+  if (!rgbBpp) throw new Error("RGB 编码、尺寸无效或负载越界");
+  if (!depthBpp) throw new Error("Depth 编码、尺寸无效或负载越界");
+  if (rgb.data_offset < depth.data_offset + depth.data_length &&
+      depth.data_offset < rgb.data_offset + rgb.data_length) throw new Error("RGB 与 Depth 负载重叠");
 
   const fx = info.k[0];
   const fy = info.k[4];
@@ -303,16 +349,14 @@ export function buildColoredPointCloud(
   const depthEndian = isBigEndian(depth.is_bigendian);
   const transform = poseToMat4(meta.pose);
 
-  const maxPoints = rgb.width * rgb.height;
+  const rows = options.planesOnly ? 0 : rgb.height;
+  const maxPoints = rgb.width * rows;
   const positions = new Float32Array(maxPoints * 3);
   const colors = new Float32Array(maxPoints * 3);
   const depths = new Float32Array(maxPoints);
   let count = 0;
 
-  const rgbBpp = rgb.encoding.toLowerCase().includes("4") ? 4 : rgb.encoding.toLowerCase().includes("mono8") || rgb.encoding.toLowerCase() === "8uc1" ? 1 : 3;
-  const depthBpp = depth.encoding.toLowerCase() === "32fc1" ? 4 : 2;
-
-  for (let v = 0; v < rgb.height; v += 1) {
+  for (let v = 0; v < rows; v += 1) {
     for (let u = 0; u < rgb.width; u += 1) {
       const depthOffset = v * depth.step + u * depthBpp;
       const depthM = depthMetersFromBytes(depth.encoding, depthBytes, depthOffset, depthEndian);
@@ -421,6 +465,7 @@ export function applyRgbdFrameToSession(
   meta: RgbdFrameMeta,
   payload: Uint8Array,
   nowMs = Date.now(),
+  planesOnly = false,
 ): RgbdSessionState {
   if (sessionId !== state.sessionId) {
     return state;
@@ -435,16 +480,14 @@ export function applyRgbdFrameToSession(
     };
   }
   try {
-    const cloud = buildColoredPointCloud(meta, payload, { nearM: state.nearM, farM: state.farM });
-    const dt = state.lastFrameAt > 0 ? (nowMs - state.lastFrameAt) / 1000 : 0;
-    const fps = dt > 0 ? Math.min(60, 1 / dt) : state.fps;
+    const cloud = buildColoredPointCloud(meta, payload, { nearM: state.nearM, farM: state.farM, planesOnly });
     return {
       ...state,
       cloud,
+      rgbOnly: undefined,
       stale: false,
       tfOk: true,
       tfError: "",
-      fps,
       lastFrameAt: nowMs,
     };
   } catch (reason) {

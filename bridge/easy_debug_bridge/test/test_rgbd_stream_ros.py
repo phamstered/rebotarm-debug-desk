@@ -133,12 +133,12 @@ def main(binary):
                     return None
             ws = wait_for(connect)
             wait_for(lambda: ws.request('clock_sync_info')['state'] == 'synchronized')
-            def subscribe(client, token, width=2, height=2, target_frame='base_link', max_fps=12.):
+            def subscribe(client, token, width=2, height=2, target_frame='base_link', max_fps=12., **options):
                 rate = {} if max_fps is None else {'max_fps': max_fps}
                 reply = client.request('subscribe_rgbd', subscription_id=token,
                     rgb_topic='/clock_test/rgb', depth_topic='/clock_test/depth',
                     camera_info_topic='/clock_test/info', target_frame=target_frame,
-                    max_width=width, max_height=height, **rate)
+                    max_width=width, max_height=height, **rate, **options)
                 assert reply['op'] == 'subscribed_rgbd' and reply['subscription_id'] == token, reply
                 return reply
             def drain(client, duration):
@@ -262,6 +262,41 @@ def main(binary):
                 wait_for(lambda: (ws.request('clock_sync_info'), bool(ws.rgbd))[1], timeout=3)
                 good, errors = frames(ws, 1.)
                 assert len(good) >= 3 and not errors, (component, len(good), errors)
+
+            # Colour-only frames are explicitly requested and never have
+            # pose, depth, boxes or a fake successful TF. The other subscriber
+            # sees the original contract on the very same DDS readers.
+            assert ws.request('subscribe_rgbd', rgb_fallback=True)['op'] == 'error'
+            assert ws.request('subscribe_rgbd', subscription_id='bad', rgb_fallback=42)['op'] == 'error'
+            subscribe(ws, 'colour', max_fps=30., rgb_fallback=True)
+            wait_readers(1)
+            for component in ('tf_enabled', 'depth_enabled'):
+                setattr(robot, component, False)
+                drain(ws, .65)
+                colour, _ = frames(ws, .8)
+                assert len(colour) >= 5, (component, len(colour))
+                for frame in colour:
+                    assert frame['subscription_id'] == 'colour' and frame['rgb_only'] is True
+                    assert frame['tf_ok'] is False and frame['tf_error']
+                    assert frame['rgb']['header']['frame_id'] == frame['source_frame'] == 'clock_optical'
+                    assert frame['data_length'] == frame['rgb']['data_length'] == 12
+                    assert frame['rgb']['data_offset'] == 0 and 0 <= frame['frame_age_ms'] < 500
+                    assert not {'depth', 'pose', 'objects', 'camera_info'}.intersection(frame)
+                stamps = [tuple(f['rgb']['header']['stamp'][k] for k in ('sec','nanosec')) for f in colour]
+                assert stamps == sorted(set(stamps))
+                if component == 'depth_enabled':
+                    drain(second, .25)
+                    assert not frames(second, .3)[0], 'Did not opt into RGB fallback'
+                    robot.images_enabled = False
+                    drain(ws, .55)
+                    assert not frames(ws, .35)[0], 'Frozen RGB must not be replayed'
+                    robot.images_enabled = True
+                setattr(robot, component, True)
+                drain(ws, .6)
+                recovered, _ = frames(ws, .8)
+                assert len(recovered) >= 4 and all(f['tf_ok'] and 'depth' in f for f in recovered), (
+                    component, [(f.get('rgb_only', False), f.get('frame_age_ms')) for f in recovered])
+                check_unique(recovered)
 
             # Unsubscribe + resubscribe excludes every prior token after the ACK.
             ws.request('unsubscribe_rgbd')

@@ -1482,7 +1482,7 @@ fn camera_shell_quote(value: &str) -> String {
 
 #[tauri::command]
 async fn gemini_camera_action(profile: ConnectionProfile, action: String) -> Result<serde_json::Value, String> {
-    if !matches!(action.as_str(), "check" | "start") { return Err("Unknown camera action".into()); }
+    if !matches!(action.as_str(), "check" | "start" | "start_preview" | "start_full") { return Err("Unknown camera action".into()); }
     let setup = arm_mode_setup(&profile)?;
     let script = include_str!("gemini_camera.py");
     let body = format!("{setup} export PYTHONNOUSERSITE=1; timeout 35 /usr/bin/python3 -c {} {}", camera_shell_quote(script), camera_shell_quote(&action));

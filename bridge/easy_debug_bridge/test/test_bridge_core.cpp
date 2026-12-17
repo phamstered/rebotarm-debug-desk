@@ -10,6 +10,7 @@
 #include "easy_debug_bridge/gripper_motion_core.hpp"
 #include "easy_debug_bridge/rgbd_core.hpp"
 #include "easy_debug_bridge/preview_packets.hpp"
+#include "easy_debug_bridge/preview_writer.hpp"
 #include "easy_debug_bridge/controller_health.hpp"
 #include "easy_debug_bridge/controller_registry_core.hpp"
 
@@ -23,6 +24,48 @@ using easy_debug_bridge::CommandFields;
 using easy_debug_bridge::CommandValidation;
 
 int main() {
+  {
+    using namespace std::chrono_literals;
+    using Time = std::chrono::steady_clock::time_point;
+    const auto start = Time(1s);
+    auto at = start;
+    struct Writer {
+      const Time &now;
+      Time busy_until;
+      bool held = false;
+      bool try_lock() {
+        assert(!held);
+        held = now >= busy_until;
+        return held;
+      }
+      void unlock() { assert(held); held = false; }
+    };
+    const auto acquire = [&](auto busy, auto draining, auto ttl, auto oversleep) {
+      at = start;
+      Writer writer{at, start + busy};
+      const bool acquired = easy_debug_bridge::delivery::acquire_preview_writer(
+          writer, start + ttl, [&] {
+            assert(writer.held);
+            return 128 * 1024 + (at < start + draining ? 1 : 0);
+          }, [&] { return at; }, [&](Time retry) {
+            assert(!writer.held && retry > at && retry - at <= 500us);
+            at = retry + oversleep;
+          });
+      assert(writer.held == acquired);
+      return acquired;
+    };
+    // Independent RGBD and Image workers can arrive in the same instant.
+    assert(acquire(0ms, 0ms, 50ms, 0ms) && at == start);
+    assert(acquire(1ms, 3ms, 250ms, 0ms) && at == start + 3ms);
+    // Neither a slow reader nor acquiring the lock resets the 4 ms budget.
+    assert(!acquire(5ms, 0ms, 250ms, 0ms) && at == start + 4ms);
+    assert(!acquire(3ms, 5ms, 250ms, 0ms) && at == start + 4ms);
+    assert(!acquire(1ms, 1ms, 250ms, 5ms) && at == start + 5500us);
+    // An expired frame or a late wakeup cannot spend the 50 ms write reserve.
+    assert(!acquire(0ms, 0ms, 49ms, 0ms) && at == start);
+    assert(!acquire(0ms, 2ms, 51ms, 0ms) && at == start + 1ms);
+    assert(!acquire(1ms, 1ms, 51ms, 1ms) && at == start + 1500us);
+  }
   {
     namespace q = easy_debug_bridge::preview_packets;
     struct Buffer { uint32_t length; uint8_t* bytes; };
@@ -394,6 +437,18 @@ int main() {
     assert(rgbd_preview_rate(30., false, true) == 30.);
     const auto start = std::chrono::steady_clock::time_point(1s);
     const auto deadline = start + 500ms;
+    using easy_debug_bridge::rgb_only_due;
+    assert(!rgb_only_due(start + 99ms, start, start, 30.));
+    assert(rgb_only_due(start + 100ms, start, start, 30.));
+    assert(!rgb_only_due(start + 120ms, start, start, 30., true));
+    assert(!rgb_only_due(start + 199ms, start, start, 30., true));
+    assert(rgb_only_due(start + 200ms, start, start, 30., true));
+    assert(rgb_only_due(start + 140ms, start, start + 100ms, 30., true));
+    assert(!rgb_only_due(start + 260ms, start + 140ms, start + 100ms, 30., true));
+    assert(!rgb_only_due(start + 130ms, start, start + 100ms, 30.));
+    assert(rgb_only_due(start + 135ms, start, start + 100ms, 30.));
+    assert(!rgb_only_due(start + 150ms, start, start, 5.));
+    assert(!rgb_only_due(start + 500ms, start, start, 0.));
     assert(easy_debug_bridge::preview_write_fits(start + 450ms, deadline));
     assert(!easy_debug_bridge::preview_write_fits(start + 450ms + 1ns, deadline));
     assert(!easy_debug_bridge::preview_write_fits(deadline, deadline));
@@ -411,6 +466,16 @@ int main() {
     assert(rgbd_preview_slot(start, start + 68ms, 25.) == start + 48ms);
     assert(rgbd_preview_slot(start, start + 200ms, 25.) == start + 200ms);
     assert(rgbd_preview_slot(start, start + 95ms, 12.) == start + 95ms);
+    // Ordinary 24+ Hz preview can absorb a delayed wake without bursting
+    // through the next full period or reducing the long-run target rate.
+    const auto fps = rgbd_preview_rate(30., false, false);
+    const auto interval = std::chrono::ceil<std::chrono::steady_clock::duration>(
+        std::chrono::duration<double>(1. / fps));
+    auto ordinary = start;
+    for (int i = 1; i <= 300; ++i)
+      ordinary = rgbd_preview_slot(ordinary, start + i * interval + (i % 2 ? 9ms : 0ms), fps);
+    assert(ordinary == start + 300 * interval);
+    assert(rgbd_preview_slot(ordinary, ordinary + interval * 3, fps) == ordinary + interval * 3);
     auto slot = start;
     for (int i = 1; i <= 100; ++i)
       slot = rgbd_preview_slot(slot, start + i * 40ms + (i % 2 ? 5ms : 0ms), 25.);

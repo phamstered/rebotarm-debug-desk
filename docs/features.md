@@ -185,7 +185,7 @@ Navigation → **数据采集** 将已有遥操作流保存为 Jetson 上的 LeR
 
 ## 3. Robot View（URDF）
 
-右上角切换[普通、专注和 AI 模式](./basic-features#robot-view-显示模式)。专注模式在画布中只显示 3D 场景。AI 模式并排显示腕部 RGB / 深度、运动核验和平移、旋转、夹爪点动。点击画面仅取样。「多画面」可并排查看腕部主画面和[外置 D435i 辅助 RGB](./basic-features#external-d435i)。俯视窗口仍为预留位。
+右上角切换[普通、专注和 AI 模式](./basic-features#robot-view-显示模式)。专注模式在画布中只显示 3D 场景。AI 模式并排显示腕部 RGB / 深度、运动核验和平移、旋转、夹爪点动。点击完整配对的画面仅取样。只有彩色图时标注「仅 RGB」，取样与点动暂停。「多画面」可并排查看腕部主画面和[外置 D435i 辅助 RGB](./basic-features#external-d435i)。俯视窗口仍为预留位。
 
 ### 做什么
 

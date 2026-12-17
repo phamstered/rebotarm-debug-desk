@@ -32,7 +32,7 @@ Command IDs and plan names contain only ASCII letters, digits and hyphens. Maxim
 
 Revision is a decimal string. Idle has no command ID. Active phases include accepted, running, paused, stopping and uncertain. Only succeeded, canceled and failed are terminal. A definite refusal before acceptance returns `runtime_rejected` with the matching command_id and message. A missing reply or ordinary error after dispatch leaves the result unknown. Query the same ID, never resubmit on reconnect. Gateway waits up to 2 seconds for the ROS service response and reserves extra request capacity for cancellation.
 
-Gateway preview with Runtime detections is capped at 10 Hz. Ordinary Gateway preview and compatibility preview with detection use a bounded scheduling adjustment at 24 Hz and above. A delayed transform or image may consume up to half a frame period from the following interval. Long gaps reset the schedule. If the candidate skew exceeds half the tolerance, the worker waits up to 16 ms for a closer partner in compatibility detection mode and up to 6 ms for ordinary Gateway preview. Source timestamps, acceptance limits and capture-time TF checks still apply.
+Gateway preview with Runtime detections is capped at 10 Hz. Both Gateway and compatibility previews use a bounded scheduling adjustment at 24 Hz and above, including plain RGBD. A delayed transform or image may consume up to half a frame period from the following interval. Long gaps reset the schedule. If the candidate skew exceeds half the tolerance, the worker waits up to 16 ms for a closer partner in compatibility detection mode and up to 6 ms for plain preview. Source timestamps, acceptance limits and capture-time TF checks still apply.
 
 ## Requests
 
@@ -403,7 +403,7 @@ Gravity ID status（推送或应答）：
 
 原生客户端在主连接发送 `{"op":"hello","split_preview":true}`。支持的 Bridge 返回仅在该控制会话有效的随机 UUID `preview_key`，桌面原生层保留密钥，给 WebView 的 hello 仅标记 `split_preview:true`。缺少密钥时沿用原有单连接协议。客户端通过同一 SSH 转发端口打开 `/preview/<preview_key>`，收到 `{"op":"preview_attached"}` 后接收 RCI1、RCD1、RCT1 和 RGBD 文本错误。同一密钥只允许一个活动读取端，未知、过期或重复绑定会被关闭。读取端发送业务消息也会关闭该连接。
 
-订阅、取消、视觉目标和任务操作通过主连接。资源按协商结果分流。图像连接关闭后，主连接仍持有订阅。原生客户端从 250 ms 起指数退避，最长间隔 5 秒，主连接结束时终止重试。原生 `preview_link` 事件以 `ready` 和 `message` 通知主窗口。图像写入锁忙或内核待发送量超过 128 KiB 时跳过该帧。开始分片后超时会关闭图像连接。主连接和图像连接之间没有跨连接到达顺序保证，RGBD 按订阅令牌隔离迟到帧。
+订阅、取消、视觉目标和任务操作通过主连接。资源按协商结果分流。图像连接关闭后，主连接仍持有订阅。原生客户端从 250 ms 起指数退避，最长间隔 5 秒，主连接结束时终止重试。原生 `preview_link` 事件以 `ready` 和 `message` 通知主窗口。独立预览连接遇到图像写入锁忙或内核待发送量超过 128 KiB 时，两项共用最多 4 ms 的重试预算。等待时释放写锁。达到预算或剩余可写时间不足 50 ms 时跳过整帧。开始分片后超时会关闭图像连接。主连接和图像连接之间没有跨连接到达顺序保证，RGBD 按订阅令牌隔离迟到帧。
 
 ## RGBD 点云预览（RCD1）
 
@@ -436,7 +436,13 @@ Desk Robot View 通过独立的 `subscribe_rgbd` / `unsubscribe_rgbd` 请求彩�
 AI 多画面的辅助图使用普通 `subscribe` / `unsubscribe`，类型为 `sensor_msgs/msg/Image`，话题为 `/cameras/external/d435i/color/preview`。按现有 RCI1 二进制格式传输，保留 `d435i_color_optical_frame` 和原图采集时间戳。前端使用独立消费者 `ai-aux-d435i`，不占用 RCD1 腕部订阅。该预览没有配套的缩放内参，标定和采集请使用原图。
 
 默认腕部前缀为 `/cameras/left_arm/wrist/`。外置 D435i 独立使用 `/cameras/external/d435i/`，同样提供 `color/image_raw`、`aligned_depth_to_color/image_raw` 及各自的 `camera_info`，对应帧为 `d435i_color_optical_frame`。Status 启动相机不会改写 Bridge 的预览订阅或连接配置。已有完整旧默认 Topic 组合在加载时迁移；用户自定义组合保持原值。Bridge 不替任意 CameraInfo / 未对齐 Depth 做空间配准。
-RGB、对齐 Depth 和 CameraInfo 的实时预览订阅均使用 `BEST_EFFORT + VOLATILE + KeepLast(3)`，兼容可靠及尽力发布端，并避免预览积压历史帧。RealSense 图像可提供 `TRANSIENT_LOCAL`，而 CameraInfo 可仅提供 `VOLATILE`，因此不能复用图像的 durability。
+RGB、对齐 Depth 和 CameraInfo 分别按发现的发布端选取兼容的可靠性，未发现发布者时用 BEST_EFFORT。三路预览均使用 `VOLATILE + KeepLast(3)`，避免积压历史帧。RealSense 图像可提供 `TRANSIENT_LOCAL`，而 CameraInfo 可仅提供 `VOLATILE`，因此不能复用图像的 durability。
+
+### 仅观察的彩色帧
+
+AI 模式在 `subscribe_rgbd` 上设置可选的 `rgb_fallback: true`，同时必须带非空 `subscription_id`。旧 Bridge 可以忽略此选项。普通模式不请求此类帧。完整帧缺失至少 100 ms 且跨过一个请求帧周期后，允许切换到仅 RGB。若已配对且正在等待 TF，首次切换的等待门槛为 200 ms，从上次完整帧或订阅开始计时。连续缺失时，新配对不会反复重置等待时间，已进入仅 RGB 后仍按请求帧率限速。Bridge 从同一订阅取最新鲜的彩色图像，按预览尺寸和帧率上限经 WebSocket 发送。该消息使用 RCD1，声明 `tf_ok: false` 和 `rgb_only: true`，包含 `tf_error`、订阅令牌、三个来源话题、目标与光学帧、`frame_age_ms`、`rgb` 和 `data_length`。载荷只有一张彩色图，偏移为零。没有深度、内参、位姿或检测框。协商了 QUIC 时仍走可靠预览连接并带共享的 `preview_sequence`。
+
+桌面检查来源、尺寸、时间戳、有效期和订阅令牌。单独的彩色帧只可观察，不可取样或点动，也不会成为抓取快照。它与完整组分别受 500 ms 有效期约束，不能延长旧的几何数据。没有有效彩色数据时仍显示缺帧原因。完整组恢复后自动恢复相应的几何显示，其他运动条件依然需要满足。
 
 ### 二进制帧 `RCD1`
 

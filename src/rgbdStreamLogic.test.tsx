@@ -2,6 +2,7 @@ import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import * as terminal from "./terminalLogLogic";
 import { supportsDetectionSource, useRgbdStream } from "./rgbdStreamLogic";
+import { decodeBridgeEnvelope } from "./bridgeWireLogic";
 import { defaultProfile, type BridgeEnvelope } from "./types";
 import type { RgbdFrameMeta } from "./rgbdPointCloudLogic";
 function encodeMeta(overrides: Partial<RgbdFrameMeta> = {}): RgbdFrameMeta {
@@ -52,7 +53,7 @@ function payload2x2(): Uint8Array {
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
-function setup(strict = true, detection = false, runtime = false) {
+function setup(strict = true, detection = false, runtime = false, ai = false) {
   vi.useFakeTimers();
   let next = 0;
   const frames = new Map<number, FrameRequestCallback>();
@@ -60,8 +61,11 @@ function setup(strict = true, detection = false, runtime = false) {
   vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => { frames.delete(id); });
   const listeners = new Set<(m: BridgeEnvelope) => void>();
   const bridge = { send: vi.fn(), onMessage: (cb: (m: BridgeEnvelope) => void) => { listeners.add(cb); return () => { listeners.delete(cb); }; } };
-  const hook = renderHook(({ active, profile, connection }) => useRgbdStream(bridge, active, true, profile, strict, connection, detection, runtime), {
-    initialProps: { active: true, profile: defaultProfile, connection: 'a' },
+  const initialProps: {active: boolean; profile: typeof defaultProfile; connection: string; mode?: boolean} =
+    { active: true, profile: defaultProfile, connection: 'a' };
+  const hook = renderHook(({ active, profile, connection, mode = ai }) =>
+    useRgbdStream(bridge, active, true, profile, strict, connection, detection, runtime, mode), {
+    initialProps,
   });
   const token = () => bridge.send.mock.calls.filter(([m]) => m.op === 'subscribe_rgbd').at(-1)![0].subscription_id;
   const emit = (patch: Partial<BridgeEnvelope> = {}) => act(() => {
@@ -71,6 +75,129 @@ function setup(strict = true, detection = false, runtime = false) {
   const flush = () => act(() => { const callbacks = [...frames.values()]; frames.clear(); for (const cb of callbacks) cb(performance.now()); });
   return { hook, token, emit, flush, bridge, listeners, frames };
 }
+
+function colorOnly(sec: number): Partial<BridgeEnvelope> {
+  const { rgb, source_frame, target_frame } = encodeMeta();
+  rgb.header!.stamp!.sec = sec;
+  return {
+    op: 'rgbd_frame', tf_ok: false, tf_error: 'TF missing', rgb_only: true, frame_age_ms: 80,
+    rgb_topic: defaultProfile.rgbdRgbTopic, depth_topic: defaultProfile.rgbdDepthTopic,
+    camera_info_topic: defaultProfile.rgbdCameraInfoTopic, source_frame, target_frame, rgb,
+    pose: undefined, camera_info: undefined, depth: undefined, stamp_diff_ns: undefined,
+    data_length: 12, rgbd_payload: payload2x2().subarray(0, 12),
+  };
+}
+
+it('negotiates color-only in AI and keeps the binary image independent from any geometry', async () => {
+  const { hook, bridge, listeners, token, flush, emit } = setup(true, false, false, true);
+  expect(bridge.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ op: 'subscribe_rgbd', rgb_fallback: true }));
+  const { rgbd_payload, ...metadata } = colorOnly(1);
+  const header = new TextEncoder().encode(JSON.stringify({ ...metadata, subscription_id: token() }));
+  const packet = new Uint8Array(8 + header.length + rgbd_payload!.length);
+  packet.set([82, 67, 68, 49]);
+  new DataView(packet.buffer).setUint32(4, header.length);
+  packet.set(header, 8);
+  packet.set(rgbd_payload!, 8 + header.length);
+  act(() => listeners.forEach(cb => cb(decodeBridgeEnvelope(packet))));
+  flush();
+  const fallback = hook.result.current[0].rgbOnly;
+  expect(fallback?.image.data_bytes).toEqual(rgbd_payload);
+  expect(fallback?.image.data_bytes?.buffer).toBe(packet.buffer);
+  expect(hook.result.current[0]).toMatchObject({ cloud: null, stale: true, tfOk: false });
+  emit();
+  flush();
+  const ai = hook.result.current[0];
+  expect(ai.rgbOnly).toBeUndefined();
+  expect(ai.cloud?.positions).toHaveLength(0);
+  expect(ai.cloud?.depthPreview?.bytes).toEqual(payload2x2().subarray(12));
+  expect(ai.cloud?.rgbPreview?.data_bytes).toEqual(rgbd_payload);
+  expect(bridge.send).toHaveBeenCalledTimes(1);
+  hook.rerender({ active: true, profile: defaultProfile, connection: 'a', mode: false });
+  expect(bridge.send.mock.calls.map(([m]) => m.op)).toEqual(['subscribe_rgbd', 'unsubscribe_rgbd', 'subscribe_rgbd']);
+  expect(bridge.send.mock.lastCall?.[0]).not.toHaveProperty('rgb_fallback');
+  emit(colorOnly(2)); flush();
+  expect(hook.result.current[0].rgbOnly).toBeUndefined();
+  emit(); flush();
+  expect(hook.result.current[0].cloud?.count).toBe(2);
+  hook.unmount();
+});
+
+it('isolates color-only frames across sessions, RAF, disconnect and malformed or unauthenticated captures', () => {
+  const { hook, token, emit, flush, frames } = setup(false, false, false, true);
+  const good = colorOnly(1);
+  for (const patch of [
+    { subscription_id: undefined }, { subscription_id: 'another' }, { rgb_topic: '/wrong' },
+    { camera_info_topic: undefined }, { source_frame: 'wrong_frame' }, { tf_ok: true },
+    { frame_age_ms: undefined }, { frame_age_ms: 500 }, { frame_age_ms: -1 }, { frame_age_ms: NaN },
+    { pose: encodeMeta().pose }, { depth: encodeMeta().depth }, { data_length: 11 },
+    { rgbd_payload: new Uint8Array() }, { rgb: { ...encodeMeta().rgb, data_offset: 1 } },
+    { rgb: { ...encodeMeta().rgb, step: 4 } }, { rgb: { ...encodeMeta().rgb, encoding: "16UC1" } },
+    { rgb: colorOnly(0).rgb }, { tf_error: undefined },
+  ]) emit({ ...good, ...patch });
+  expect(frames.size).toBe(0);
+  expect(hook.result.current[0].rgbOnly).toBeUndefined();
+  const old = token();
+  emit(good); flush();
+  expect(hook.result.current[0].rgbOnly).toBeDefined();
+  emit(colorOnly(2));
+  hook.rerender({ active: true, profile: defaultProfile, connection: 'b' });
+  expect(token()).not.toBe(old);
+  emit({ ...good, subscription_id: old }); flush();
+  expect(hook.result.current[0].rgbOnly).toBeUndefined();
+  emit(good); flush();
+  expect(hook.result.current[0].rgbOnly).toBeDefined();
+  emit({ op: "disconnected" }); emit(colorOnly(3)); flush();
+  expect(hook.result.current[0].rgbOnly).toBeUndefined();
+  hook.unmount();
+});
+
+it('does not let fallback replace a newer full frame or extend the last RGB deadline through a TF gap', async () => {
+  const { hook, emit, flush } = setup(true, false, false, true);
+  const full = { rgb: colorOnly(3).rgb, frame_age_ms: 300 };
+  emit(full); emit(colorOnly(2)); flush();
+  expect(hook.result.current[0].cloud?.depthPreview).toBeDefined();
+  emit(colorOnly(3)); flush();
+  expect(hook.result.current[0].cloud).not.toBeNull();
+  emit({ tf_ok: false, tf_error: 'real TF failure' });
+  expect(hook.result.current[0].cloud).toBeNull();
+  expect(hook.result.current[0].rgbOnly?.image.data_bytes).toEqual(colorOnly(3).rgbd_payload);
+  await act(async () => vi.advanceTimersByTimeAsync(199));
+  emit(colorOnly(3)); flush();
+  expect(hook.result.current[0].rgbOnly).toBeDefined();
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(hook.result.current[0].rgbOnly).toBeUndefined();
+  emit({ ...colorOnly(4), desktop_received_at_ms: performance.now() - 100 });
+  emit({ tf_ok: false, tf_error: 'TF missing' }); flush();
+  const displayed = hook.result.current[0].rgbOnly;
+  expect(displayed).toBeDefined();
+  emit(full); flush();
+  emit({ tf_ok: false, tf_error: 'RGBD 图像流缺失、配对失败或已过期' });
+  expect(hook.result.current[0].rgbOnly).toBe(displayed);
+  await act(async () => vi.advanceTimersByTimeAsync(319));
+  emit(colorOnly(5));
+  await act(async () => vi.advanceTimersByTimeAsync(1));
+  expect(hook.result.current[0].rgbOnly).toBeUndefined();
+  await act(async () => vi.advanceTimersByTimeAsync(420));
+  flush();
+  expect(hook.result.current[0].rgbOnly).toBeUndefined();
+  hook.unmount();
+});
+
+it('reports the one-second rate of admitted RAF frames instead of instantaneous receive jitter', async () => {
+  const { hook, emit, flush } = setup();
+  emit(); flush();
+  for (let i = 0; i < 10; ++i) {
+    await act(async () => vi.advanceTimersByTimeAsync(i % 2 ? 120 : 80));
+    emit(); emit(); flush();
+  }
+  expect(hook.result.current[0].fps).toBe(10);
+  await act(async () => vi.advanceTimersByTimeAsync(4));
+  emit(); flush();
+  expect(hook.result.current[0].fps).toBe(10);
+  await act(async () => vi.advanceTimersByTimeAsync(500));
+  expect(hook.result.current[0].fps).toBe(0);
+  hook.unmount();
+});
 it('accepts only the Runtime wrist stream and its matching capture identities in Gateway mode', () => {
   expect(supportsDetectionSource(defaultProfile, true)).toBe(true);
   for (const name of ['rgbdRgbTopic', 'rgbdDepthTopic', 'rgbdCameraInfoTopic']) {
@@ -207,6 +334,24 @@ it('subtracts Jetson source age from the 500ms display lease and rejects invalid
   }
   emit({ frame_age_ms: 0 }); flush();
   expect(hook.result.current[0].cloud?.count).toBe(2);
+  hook.unmount();
+});
+
+it('rejects duplicate captures but can resume after clock loss and a source-time reset', async () => {
+  const { hook, emit, flush } = setup(true, false, false, true);
+  const full = { rgb: colorOnly(999).rgb, frame_age_ms: 450 };
+  emit(full); flush();
+  const deadline = hook.result.current[0].expiresAt;
+  await act(async () => vi.advanceTimersByTimeAsync(10));
+  emit(full); flush();
+  expect(hook.result.current[0].expiresAt).toBe(deadline);
+  emit({ tf_ok: false, tf_error: '时钟未同步' });
+  expect(hook.result.current[0].cloud).toBeNull();
+  expect(hook.result.current[0].rgbOnly?.expiresAt).toBe(deadline);
+  await act(async () => vi.advanceTimersByTimeAsync(40));
+  expect(hook.result.current[0].rgbOnly).toBeUndefined();
+  emit(); flush();
+  expect(hook.result.current[0].cloud?.depthPreview).toBeDefined();
   hook.unmount();
 });
 

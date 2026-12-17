@@ -9,13 +9,16 @@ import sys
 import time
 
 
+START_PROFILES = {'start': 'realtime', 'start_preview': 'preview', 'start_full': 'full'}
+
+
 def main(action):
     with ExitStack() as stack:
         return run(action, stack)
 
 
 def run(action, stack):
-    if action not in ('check', 'start'):
+    if action != 'check' and action not in START_PROFILES:
         raise ValueError('Unknown camera action')
     import rclpy
     from sensor_msgs.msg import Image
@@ -25,7 +28,7 @@ def run(action, stack):
     cache.mkdir(parents=True, exist_ok=True)
     lock = stack.enter_context((cache / 'gemini-camera.lock').open('w'))
     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    if action == 'start':
+    if action in START_PROFILES:
         arm_lock = stack.enter_context((cache / 'arm-mode.lock').open('w'))
         fcntl.flock(arm_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     usb = subprocess.run(['lsusb'], capture_output=True, text=True, timeout=4)
@@ -62,7 +65,7 @@ def run(action, stack):
         (cache/(stem+'.pid')).write_text(str(process.pid)+'\n')
         log.close()
     spin(2)
-    if action == 'start':
+    if action in START_PROFILES:
         if not present:
             raise RuntimeError('未检测到 Gemini 305 USB 2bc5:0840')
         names = set(node.get_node_names())
@@ -71,8 +74,15 @@ def run(action, stack):
         camera_nodes = [name for name, ns in node.get_node_names_and_namespaces()
                         if ns.startswith('/cameras/left_arm/wrist')]
         if not camera_nodes:
+            selected = START_PROFILES[action]
+            if selected == 'realtime':
+                from ament_index_python.packages import get_package_share_directory
+                directory = Path(get_package_share_directory('rebotarm_gazebo')) / 'launch'
+                if not all('realtime' in (directory / name).read_text()
+                           for name in ('left_wrist_camera.launch.py', 'left_wrist_gemini305.launch.py')):
+                    raise RuntimeError('Jetson 暂未安装 640 × 480 实时档，请更新 rebotarm_gazebo 或选择预览 / 全幅')
             launch(['ros2','launch','rebotarm_gazebo','left_wrist_camera.launch.py',
-                    'camera_backend:=gemini305'], 'arm-realsense')
+                    'camera_backend:=gemini305', 'gemini_profile:=' + selected], 'arm-realsense')
         if 'robot_state_publisher' not in names:
             if names.intersection({'robot_feedback_republisher', 'stm32_state_republisher', 'controller_manager'}):
                 # Existing joint producers must remain single-owner. Start only RSP.
