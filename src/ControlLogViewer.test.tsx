@@ -7,7 +7,7 @@ const invoke=vi.hoisted(()=>vi.fn());
 vi.mock("@tauri-apps/api/core",()=>({invoke}));
 vi.mock("./terminalLogLogic",async original=>({...await original<typeof import("./terminalLogLogic")>(),openTerminal:vi.fn()}));
 afterEach(()=>vi.useRealTimers());
-it.each(["teleop","trajectory","controller","teaching","moveit","realsense","vla"] as const)("routes %s to the native global collector rather than creating a page reader",source=>{
+it.each(["teleop","trajectory","controller","teaching","moveit","realsense","gemini","vla"] as const)("routes %s to the native global collector rather than creating a page reader",source=>{
  render(<ControlLogViewer profile={defaultProfile} active connected preferredSource={source}/>);
  fireEvent.click(screen.getByRole("button",{name:"查看控制日志"}));
  expect(openTerminal).toHaveBeenLastCalledWith(source==="vla"?"trajectory":source,undefined,"main");

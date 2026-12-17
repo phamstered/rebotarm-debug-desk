@@ -335,7 +335,7 @@ it("renders clock diagnostics as a standard health card and updates the hidden t
   expect(card).toHaveTextContent("落后 3.0 ms");
   expect(card).toHaveTextContent("反馈接收帧龄5 ms");
   expect(card).toHaveTextContent("等待重新同步");
-  expect(screen.getByLabelText("RealSense")).toBeVisible();
+  expect(screen.getByLabelText("RealSense D435i · 眼在手外")).toBeVisible();
 });
 
 it.each(["ros-ready", "ros2-control"])("opens control health card %s on highlight without an active mode", (id) => {

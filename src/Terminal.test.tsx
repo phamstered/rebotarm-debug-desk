@@ -18,6 +18,15 @@ beforeEach(()=>{
  });
 });
 afterEach(()=>vi.useRealTimers());
+it('filters the two camera logs independently',async()=>{
+ mock.rows=[row(1,{source:'gemini',message:'wrist stream'}),row(2,{source:'realsense',message:'external stream'})];
+ render(<Terminal/>);await tick(0);
+ expect(screen.getByRole('option',{name:'D435i ROS'})).toHaveValue('realsense');
+ expect(screen.getByRole('option',{name:'Gemini 305 ROS'})).toHaveValue('gemini');
+ fireEvent.change(screen.getByLabelText('日志来源'),{target:{value:'realsense'}});
+ expect(screen.getByRole('log')).toHaveTextContent('external stream');
+ expect(screen.getByRole('log')).not.toHaveTextContent('wrist stream');
+});
 it('continues collecting while collapsed, follows once per failed task, and preserves history after clear',async()=>{
  localStorage.setItem('terminal-open-main','false');render(<Terminal/>);await tick(0);
  mock.rows.push(row(1,{level:'error',task:'job',message:'启动失败'}));await tick();

@@ -30,6 +30,8 @@ import {
 
 export type StatusTone = "ok" | "warn" | "fail" | "idle" | "unknown";
 
+export const D435I_RGB_TOPIC = "/cameras/external/d435i/color/image_raw";
+
 export type BridgeHelloInfo = {
   runtimeGateway?: boolean;
   controllersInfoSupported?: boolean;
@@ -727,59 +729,64 @@ export function buildStatusCards(input: {
       { label: "夹爪", value: "零主动输出 · 米制标定" }],
     note: "可到 Motion 保存当前姿态；不自动录制连续轨迹。退出前必须支撑机械臂，不会主动回零。",
   };
-  const rsUsb = Boolean(usbProbe?.realsensePresent);
+  const rsUsb = usbProbe && !usbProbe.error ? usbProbe.realsensePresent : undefined;
   const rsNode = Boolean(armMode?.realsenseRunning);
-  const rsHz = realsenseTopicSample?.hz;
-  const rsTopicOk = Boolean(rsHz && rsHz > 0);
+  const rsManaged = rsNode && Boolean(armMode?.realsensePid);
+  // Reuse a recent Topics sample only. Status never adds a camera subscription.
+  const rsFrame = (realsenseTopicSample?.data as { header?: { frame_id?: string } } | null)?.header?.frame_id;
+  const rsAge = realsenseTopicSample ? performance.now() - realsenseTopicSample.lastAt : Infinity;
+  const rsFresh = rsAge >= 0 && rsAge < 1000;
+  const rsTopicOk = rsFresh && rsFrame === "d435i_color_optical_frame";
+  const rsSample = !rsFresh ? "无近期采样" : !rsTopicOk ? "光学帧不匹配"
+    : realsenseTopicSample && realsenseTopicSample.hz > 0 ? formatHz(realsenseTopicSample.hz) : "已收到";
+  const rsBusy = busy("realsense-restart");
+  const rsBlocked = !sshOk || stage !== "connected" ? "请先连接 Jetson"
+    : hello?.runtimeGateway ? "请在 Jetson Runtime 环境中管理相机"
+    : rsBusy ? "操作进行中" : rsNode && !rsManaged ? "外部启动，请在原终端管理" : undefined;
   let rsTone: StatusTone = "idle";
   let rsSummary = "未知";
   let rsFailure: string | undefined;
-  let rsDetail: string | undefined;
   if (!sshOk) {
-    rsTone = "idle";
     rsSummary = "SSH 未就绪";
-  } else if (!usbChecked && !usbProbe) {
-    rsTone = "idle";
-    rsSummary = "检查中…";
+  } else if (rsUsb === undefined) {
+    rsTone = "unknown";
+    rsSummary = usbProbe?.error ? "USB 检查失败" : "等待 USB 检测";
   } else if (!rsUsb && usbProbe?.rawLsusb.toLowerCase().includes("2bc5:0840")) {
-    rsTone = "idle";
-    rsSummary = "未使用 · 已连接 Gemini 305";
+    rsSummary = "未连接外置相机";
   } else if (!rsUsb) {
     rsTone = "fail";
-    rsSummary = "无 USB";
-    rsFailure = "未检测到 Intel RealSense（lsusb 8086:*）";
+    rsSummary = "未检测到 D435i";
+  } else if (rsFresh && !rsTopicOk) {
+    rsTone = "warn";
+    rsSummary = "RGB 光学帧不匹配";
+    rsFailure = "请检查外置相机话题的发布者和 frame_id";
   } else if (rsNode || rsTopicOk) {
     rsTone = "ok";
-    rsSummary = rsTopicOk ? `运行中 · ${formatHz(rsHz)}` : "节点运行中";
-    rsDetail = rsTopicOk
-      ? `/camera/camera/color/image_raw · ${formatHz(rsHz)}`
-      : "USB 已识别且 RealSense 节点在跑";
+    rsSummary = rsTopicOk ? "已收到外置 RGB" : "节点运行中";
   } else {
     rsTone = "warn";
-    rsSummary = "USB 有 · 无 Topic/节点";
-    rsFailure = "USB 已识别，但未检测到 RealSense 节点或图像 Topic；可一键拉起 rs_launch.py";
+    rsSummary = armMode ? "USB 已连接，等待启动" : "USB 已连接，等待节点检查";
   }
   const realsenseCard: StatusCardModel = {
     id: "realsense",
-    title: "RealSense",
+    title: "RealSense D435i · 眼在手外",
     tone: rsTone,
     summary: rsSummary,
-    detail: rsDetail,
     failureReason: rsFailure,
     rows: [
-      { label: "USB 8086", value: rsUsb ? "已识别" : "未插", tone: rsUsb ? "ok" : "fail" },
-      { label: "节点", value: rsNode ? "运行中" : "未运行", tone: rsNode ? "ok" : "idle" },
-      { label: "图像 Topic", value: rsTopicOk ? formatHz(rsHz) : "无采样", tone: rsTopicOk ? "ok" : "idle" },
-      { label: "PID", value: armMode?.realsensePid ? String(armMode.realsensePid) : "—" },
+      { label: "USB 8086:0b3a", value: rsUsb === undefined ? "待确认" : rsUsb ? "已识别" : "未连接", tone: rsUsb ? "ok" : "idle" },
+      { label: "节点", value: rsNode ? (rsManaged ? `运行中 · PID ${armMode?.realsensePid}` : "外部运行") : armMode ? "未运行" : "待确认", tone: rsNode ? "ok" : "idle" },
+      { label: "RGB 话题", value: D435I_RGB_TOPIC },
+      { label: "Topics 采样", value: rsSample, tone: rsTopicOk ? "ok" : "idle" },
     ],
-    note: "重启使用 ros2 launch realsense2_camera rs_launch.py；不写入 ros2-stack。",
+    note: "独立启动外置 D435i，保留腕部相机。启动时核验 RGB 和对齐深度。",
     actions: [
       {
         id: "realsense-restart",
-        label: busy("realsense-restart") ? "拉起中…" : "重新拉起",
+        label: rsBusy ? "启动中…" : rsNode ? "重启 D435i" : "启动 D435i",
         kind: "restart",
-        disabled: !sshOk || busy("realsense-restart"),
-        disabledReason: !sshOk ? "SSH 未就绪" : busy("realsense-restart") ? "操作进行中" : undefined,
+        disabled: Boolean(rsBlocked),
+        disabledReason: rsBlocked,
       },
     ],
   };

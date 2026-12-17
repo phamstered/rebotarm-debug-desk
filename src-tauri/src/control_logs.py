@@ -7,6 +7,11 @@ import stat
 import sys
 
 
+# Keep the legacy Gemini log filename intact. D435i has its own launcher.
+LOG_STEMS = {'teleop': 'teleop', 'trajectory': 'trajectory', 'teaching': 'teaching',
+             'realsense': 'd435i', 'gemini': 'realsense', 'moveit': 'moveit', 'vla': 'trajectory'}
+
+
 def fingerprint(stream, size):
     stream.seek(max(0, size - 64))
     return hashlib.sha256(stream.read(min(size, 64))).hexdigest()
@@ -14,7 +19,7 @@ def fingerprint(stream, size):
 
 def capture_baseline(home=None):
     home = Path(home or Path.home())
-    paths = [(home / '.cache/robot-console' / f'arm-{s}.log') for s in ('teleop', 'trajectory', 'teaching', 'realsense', 'moveit')]
+    paths = [(home / '.cache/robot-console' / f'arm-{s}.log') for s in set(LOG_STEMS.values())]
     paths += list((home / '.ros/log').glob('ros2_control_node_*.log'))
     if len(paths) > 4096:
         raise ValueError('日志文件过多，请先归档')
@@ -39,9 +44,9 @@ def capture_baseline(home=None):
 def read_log(source, download=False, home=None, baseline=None, incremental=False):
     home = Path(home or Path.home())
     cache = home / '.cache/robot-console'
-    if source in ('teleop', 'trajectory', 'teaching', 'vla', 'realsense', 'moveit'):
+    if source in LOG_STEMS:
         root = cache
-        path = cache / ('arm-' + ('trajectory' if source == 'vla' else source) + '.log')
+        path = cache / ('arm-' + LOG_STEMS[source] + '.log')
     elif source == 'controller':
         root = home / '.ros/log'
         paths = [p for p in root.glob('ros2_control_node_*.log') if p.is_file()]
@@ -99,7 +104,7 @@ def terminal_batch(cursors, home=None):
     """One SSH request, allowlisted sources, byte cursors with rotation detection."""
     entries = []
     next_cursors = {}
-    for source in ('teleop', 'trajectory', 'teaching', 'moveit', 'controller', 'realsense'):
+    for source in ('teleop', 'trajectory', 'teaching', 'moveit', 'controller', 'realsense', 'gemini'):
         snapshot = read_log(source, home=home, baseline=cursors, incremental=True)
         if not snapshot['exists']:
             continue

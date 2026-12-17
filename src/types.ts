@@ -579,7 +579,7 @@ export type RemoteActionResult = {
   detail: string;
 };
 
-export type ControlLogSource = "teaching" | "teleop" | "trajectory" | "vla" | "moveit" | "controller" | "realsense";
+export type ControlLogSource = "teaching" | "teleop" | "trajectory" | "vla" | "moveit" | "controller" | "realsense" | "gemini";
 export type ControlLogSnapshot = {
   source: ControlLogSource;
   path: string;

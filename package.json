@@ -29,7 +29,7 @@
     "test:motor-e2e": "node --test scripts/motor-joint1-e2e.node-test.mjs scripts/motor-test-report.node-test.mjs",
     "report:motor": "node scripts/motor-test-report.mjs",
     "e2e:motor:joint1": "node scripts/motor-joint1-e2e.mjs",
-    "test:camera": "python3 -m unittest discover -s src-tauri/tests -p 'test_gemini_camera.py'"
+    "test:camera": "python3 -m unittest discover -s src-tauri/tests -p 'test_*_camera.py'"
   },
   "dependencies": {
     "@react-three/fiber": "^9.3.0",

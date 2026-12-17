@@ -551,3 +551,34 @@ it("never infers MIT from absent or expired managed POS_VEL feedback", () => {
     const card=cards.find(c=>c.id==="realsense")!;
     expect(card.tone).toBe("idle");expect(card.failureReason).toBeUndefined();
   });
+
+describe("external D435i status", () => {
+  function externalCard(extra: Partial<Parameters<typeof buildStatusCards>[0]> = {}) {
+    return buildStatusCards({ ...baseCardInput, ...extra }).find(card => card.id === "realsense")!;
+  }
+  it("only counts recent RGB samples from the D435i optical frame", () => {
+    const sample = { count: 10, firstAt: 0, lastAt: performance.now(), hz: 15,
+      data: { header: { frame_id: "d435i_color_optical_frame" } } };
+    const live = externalCard({ realsenseTopicSample: sample });
+    expect(live.summary).toBe("已收到外置 RGB");
+    expect(live.rows).toContainEqual(expect.objectContaining({ label: "Topics 采样", value: "15.0 Hz" }));
+    const stale = externalCard({ realsenseTopicSample: { ...sample, lastAt: sample.lastAt - 2000 } });
+    expect(stale.tone).toBe("warn");
+    expect(stale.rows).toContainEqual(expect.objectContaining({ value: "无近期采样" }));
+    const wrist = externalCard({ realsenseTopicSample: { ...sample, data: { header: { frame_id: "gemini305_left_wrist_color_optical_frame" } } } });
+    expect(wrist.tone).toBe("warn");
+    expect(wrist.summary).toContain("光学帧不匹配");
+  });
+  it("distinguishes external nodes from managed processes without reporting unobserved images", () => {
+    const running = { ...baseCardInput.armMode, realsenseRunning: true };
+    const unmanaged = externalCard({ armMode: running });
+    expect(unmanaged.summary).toBe("节点运行中");
+    expect(unmanaged.rows).toContainEqual(expect.objectContaining({ value: "无近期采样" }));
+    expect(unmanaged.actions?.[0]).toMatchObject({ disabled: true, disabledReason: "外部启动，请在原终端管理" });
+    expect(externalCard({ armMode: { ...running, realsensePid: 789 } }).actions?.[0])
+      .toMatchObject({ disabled: false, label: "重启 D435i" });
+    expect(externalCard({ hello: { runtimeGateway: true } }).actions?.[0])
+      .toMatchObject({ disabled: true, disabledReason: expect.stringContaining("Jetson Runtime") });
+    expect(externalCard({ usbProbe: { ...baseCardInput.usbProbe, error: "timeout" } }).tone).toBe("unknown");
+  });
+});
