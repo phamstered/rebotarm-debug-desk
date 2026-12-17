@@ -186,6 +186,8 @@ node scripts/smoke-bridge.mjs 18765
 
 若 API 请求失败，可在 **Actions → Close linked issues → Run workflow** 选择默认分支，填写已合并的 **PR 编号**重跑。也可在仓库内执行 `gh workflow run close-linked-issues.yml --ref main -f pr_number=123`。若合并后编辑过正文，工作流会从最近 10 次修订中检查合并前的最后一版。无法核实当时存在独立关闭指令时会跳过该 Issue，并在运行日志中说明原因。
 
+核验任务的检出步骤使用 Node 24。它只从默认分支读取 `scripts/close-linked-issues.mjs`，不运行 PR 分支中的代码，也不保留 Git 凭据。
+
 ### Teleop 的 Graph / DDS 故障
 
 Topic Graph 的「显示调试 Bridge」只控制本控制台节点，不会隐藏 STM32 或相机节点。Bridge 与一键 arm 启动使用进程级 Fast DDS UDP profile，避免损坏的 SHM 锁影响 ROS 发现；显式 DDS XML 环境变量可覆盖，详见 [架构](docs/architecture.md#console-managed-ros-transport)。升级此修复需要更新桌面、部署 Bridge，并更新/构建控制栈的 `joint_state_relay`；不需要改写外部 Star Arm 驱动。
