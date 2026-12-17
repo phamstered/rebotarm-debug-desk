@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
 import { ActionButton, ActionIcon } from "./ActionButton";
 import { baseDirections, cameraAim, centerAim, sampleWrist, wristDepthImage } from "./aiCameraLogic";
+import type { BridgeClient } from "./bridge";
+import { D435iPreview, type AuxCameraState } from "./D435iPreview";
 import { decodeRosImage } from "./imageTopicLogic";
 import { JogPanel } from "./JogPanel";
 import { jogFresh } from "./jogLogic";
@@ -9,6 +11,8 @@ import type { ColoredPointCloud, RgbdSessionState } from "./rgbdPointCloudLogic"
 import "./aiRobotView.css";
 
 type Props = {
+  bridge: BridgeClient;
+  auxState: AuxCameraState;
   cloud: ColoredPointCloud | null;
   status?: Pick<RgbdSessionState, "enabled" | "stale" | "fps" | "tfError" | "waitingReason" | "expiresAt"> | null;
   info: MotionControlInfo;
@@ -16,9 +20,7 @@ type Props = {
   jog: ComponentProps<typeof JogPanel>;
 };
 
-const reservedCameras = ["俯视相机", "辅助相机"];
-
-export function AiRobotView({ cloud, status, info, error, jog }: Props) {
+export function AiRobotView({ bridge, auxState, cloud, status, info, error, jog }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const [depth, setDepth] = useState(false);
   const [multiple, setMultiple] = useState(false);
@@ -88,11 +90,12 @@ export function AiRobotView({ cloud, status, info, error, jog }: Props) {
             {depth && <span className="ai-depth-legend">近 <i /> 1.5 m+</span>}
           </>}
         </div>
-        <div className="ai-reserved" aria-label="预留相机窗口">
-          {reservedCameras.map(name => <section key={name} aria-label={name}>
-            <ActionIcon name="expand" /><b>{name}</b><span>未接入</span>
-          </section>)}
-        </div>
+        {multiple && <div className="ai-reserved" aria-label="其他相机窗口">
+          <section aria-label="俯视相机">
+            <ActionIcon name="expand" /><b>俯视相机</b><span>未接入</span>
+          </section>
+          <D435iPreview bridge={bridge} state={auxState} />
+        </div>}
       </div>
       <div className="ai-sample">
         <div><strong>取样点相对 TCP</strong><span>基座 · mm</span>

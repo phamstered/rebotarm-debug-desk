@@ -46,7 +46,7 @@ describe("Robot View lifecycle", () => {
     expect(screen.getByLabelText("运动状态面板")).toHaveTextContent("核验通过");
   });
 
-  it("retains the scene in all modes and only shows the current wrist pair in AI mode", async ({onTestFinished}) => {
+  it("retains the scene in all modes and keeps wrist sampling independent of the optional D435i feed", async ({onTestFinished}) => {
     const putImageData = vi.fn();
     const context = vi.spyOn(HTMLCanvasElement.prototype, "getContext")
       .mockReturnValue({ putImageData } as unknown as CanvasRenderingContext2D);
@@ -61,9 +61,11 @@ describe("Robot View lifecycle", () => {
         bytes:new Uint8Array([244,1]), intrinsics:[100,0,.5,0,100,.5,0,0,1], opticalToTarget:identity4(),
       },
     };
+    const request = vi.fn().mockResolvedValue({ op: "subscribed" });
+    const cameraBridge = { request, onMessage: vi.fn(() => vi.fn()) } as unknown as BridgeClient;
     const viewer = (mode: RobotViewMode, token = "wrist", stale = false) => (
       <MotionLayoutProvider active compact focusMode={mode !== "normal"}>
-        <UrdfViewer {...props} mode={mode} rgbdCloud={cloud} jointAt={performance.now()}
+        <UrdfViewer {...props} bridge={cameraBridge} auxState="live" mode={mode} rgbdCloud={cloud} jointAt={performance.now()}
           rgbdSubscriptionId={token} rgbdStatus={{enabled:true,tfOk:true,tfError:"",fps:24,stale}} />
       </MotionLayoutProvider>
     );
@@ -77,13 +79,23 @@ describe("Robot View lifecycle", () => {
     expect(scene).not.toBeVisible();
     expect(scene).toHaveAttribute("data-frameloop", "never");
     expect(screen.getByLabelText("腕部相机实时 RGB")).toBeVisible();
-    expect(screen.getAllByText("未接入")).toHaveLength(2);
-    expect(screen.getByLabelText("俯视相机").querySelector("canvas")).toBeNull();
+    expect(screen.queryByLabelText("辅助相机")).toBeNull();
+    expect(request).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button",{name:"多画面"}));
+    expect(screen.getByLabelText("俯视相机").querySelector("canvas")).toBeNull();
+    expect(screen.getByLabelText("俯视相机")).toHaveTextContent("未接入");
+    expect(screen.getByLabelText("辅助相机")).toHaveTextContent("D435i");
+    expect(request).toHaveBeenCalledWith({op:"subscribe",topic:"/cameras/external/d435i/color/preview",
+      type:"sensor_msgs/msg/Image"}, 10000, undefined, "ai-aux-d435i");
     expect(screen.getByRole("button",{name:"多画面"})).toHaveAttribute("aria-pressed","true");
     fireEvent.click(screen.getByRole("button",{name:"深度"}));
     expect(screen.getByLabelText("腕部相机对齐深度")).toBeVisible();
     expect(screen.getAllByText("500.0").length).toBeGreaterThan(0);
+    expect(request).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button",{name:"多画面"}));
+    expect(request).toHaveBeenLastCalledWith({op:"unsubscribe",topic:"/cameras/external/d435i/color/preview"},
+      10000, undefined, "ai-aux-d435i");
+    expect(screen.getByLabelText("腕部相机对齐深度")).toBeVisible();
     for (const unavailable of [viewer("ai","new"),viewer("ai","wrist",true)]) {
       view.rerender(unavailable);
       expect(screen.queryByRole("img", {name:"腕部相机对齐深度"})).toBeNull();

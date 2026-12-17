@@ -39,6 +39,7 @@ import { useMotionLayout } from "./MotionLayout";
 import { TcpPosePanel } from "./TcpPosePanel";
 import type { TcpHandleFrame, TcpTargetPose } from "./tcpPoseInteractionLogic";
 import { JogPanel } from "./JogPanel";
+import type { AuxCameraState } from "./D435iPreview";
 import { AiRobotView } from "./AiRobotView";
 import type { RobotViewMode } from "./MotionPage";
 import { JointRotationPanel } from "./JointRotationPanel";
@@ -165,6 +166,7 @@ export function UrdfViewer({
   onSendTrajectory: _onSendTrajectory,
   active = true,
   mode = "normal",
+  auxState = "disconnected",
   motionInfo = { state: "idle" },
   jointMotion: providedJointMotion,
   onSavePose,
@@ -188,6 +190,7 @@ export function UrdfViewer({
 }: {
   active?: boolean;
   mode?: RobotViewMode;
+  auxState?: AuxCameraState;
   motionInfo?: MotionControlInfo;
   jointMotion?: PositionMotionControls;
   onSavePose?(): void;
@@ -485,7 +488,7 @@ export function UrdfViewer({
 
   return (
     <div className={`viewer${normal && interaction === "joint" ? " joint-mode" : ""}`}>
-      {ai && active && <AiRobotView key={handleSession + token} cloud={liveCloud} status={rgbdStatus}
+      {ai && active && <AiRobotView key={handleSession + token} bridge={bridge} auxState={auxState} cloud={liveCloud} status={rgbdStatus}
         error={overlayError || loading} info={motionInfo} jog={jogProps} />}
       <div className="viewer-layout" hidden={ai} onContextMenu={event=>{if(!(event.target as Element).closest('.viewer-heads-up'))canvasMenu.onContextMenu(event);}}>
       {canvasMenu.menu}{normal && <div className="viewer-canvas-menu">{canvasMenu.trigger}</div>}

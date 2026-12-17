@@ -59,7 +59,8 @@ import type { TrajectoryDriveRequest } from "./TrajectoryDriveControl";
 import { StatusPage } from "./StatusPage";
 import { useArmModeWorkflow } from "./armModeWorkflowLogic";
 import type { BridgeHelloInfo, StatusCardAction, StatusCardModel } from "./statusLogic";
-import { D435I_RGB_TOPIC, formatHardwareMode, isFault11Latched } from "./statusLogic";
+import { D435I_RGB_TOPIC } from "./imageTopicLogic";
+import { formatHardwareMode, isFault11Latched } from "./statusLogic";
 import { createCommandPayload } from "./motorLogic";
 import { TopicInspector } from "./TopicInspector";
 import { addFieldsToSeries } from "./dataGraphLogic";
@@ -2341,6 +2342,8 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         robot={<>          {(robotVisited || (appPage === "motion" && motionTab === "robot")) && (
             <UrdfViewer
               mode={robotMode}
+              auxState={nativeMain || stage !== "connected" ? "disconnected" : !liveUpdates ? "paused"
+                : bridgeHello?.runtimeGateway ? "unsupported" : "live"}
               clockSync={clockSync}
               active={appPage === "motion" && motionTab === "robot" && windowVisible}
               xml={urdf}

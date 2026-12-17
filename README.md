@@ -76,7 +76,7 @@ Motion 的 Robot View 在同一连接内保留已加载场景和 128 MiB 资源�
 
 行为细节与单元测试矩阵见 [docs/basic-features.md](docs/basic-features.md)；连接补充见 [docs/connect.md](docs/connect.md)。
 
-Robot View 右上角可切换[普通模式、专注模式和 AI 模式](docs/basic-features.md#robot-view-显示模式)。普通模式保留调试浮窗，专注模式只在画布中展示 3D 场景，AI 模式将腕部 RGB / 对齐深度与平移、旋转、夹爪控件并排显示。「多画面」预留俯视和辅助相机窗口，目前只有腕部画面接入。
+Robot View 右上角可切换[普通模式、专注模式和 AI 模式](docs/basic-features.md#robot-view-显示模式)。普通模式保留调试浮窗，专注模式只在画布中展示 3D 场景，AI 模式将腕部 RGB / 对齐深度与平移、旋转、夹爪控件并排显示。「多画面」在辅助窗口展示外置 D435i 的实时 RGB，俯视窗口保留。Jetson 需安装带 `d435i_preview.py` 的 `rebotarm_gazebo`，在 Status 启动或重启 D435i。
 
 Robot View 的[快速点动](docs/basic-features.md#快速点动)支持基座和工具轴平移、旋转及夹爪单指开闭。勾选安全确认后单击执行一步，「运动控制」显示停稳后的实测增量与偏差。需要支持 `jog_supported` 的 Bridge。
 
