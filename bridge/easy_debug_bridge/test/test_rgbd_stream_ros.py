@@ -294,7 +294,8 @@ def main(binary):
                 setattr(robot, component, True)
                 drain(ws, .6)
                 recovered, _ = frames(ws, .8)
-                assert len(recovered) >= 4 and all(f['tf_ok'] and 'depth' in f for f in recovered)
+                assert len(recovered) >= 4 and all(f['tf_ok'] and 'depth' in f for f in recovered), (
+                    component, [(f.get('rgb_only', False), f.get('frame_age_ms')) for f in recovered])
                 check_unique(recovered)
 
             # Unsubscribe + resubscribe excludes every prior token after the ACK.

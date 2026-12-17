@@ -41,10 +41,14 @@ inline bool usable_rgbd_stamp(int64_t stamp, int64_t now, int64_t consumed) {
 inline bool rgb_only_due(std::chrono::steady_clock::time_point now,
                          std::chrono::steady_clock::time_point last_pair,
                          std::chrono::steady_clock::time_point last_colour,
-                         double max_fps) {
+                         double max_fps, bool pending_tf = false) {
   if (!std::isfinite(max_fps) || max_fps <= 0.) return false;
   const std::chrono::duration<double> interval(1. / max_fps);
-  return now - last_pair >= std::chrono::milliseconds(100) &&
+  // A claimed pair can legitimately wait 150 ms for TF. Allow another
+  // 50 ms for capture cadence. Bound this by the last successful pair,
+  // never the latest claim, so repeated TF misses can't starve colour.
+  const auto grace = std::chrono::milliseconds(pending_tf && last_colour <= last_pair ? 200 : 100);
+  return now - last_pair >= grace &&
          now - last_pair >= interval && now - last_colour >= interval;
 }
 

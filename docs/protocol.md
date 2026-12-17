@@ -440,7 +440,7 @@ RGB、对齐 Depth 和 CameraInfo 分别按发现的发布端选取兼容的可�
 
 ### 仅观察的彩色帧
 
-AI 模式在 `subscribe_rgbd` 上设置可选的 `rgb_fallback: true`，同时必须带非空 `subscription_id`。旧 Bridge 可以忽略此选项。普通模式不请求此类帧。完整配对持续缺失至少 100 ms 且跨过一个请求帧周期时，Bridge 可以从同一订阅取最新鲜的彩色图像，按预览尺寸和帧率上限经 WebSocket 发送。该消息使用 RCD1，声明 `tf_ok: false` 和 `rgb_only: true`，包含 `tf_error`、订阅令牌、三个来源话题、目标与光学帧、`frame_age_ms`、`rgb` 和 `data_length`。载荷只有一张彩色图，偏移为零。没有深度、内参、位姿或检测框。协商了 QUIC 时仍走可靠预览连接并带共享的 `preview_sequence`。
+AI 模式在 `subscribe_rgbd` 上设置可选的 `rgb_fallback: true`，同时必须带非空 `subscription_id`。旧 Bridge 可以忽略此选项。普通模式不请求此类帧。完整帧缺失至少 100 ms 且跨过一个请求帧周期后，允许切换到仅 RGB。若已配对且正在等待 TF，首次切换的等待门槛为 200 ms，从上次完整帧或订阅开始计时。连续缺失时，新配对不会反复重置等待时间，已进入仅 RGB 后仍按请求帧率限速。Bridge 从同一订阅取最新鲜的彩色图像，按预览尺寸和帧率上限经 WebSocket 发送。该消息使用 RCD1，声明 `tf_ok: false` 和 `rgb_only: true`，包含 `tf_error`、订阅令牌、三个来源话题、目标与光学帧、`frame_age_ms`、`rgb` 和 `data_length`。载荷只有一张彩色图，偏移为零。没有深度、内参、位姿或检测框。协商了 QUIC 时仍走可靠预览连接并带共享的 `preview_sequence`。
 
 桌面检查来源、尺寸、时间戳、有效期和订阅令牌。单独的彩色帧只可观察，不可取样或点动，也不会成为抓取快照。它与完整组分别受 500 ms 有效期约束，不能延长旧的几何数据。没有有效彩色数据时仍显示缺帧原因。完整组恢复后自动恢复相应的几何显示，其他运动条件依然需要满足。
 

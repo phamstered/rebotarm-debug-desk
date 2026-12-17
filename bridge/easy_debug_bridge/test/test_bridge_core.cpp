@@ -440,6 +440,11 @@ int main() {
     using easy_debug_bridge::rgb_only_due;
     assert(!rgb_only_due(start + 99ms, start, start, 30.));
     assert(rgb_only_due(start + 100ms, start, start, 30.));
+    assert(!rgb_only_due(start + 120ms, start, start, 30., true));
+    assert(!rgb_only_due(start + 199ms, start, start, 30., true));
+    assert(rgb_only_due(start + 200ms, start, start, 30., true));
+    assert(rgb_only_due(start + 140ms, start, start + 100ms, 30., true));
+    assert(!rgb_only_due(start + 260ms, start + 140ms, start + 100ms, 30., true));
     assert(!rgb_only_due(start + 130ms, start, start + 100ms, 30.));
     assert(rgb_only_due(start + 135ms, start, start + 100ms, 30.));
     assert(!rgb_only_due(start + 150ms, start, start, 5.));

@@ -2453,7 +2453,8 @@ class BridgeNode : public rclcpp::Node {
     const auto steady = Clock::now();
     const auto last_pair = session->last_valid_pair == Clock::time_point{}
         ? session->started : session->last_valid_pair;
-    if (!easy_debug_bridge::rgb_only_due(steady, last_pair, session->last_rgb_only, session->max_fps))
+    if (!easy_debug_bridge::rgb_only_due(steady, last_pair, session->last_rgb_only,
+                                         session->max_fps, session->pending.has_value()))
       return;
     sensor_msgs::msg::Image::ConstSharedPtr rgb;
     {
