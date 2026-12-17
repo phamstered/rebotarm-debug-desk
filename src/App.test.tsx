@@ -2113,6 +2113,15 @@ it("uses a compact Motion header with icon navigation, recoverable panels and to
   await user.click(screen.getByRole('button',{name:'专注模式'}));expect(view.container.querySelector('.app-shell')).toHaveClass('motion-focus');
   expect(screen.getByLabelText('Motion Controllers')).not.toBeVisible();
   await user.click(screen.getByRole('button',{name:'退出专注'}));expect(screen.getByRole('region',{name:'Controller 管理'})).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "AI 模式" }));
+  expect(screen.getByRole("button", { name: "AI 模式" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByLabelText("Motion Controllers")).not.toBeVisible();
+  await user.click(screen.getByRole("tab", { name: "姿态库" }));
+  expect(screen.queryByRole("button", { name: "AI 模式" })).toBeNull();
+  expect(view.container.querySelector(".app-shell")).not.toHaveClass("motion-focus");
+  await user.click(screen.getByRole("tab", { name: "Robot View" }));
+  await user.click(screen.getByRole("button", { name: "普通模式" }));
+  expect(screen.getByRole("region", { name: "Controller 管理" })).toBeVisible();
   expect(view.container.querySelector('.app-shell')).toHaveClass('nav-icons');
 });
 

@@ -63,6 +63,13 @@ export type ColoredPointCloud = {
   subscriptionId?: string;
   /** Original color plane of this pair, independent of depth and point filters. */
   rgbPreview?: RosImageMessage;
+  /** Aligned plane from the same packet. Retain a view, not a second frame copy. */
+  depthPreview?: {
+    image: RgbdImageMeta;
+    bytes: Uint8Array;
+    intrinsics: number[];
+    opticalToTarget: Mat4;
+  };
   objects?: ObjectDetectionFrame;
   /** Positions in URDF / base_link meters (Z-up). */
   positions: Float32Array;
@@ -329,6 +336,7 @@ export function buildColoredPointCloud(
 
   return {
     rgbPreview: { ...rgb, data_bytes: rgbBytes },
+    depthPreview: { image: depth, bytes: depthBytes, intrinsics: info.k, opticalToTarget: transform },
     positions: positions.subarray(0, count * 3),
     colors: colors.subarray(0, count * 3),
     depths: depths.subarray(0, count),

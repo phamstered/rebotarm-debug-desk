@@ -21,7 +21,7 @@ const bounds = Array(6).fill("");
 const click = (el: HTMLElement) => fireEvent.click(el);
 const safety = () => screen.getByRole("checkbox");
 const btn = (name: RegExp) => screen.getByRole("button", { name });
-function fixture() {
+function fixture(aiCameraIssue?: string) {
   const executeJog = vi.fn(),
     cancel = vi.fn();
   const motion: PositionMotionControls = {
@@ -51,10 +51,11 @@ function fixture() {
     },
   };
   const at = performance.now();
-  function Panel({ measured = pose }: { measured?: typeof pose }) {
+  function Panel({ measured = pose, camera = aiCameraIssue }: { measured?: typeof pose; camera?: string }) {
     const [armed, setArmed] = useState(false);
     return (
       <JogPanel
+        aiCameraIssue={camera}
         active
         motion={{ ...motion, armed, setArmed }}
         pose={measured}
@@ -68,7 +69,7 @@ function fixture() {
     );
   }
   const view = render(<Panel />);
-  return { motion, executeJog, cancel, refresh: (measured = pose) => view.rerender(<Panel measured={measured} />) };
+  return { motion, executeJog, cancel, refresh: (measured = pose, camera = aiCameraIssue) => view.rerender(<Panel measured={measured} camera={camera} />) };
 }
 afterEach(() => {
   vi.restoreAllMocks();
@@ -76,6 +77,32 @@ afterEach(() => {
   localStorage.clear();
 });
 describe("快速点动", () => {
+  it("keeps all AI axes visible and uses the step belonging to the clicked axis", () => {
+    const { executeJog, refresh } = fixture("");
+    vi.spyOn(trajectory, "planTrajectory").mockReturnValue({
+      plan: { positionError: 0, orientationError: 0 } as trajectory.TrajectoryPlan,
+    });
+    click(within(screen.getByRole("group", {name: "TCP 平移"})).getByText("5"));
+    click(within(screen.getByRole("group", {name: "TCP 旋转"})).getByText("10"));
+    expect(btn(/Yaw −/)).toBeDisabled();
+    expect(btn(/↑ 前/)).toBeDisabled();
+    click(safety());
+    click(btn(/↑ 前/));
+    click(btn(/Yaw −/));
+    click(btn(/闭合/));
+    expect(executeJog.mock.calls.map(([jog]) => [jog.axis, jog.delta])).toEqual([
+      ["x", .005], ["yaw", expect.closeTo(-Math.PI / 18)], ["gripper", -.001],
+    ]);
+    fireEvent.change(screen.getByLabelText("点动坐标系"), { target: { value: "tool" } });
+    expect(safety()).not.toBeChecked();
+    click(safety());
+    refresh(pose, "腕部相机画面已过期");
+    expect(safety()).not.toBeChecked();
+    expect(safety()).toBeDisabled();
+    refresh();
+    expect(btn(/闭合/)).toBeDisabled();
+    expect(btn(/Yaw −/)).toBeDisabled();
+  });
   it("translates along the selected axes, rotates about TCP, rejects bad steps and checks base bounds", () => {
     expect(jogTarget(pose, step, bounds).position[1]).toBeCloseTo(0.001);
     expect(jogTarget(pose, { ...step, frame: "base" }, bounds).position[0]).toBeCloseTo(0.251);

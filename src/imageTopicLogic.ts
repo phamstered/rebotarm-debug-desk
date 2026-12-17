@@ -1,3 +1,7 @@
+export const D435I_RGB_TOPIC = "/cameras/external/d435i/color/image_raw";
+export const D435I_PREVIEW_TOPIC = "/cameras/external/d435i/color/preview";
+export const D435I_OPTICAL_FRAME = "d435i_color_optical_frame";
+
 export type RosImageMessage = {
   header?: { stamp?: { sec?: number; nanosec?: number }; frame_id?: string };
   height: number;

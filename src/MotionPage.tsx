@@ -6,8 +6,23 @@ import { MotionDivider, MotionLayoutProvider } from "./MotionLayout";
 import { MotionOutputPanel, MotionOutputProvider } from "./MotionOutput";
 import type { MotionTab } from "./appNavigationLogic";
 
+export type RobotViewMode = "normal" | "focus" | "ai";
+
+function RobotModeSwitch({ mode, change }: { mode: RobotViewMode; change(mode: RobotViewMode): void }) {
+  return <div className="robot-mode-switch" role="group" aria-label="Robot View 模式">
+    {([["normal", "普通模式"], ["focus", "专注模式"], ["ai", "AI 模式"]] as const).map(([id, label]) => {
+      const exit = id === "focus" && mode === "focus";
+      return <ActionButton key={id} type="button" aria-pressed={mode === id}
+        aria-label={exit ? "退出专注" : label}
+        onClick={() => change(exit ? "normal" : id)}>{label}</ActionButton>;
+    })}
+  </div>;
+}
+
 export function MotionPage({ active, visible = active, tab, onTabChange, controllersOpen, onToggleControllers,
-  controllers, readiness, robot, urdf, positions, groups, resetVersion, compact = false, focusMode = false, onToggleFocus, connection, connectionLabel, tools, indicators }: {
+  controllers, readiness, robot, urdf, positions, groups, resetVersion, compact = false, focusMode = false, onToggleFocus, robotMode, onRobotModeChange, connection, connectionLabel, tools, indicators }: {
+  robotMode?: RobotViewMode;
+  onRobotModeChange?(mode: RobotViewMode): void;
   compact?: boolean; focusMode?: boolean; onToggleFocus?(): void; connection?: ReactNode; connectionLabel?: ReactNode; tools?: ReactNode; indicators?: ReactNode;
   resetVersion?: number;
   active: boolean;
@@ -48,7 +63,9 @@ export function MotionPage({ active, visible = active, tab, onTabChange, control
         {indicators}
         <WorkspacePopover active={active} label="连接与运动状态" indicator={connectionLabel ?? "连接与状态"}>{connection}<div className="motion-readiness" aria-label="运动就绪状态">{readiness}</div></WorkspacePopover>
         <WorkspacePopover active={active} label="面板"><ActionButton type="button" aria-expanded={controllersOpen && !focusMode} onClick={()=>{if(focusMode){onToggleFocus?.();if(!controllersOpen)onToggleControllers();}else onToggleControllers();}}>{controllersOpen && !focusMode ? "收起 Controllers" : "展开 Controllers"}</ActionButton></WorkspacePopover>
-        <ActionButton type="button" className="toolbar-action" aria-pressed={focusMode} onClick={onToggleFocus}>{focusMode ? "退出专注" : "专注模式"}</ActionButton>
+        {tab === "robot" && robotMode && onRobotModeChange
+          ? <RobotModeSwitch mode={robotMode} change={onRobotModeChange} />
+          : <ActionButton type="button" className="toolbar-action" aria-pressed={focusMode} onClick={onToggleFocus}>{focusMode ? "退出专注" : "专注模式"}</ActionButton>}
         <WorkspacePopover active={active} label="更多工具" indicator="⋯">{tools}</WorkspacePopover>
       </div> : <div className="motion-readiness" aria-label="运动就绪状态">{readiness}</div>}
       <NativePageActions />

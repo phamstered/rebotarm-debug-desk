@@ -22,7 +22,8 @@ export function ViewerFloatingPanels({ error, leading, children, rgbd, rgbPrevie
   const [order, setOrder] = useState<ViewerPanelId[]>([...panelIds]);
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    if (!jogCommand) return;
+    // Only a new command while the floating panels are visible may change their layout.
+    if (!jogCommand || layout?.focusMode) return;
     setSaved(old => ({ ...old, status: { ...boundViewerPanel(old.status ?? defaultViewerPanel("status",bounds),bounds), collapsed:false } }));
     host.current?.querySelector(".viewer-floating-status .viewer-floating-body")?.scrollTo?.(0,0);
   }, [jogCommand]);

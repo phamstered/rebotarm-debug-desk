@@ -76,9 +76,11 @@ Motion 的 Robot View 在同一连接内保留已加载场景和 128 MiB 资源�
 
 行为细节与单元测试矩阵见 [docs/basic-features.md](docs/basic-features.md)；连接补充见 [docs/connect.md](docs/connect.md)。
 
-Robot View 的[快速点动](docs/basic-features.md#快速点动)支持基座和工具轴平移、旋转及夹爪单指开闭。勾选安全确认后单击执行一步，左上运动控制显示停稳后的实测增量与偏差。需要支持 `jog_supported` 的 Bridge。
+Robot View 右上角可切换[普通模式、专注模式和 AI 模式](docs/basic-features.md#robot-view-显示模式)。普通模式保留调试浮窗，专注模式只在画布中展示 3D 场景，AI 模式将腕部 RGB / 对齐深度与平移、旋转、夹爪控件并排显示。「多画面」在辅助窗口展示外置 D435i 的实时 RGB，俯视窗口保留。Jetson 需安装带 `d435i_preview.py` 的 `rebotarm_gazebo`，在 Status 启动或重启 D435i。
 
-在 Robot View 中，MIT 手动 TCP 和机械臂点动收到 MoveIt 成功回执并连续停稳 200 ms 后，可以从新鲜实测位置再次规划。左上角显示实际偏差，超出参考值时也不会仅因该偏差进入 HOLD。完成不代表末端精确到位。POS_VEL、自动抓取和夹爪仍按原规则验收。此功能需要配套更新桌面端和 Bridge。
+Robot View 的[快速点动](docs/basic-features.md#快速点动)支持基座和工具轴平移、旋转及夹爪单指开闭。勾选安全确认后单击执行一步，「运动控制」显示停稳后的实测增量与偏差。需要支持 `jog_supported` 的 Bridge。
+
+在 Robot View 中，MIT 手动 TCP 和机械臂点动收到 MoveIt 成功回执并连续停稳 200 ms 后，可以从新鲜实测位置再次规划。「运动控制」显示实际偏差，超出参考值时也不会仅因该偏差进入 HOLD。完成不代表末端精确到位。POS_VEL、自动抓取和夹爪仍按原规则验收。此功能需要配套更新桌面端和 Bridge。
 
 Robot View 的 TCP 操作区底部可保存当前实测姿态，姿态库页支持编辑、删除及点击执行：控制模式页的 Trajectory 支持 MIT / POS_VEL：确认现场支撑后切换驱动，MIT 启用重力补偿，POS_VEL 停用 effort 输出；核验实际模式与轨迹控制器后启动 MoveIt。会话安全解锁后，MoveIt2 规划并执行到保存的六关节位置和可选夹爪（joint7）目标；HOME 从当前 SRDF 同步并保持夹爪当前开度，支持取消、停稳确认和实际位置误差诊断。Robot View 的关节调整与 TCP 预览也通过同一运动入口执行；TCP 保留青色球自由拖拽快速定位，使用 XYZ 平移箭头与 RPY 旋转圆环（支持基座/工具坐标）或输入 mm/度微调；松手保留位姿预览，点击确认后以完整 Pose 目标交给 MoveIt 执行。夹爪需要配套控制栈的独立轨迹控制器和标定配置。详见 [已实现功能](docs/basic-features.md)；[设计文档](docs/positions-moveit-design.md) 中的独立窗口等内容仍为后续方案。
 

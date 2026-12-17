@@ -28,9 +28,9 @@ import {
   isVlaControllerActive,
 } from "./vlaLogic";
 
-export type StatusTone = "ok" | "warn" | "fail" | "idle" | "unknown";
+import { D435I_OPTICAL_FRAME, D435I_RGB_TOPIC } from "./imageTopicLogic";
 
-export const D435I_RGB_TOPIC = "/cameras/external/d435i/color/image_raw";
+export type StatusTone = "ok" | "warn" | "fail" | "idle" | "unknown";
 
 export type BridgeHelloInfo = {
   runtimeGateway?: boolean;
@@ -736,7 +736,7 @@ export function buildStatusCards(input: {
   const rsFrame = (realsenseTopicSample?.data as { header?: { frame_id?: string } } | null)?.header?.frame_id;
   const rsAge = realsenseTopicSample ? performance.now() - realsenseTopicSample.lastAt : Infinity;
   const rsFresh = rsAge >= 0 && rsAge < 1000;
-  const rsTopicOk = rsFresh && rsFrame === "d435i_color_optical_frame";
+  const rsTopicOk = rsFresh && rsFrame === D435I_OPTICAL_FRAME;
   const rsSample = !rsFresh ? "无近期采样" : !rsTopicOk ? "光学帧不匹配"
     : realsenseTopicSample && realsenseTopicSample.hz > 0 ? formatHz(realsenseTopicSample.hz) : "已收到";
   const rsBusy = busy("realsense-restart");

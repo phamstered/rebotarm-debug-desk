@@ -18,6 +18,7 @@ import {
   type RgbdFrameMeta,
 } from "./rgbdPointCloudLogic";
 import { applyPoint } from "./kinematicsLogic";
+import { baseDirections, cameraAim, sampleWrist, wristDepthImage } from "./aiCameraLogic";
 
 function encodeMeta(overrides: Partial<RgbdFrameMeta> = {}): RgbdFrameMeta {
   return {
@@ -67,6 +68,22 @@ function payload2x2(): Uint8Array {
 }
 
 describe("rgbd depth decode", () => {
+  it("reads an aligned pixel from the original plane even when the cloud filters it out", () => {
+    const bytes = payload2x2();
+    const cloud = buildColoredPointCloud(encodeMeta(), bytes, { nearM: 1.5 });
+    const plane = cloud.depthPreview!;
+    expect(plane.bytes.buffer).toBe(bytes.buffer);
+    expect(baseDirections(plane)).toEqual(["→", "↓", "远"]);
+    expect(sampleWrist(plane, { x: .25, y: .25 }, [.01, 0, .5])).toEqual({
+      depthMm: 1000, offset: [-15, -5, 500],
+    });
+    expect(sampleWrist(plane, { x: .75, y: .25 })).toBeNull();
+    expect(sampleWrist(plane, { x: .25, y: .75 })?.offset).toBeUndefined();
+    expect(Array.from(wristDepthImage(plane).rgba.slice(4, 8))).toEqual([0, 0, 0, 255]);
+    const rect = new DOMRect(10, 20, 200, 100);
+    expect(cameraAim(rect, 2, 2, 85, 45)).toEqual({ x: .25, y: .25 });
+    expect(cameraAim(rect, 2, 2, 15, 45)).toBeNull();
+  });
   it("decodes 16UC1 mm and treats 0 as invalid", () => {
     const bytes = new Uint8Array([232, 3, 0, 0]); // 1000, 0
     expect(depthMetersFromBytes("16UC1", bytes, 0, false)).toBeCloseTo(1.0);

@@ -8,6 +8,7 @@ import {
   jogTarget,
   jogUnit,
   rotationAxes,
+  rotates,
   validJog,
 } from "./jogLogic";
 import type { JogAxis, JogStep } from "./types";
@@ -18,6 +19,9 @@ import { useWorkspacePreference } from "./workspacePreferences";
 import "./jog.css";
 
 type Props = {
+  /** Only AI mode requires a usable camera in addition to normal motion gates. */
+  aiCameraIssue?: string;
+  aiCameraExpiresAt?: number;
   active: boolean;
   motion?: PositionMotionControls;
   pose: TcpTargetPose | null;
@@ -116,6 +120,8 @@ function timeValue(text: string, max = 2147483647) {
   return /^(?:[0-9]+[.]?[0-9]*|[.][0-9]+)$/.test(text) && n >= 1e-9 && n <= max ? n : null;
 }
 export function JogPanel({
+  aiCameraIssue,
+  aiCameraExpiresAt,
   active,
   motion,
   pose,
@@ -138,7 +144,7 @@ export function JogPanel({
   const tcp = useStep("tcp"),
     spin = useStep("spin"),
     jaw = useStep("finger");
-  const step = rotation ? spin : tcp;
+  const ai = aiCameraIssue !== undefined;
   const seconds = [timeValue(planning, 120), timeValue(armTime), timeValue(jawTime)];
   const g = motion?.gripper,
     busy = !!motion?.busy;
@@ -155,6 +161,8 @@ export function JogPanel({
     }
   }, [jointAt, controllerAt]);
   function unavailable() {
+    if (aiCameraIssue) return aiCameraIssue;
+    if (ai && aiCameraExpiresAt !== undefined && performance.now() >= aiCameraExpiresAt) return "腕部相机画面已过期";
     return !active
       ? "请先加载机械臂模型"
       : !motion
@@ -170,26 +178,32 @@ export function JogPanel({
                 : controller.readinessError || "");
   }
   const block = unavailable();
+  const resetArming = !active || !motion?.armed || (!busy && !!block) || !!aiCameraIssue;
+  const setArmed = motion?.setArmed;
   useEffect(() => {
-    if (!active || !motion?.armed || (!busy && block)) setConfirmed(false);
-  }, [active, motion?.armed, busy, block]);
+    if (resetArming) {
+      setConfirmed(false);
+      if (ai && confirmed) setArmed?.(false);
+    }
+  }, [resetArming, ai, confirmed, setArmed]);
   useEffect(() => {
-    if (!active || !running) return;
+    if (!running || (!active && !ai)) return;
     const stop = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !e.repeat) void motion?.cancel();
     };
     window.addEventListener("keydown", stop);
     return () => window.removeEventListener("keydown", stop);
-  }, [active, running, motion?.cancel]);
+  }, [active, ai, running, motion?.cancel]);
   const armBlock = motion?.tcpPoseReason || (!pose || !model ? "缺少 TCP 位姿" : "");
   const gripBlock =
     motion?.jointTargetsReason ||
     (!g?.available || !g.fresh || !Number.isFinite(g.position) ? g?.message || "等待夹爪实测反馈" : "");
-  const amount = jogStepValue(step.value, rotation),
+  const translation = jogStepValue(tcp.value), angle = jogStepValue(spin.value, true),
     finger = jogStepValue(jaw.value);
+  const amountFor = (axis: JogAxis) => axis === "gripper" ? finger : rotates(axis) ? angle : translation;
   function send(axis: JogAxis, sign: number) {
     const grip = axis === "gripper",
-      value = grip ? finger : amount,
+      value = amountFor(axis),
       duration = seconds[grip ? 2 : 1];
     if (
       !armed ||
@@ -246,7 +260,7 @@ export function JogPanel({
   }
   function key(axis: JogAxis, sign: number, label: string, style = "") {
     const grip = axis === "gripper",
-      v = grip ? finger : amount;
+      v = amountFor(axis);
     const suffix = (sign > 0 ? "+" : "−") + (v ?? "—") + " " + jogUnit(axis);
     const disabled =
       !armed ||
@@ -274,7 +288,14 @@ export function JogPanel({
       </button>
     );
   }
-  const readout = pose ? (rotation ? poseRpyDegrees(pose) : pose.position.map((v) => v * 1000)) : null;
+  function readout(turn: boolean) {
+    const values = pose && !(ai && expired) ? (turn ? poseRpyDegrees(pose) : pose.position.map(v => v * 1000)) : null;
+    return <div className="jog-values" aria-label={ai ? (turn ? "基座实测姿态" : "基座实测位置") : "基座实测位姿"}
+      title="实测值始终相对基座，选择工具坐标时仅改变点动方向">
+      {(turn ? ["R", "P", "Y"] : ["X", "Y", "Z"]).map((a, i) =>
+        <span key={a}>{a} <b>{values?.[i].toFixed(2) ?? "—"}{turn ? "°" : ""}</b></span>)}
+    </div>;
+  }
   const problem =
     block ||
     error ||
@@ -282,7 +303,7 @@ export function JogPanel({
       ? "规划上限应大于 0 且不超过 120 秒"
       : !seconds[1] || !seconds[2]
         ? "运动时长须为有效正数"
-        : !amount || !finger
+        : !finger || (ai ? !translation || !angle : !(rotation ? angle : translation))
           ? "步长须为正数，最多两位小数，旋转小于 180°"
           : armBlock || gripBlock);
   const timing = [
@@ -292,7 +313,7 @@ export function JogPanel({
   ] as const;
   return (
     <section
-      className="jog"
+      className={ai ? "jog ai-jog" : "jog"}
       aria-label="快速点动操作"
       onKeyDown={(e) => {
         if (e.repeat && (e.key === "Enter" || e.key === " ")) e.preventDefault();
@@ -302,6 +323,7 @@ export function JogPanel({
     >
       <div className="jog-scroll">
         <div className="jog-tabs">
+          {ai ? <strong>快速点动 <small>读数相对基座</small></strong> : <>
           <button
             aria-pressed={!rotation}
             disabled={busy}
@@ -322,32 +344,24 @@ export function JogPanel({
           >
             旋转
           </button>
+          </>}
           <select
             aria-label="点动坐标系"
             disabled={busy}
             value={tool ? "tool" : "base"}
-            onChange={(e) => setTool(e.target.value === "tool")}
+            onChange={(e) => {
+              if (ai && armed) { setConfirmed(false); motion?.setArmed(false); }
+              setTool(e.target.value === "tool");
+            }}
           >
             <option value="base">基座 XYZ</option>
             <option value="tool">工具 XYZ</option>
           </select>
         </div>
-        <div
-          className="jog-values"
-          aria-label="基座实测位姿"
-          title="实测值始终相对基座，选择工具坐标时仅改变点动方向"
-        >
-          {(rotation ? ["R", "P", "Y"] : ["X", "Y", "Z"]).map((a, i) => (
-            <span key={a}>
-              {a}{" "}
-              <b>
-                {readout?.[i].toFixed(2) ?? "—"}
-                {rotation ? "°" : ""}
-              </b>
-            </span>
-          ))}
-        </div>
-        <StepRow label={rotation ? "旋转步长" : "TCP 步长"} step={step} rotation={rotation} disabled={busy} />
+        {!ai && <>
+          {readout(rotation)}
+          <StepRow label={rotation ? "旋转步长" : "TCP 步长"} step={rotation ? spin : tcp} rotation={rotation} disabled={busy} />
+        </>}
         <label className="jog-enable">
           <input
             type="checkbox"
@@ -362,24 +376,16 @@ export function JogPanel({
           />
           已确认工具区安全，开启运动
         </label>
-        {rotation ? (
-          <div className="jog-turn">
-            {rotationAxes.map((axis, i) => (
-              <div key={axis}>
-                {key(axis, -1, "↷")}
-                <span>
-                  {axisNames[axis]} · {"XYZ"[i]}
-                </span>
-                {key(axis, 1, "↶")}
-              </div>
-            ))}
-          </div>
-        ) : (
+        {ai && <>
+          <StepRow label="TCP 平移" step={tcp} disabled={busy} />
+          {readout(false)}
+        </>}
+        {(ai || !rotation) && (
           <div className="jog-pad">
             <div className="jog-dial">
               {directions.map(([a, s, label, style]) => key(a, s, label, style))}
               <div className="jog-center">
-                {amount ?? "—"}
+                {translation ?? "—"}
                 <small>mm</small>
               </div>
             </div>
@@ -389,6 +395,19 @@ export function JogPanel({
             </div>
           </div>
         )}
+        {ai && <>
+          <StepRow label="TCP 旋转" step={spin} rotation disabled={busy} />
+          {readout(true)}
+        </>}
+        {(ai || rotation) && <div className="jog-turn">
+          {rotationAxes.map((axis, i) => (
+            <div key={axis}>
+              {key(axis, -1, "↷")}
+              {!ai && <span>{axisNames[axis]} · {"XYZ"[i]}</span>}
+              {key(axis, 1, "↶")}
+            </div>
+          ))}
+        </div>}
         <div className="jog-caption">
           <span>夹爪 · 单指行程</span>
           <b>{g?.fresh && g.position !== undefined ? (g.position * 1000).toFixed(2) : "—"} mm</b>
