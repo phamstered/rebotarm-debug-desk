@@ -239,6 +239,8 @@ export type MotionTcpArrival = {
   orientation_error_rad: number;
   position_tolerance_m: number;
   orientation_tolerance_rad: number;
+  /** Only Bridge can confirm a settled MIT result with advisory errors. */
+  diagnostic_only?: boolean;
 };
 
 export type MotionArrivalError = {
@@ -392,6 +394,7 @@ export type BridgeEnvelope = {
   gripper_feedback_age_ms?: number;
   tcp_pose_supported?: boolean;
   tcp_pose?: TcpPose;
+  tcp_context?: "robot_view";
   joint_rotation_supported?: boolean;
   joint_targets_supported?: boolean;
   motion_duration_supported?: boolean;

@@ -59,11 +59,30 @@ int main() {
   near(sample.position_error_m, .014);
   near(sample.orientation_error_rad, .019);
   assert(sample.valid() && !sample.reached());
+  // MIT may finish on valid measured feedback outside either limit, without
+  // ever treating an inaccurate plan, jog or measurement as within tolerance.
+  const TcpArrival exact{0., 0.}, rotated{0., .03};
+  const JogMeasurement short_step{.003, .007, .0025};
+  assert(!short_step.passed());
+  assert(!measured_tcp_acceptable(exact, &short_step, false));
+  assert(measured_tcp_acceptable(exact, &short_step, true));
+  for (auto pose : {sample, rotated}) {
+    assert(!measured_tcp_acceptable(pose, nullptr, false));
+    assert(measured_tcp_acceptable(pose, nullptr, true));
+    assert(!pose.reached());
+  }
+  const double invalid = std::numeric_limits<double>::quiet_NaN();
+  for (const auto &bad : {JogMeasurement{invalid, 0., .001}, JogMeasurement{0., invalid, .001},
+                          JogMeasurement{0., -.1, .001}, JogMeasurement{0., 0., invalid}}) {
+    assert(!measured_tcp_acceptable(exact, &bad, true));
+    assert(!measured_tcp_acceptable(exact, &bad, false));
+  }
   assert((TcpArrival{.005, .02}.reached()));
   assert((!TcpArrival{std::nextafter(.005, 1.), 0.}.reached()));
   assert((!TcpArrival{0., std::nextafter(.02, 1.)}.reached()));
   const auto overflow = tcp_arrival_error({{1e308, 0., 0.}}, {{-1e308, 0., 0.}});
   assert(!overflow.valid() && !overflow.reached());
+  assert(!measured_tcp_acceptable(overflow, nullptr, true));
   const auto normalized = validate_tcp_pose({{0., 0., 0.}, {0., 0., 0., 1.0005}});
   near(normalized.orientation[3], 1.);
   const auto negative = validate_tcp_pose({{0., 0., 0.}, {0., 0., 0., -1.0005}});

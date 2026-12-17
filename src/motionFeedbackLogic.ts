@@ -9,7 +9,8 @@ export function parseMotionTcpArrival(value: unknown): MotionTcpArrival | undefi
   if (!valid(position_error_m) || !valid(orientation_error_rad) || !valid(position_tolerance_m) ||
       !valid(orientation_tolerance_rad) || !Number.isFinite(position_error_m * 1000) ||
       !Number.isFinite(position_tolerance_m * 1000)) return undefined;
-  return { position_error_m, orientation_error_rad, position_tolerance_m, orientation_tolerance_rad };
+  return { position_error_m, orientation_error_rad, position_tolerance_m, orientation_tolerance_rad,
+    ...(typeof tcp.diagnostic_only === "boolean" ? { diagnostic_only: tcp.diagnostic_only } : {}) };
 }
 
 /** Feedback is a verification snapshot; malformed/absent data never inherits an earlier sample. */

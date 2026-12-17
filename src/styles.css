@@ -338,6 +338,8 @@ header button.ghost { margin-left: 10px; color: #adc1ce; background: transparent
 .motion-tcp-error { display: grid; grid-template-columns: auto 1fr .9fr auto; gap: 4px; text-align: right; color: #a7becd; }
 .motion-tcp-error b { color: #83e0ce; font-weight: 600; }
 .motion-tcp-result .failed, .motion-tcp-error.exceeded b { color: #ffaaa6; }
+.motion-jog-result .motion-diagnostic, .motion-diagnostic .motion-tcp-result span { color: #a8dee7; }
+.motion-diagnostic-exceeded, .motion-diagnostic .motion-tcp-error.exceeded b { color: #ffc36b; font-weight: 600; }
 .motion-joint-errors { margin-top: 3px; border-top: 1px solid #294555; padding-top: 2px; pointer-events: auto; }
 .motion-joint-errors summary { color: #a7becd; cursor: pointer; }
 .motion-joint-errors summary::marker { color: #76d9ce; }

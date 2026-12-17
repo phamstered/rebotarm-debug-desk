@@ -6,8 +6,20 @@ namespace easy_debug_bridge {
 // SI throughout. The tool axes are frozen at the measured start.
 struct JogMeasurement {
   double actual, error, tolerance;
-  bool passed() const { return std::isfinite(actual) && std::isfinite(error) && error <= tolerance; }
+  bool valid() const {
+    return std::isfinite(actual) && std::isfinite(error) && error >= 0 &&
+           std::isfinite(tolerance) && tolerance >= 0;
+  }
+  bool passed() const { return valid() && error <= tolerance; }
 };
+
+// Only the measured end of an executed move may be diagnostic. Planned
+// endpoints always use reached()/passed(), even for manual MIT commands.
+inline bool measured_tcp_acceptable(const TcpArrival &pose, const JogMeasurement *step, bool diagnostic_only) {
+  if (!pose.valid() || (step && !step->valid())) return false;
+  return diagnostic_only || (pose.reached() && (!step || step->passed()));
+}
+
 struct JogStep {
   std::string axis, frame;
   double delta, planning_s;

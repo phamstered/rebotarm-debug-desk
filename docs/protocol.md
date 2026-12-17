@@ -533,8 +533,9 @@ MoveIt 编译依赖缺失时 info 返回 unavailable，move/cancel 返回明确�
 - `tcp_pose` 不能与任何 `home`（包括 false）、`positions`、`joint_targets`、`joint_name`、`joint_position` 字段混用。可附带现有 `gripper_position`（m）与 `motion_duration_s`；省略夹爪保持当前，省略时长先采用 MoveIt 推荐时长，样条动态超限时按自动执行时长规则延长并复验。
 - Bridge 将 TCP fixed 偏移转换为机械臂求解器 tip 的位置与姿态约束，普通目标位置球半径按距离的 25% 取 0.1–3 mm（原地旋转为 3 mm），旋转向量分量容差 0.005 rad。平移点动的位置球半径为增量门槛的一半，旋转点动使用 0.5 mm 位置球和角度门槛四分之一的分量容差。夹爪存在时附带独立 JointConstraint；其模型、标定、接口与硬件门禁不变。
 - Pose 始终 plan-only；执行前核对关节集合、限位、全段时序/速度/加速度、实测起点及 FK 终点（TCP 位置 ≤5 mm、姿态最短角 ≤0.02 rad）。姿态被规划器忽略时，即使 Action success 也拒绝 ExecuteTrajectory。
-- Action 结果、取消和心跳沿用点位协议。实测 TCP 位姿仍须达标、所有受控轴停稳持续 200 ms 才成功。Bridge 不再额外检查计划关节最终位置误差是否达标。TCP 位置或姿态任一超差均报告失败。MoveIt 的关节空间路径不保证笛卡尔直线或逐点跟随鼠标。
-- TCP 的 ExecuteTrajectory 已受理并确认停稳后，终态 `position_motion` 事件可在 `arrival_errors` 同级携带 `tcp_arrival`。该对象包含四个有限非负数，分别为目标与同一帧实测 FK 的位置距离 `position_error_m`（m）、姿态最短角 `orientation_error_rad`（rad），以及核验所用的 `position_tolerance_m`（0.005）和 `orientation_tolerance_rad`（0.02）。等于门槛视为达标。位置与姿态均达标也不能替代 Action 结果。
+- Robot View 独立手动 TCP 和机械臂点动在 `position_move` 顶层标记 `tcp_context: "robot_view"`。仅允许在独立 `tcp_pose` 且不带 `gripper_position` 时使用。重复、未知或不兼容的标记会被拒绝。这个字段不指定驱动模式。视觉抓取、标定与其它自动流程不发送该字段。
+- Action 结果、取消和心跳沿用点位协议。所有受控轴均须有新鲜有效反馈并连续停稳 200 ms。仅当上述手动请求在受理和停稳复核时属于同一已核验的受管 MIT 会话，且 ExecuteTrajectory 已受理并成功，实测位姿和点动增量超差才只作诊断。此时 `succeeded` 表示执行完成且已停稳，不能据此认定精确到位。POS_VEL、旧客户端、旧驱动及带夹爪的 TCP 目标仍要求实测位姿达标。Bridge 不额外检查计划关节最终位置误差是否达标。MoveIt 的关节空间路径不保证笛卡尔直线或逐点跟随鼠标。
+- TCP 的 ExecuteTrajectory 已受理并确认停稳后，终态 `position_motion` 事件可在 `arrival_errors` 同级携带 `tcp_arrival`。该对象包含四个有限非负数，分别为目标与同一帧实测 FK 的位置距离 `position_error_m`（m）、姿态最短角 `orientation_error_rad`（rad），以及核验所用的 `position_tolerance_m`（0.005）和 `orientation_tolerance_rad`（0.02）。等于门槛视为达标。仅上述 MIT 手动成功终态附带 `tcp_arrival.diagnostic_only: true`，同时适用于本次 `jog_arrival`。缺失该字段时客户端不能按当前界面模式推断。位置与姿态均达标也不能替代 Action 结果。
 - TCP 的 `arrival_errors` 以实际受理的规划终点为目标，`position_tolerance` 仅为诊断参考值，不代表 JTC 当前配置。规划拒绝、未执行、无有效反馈或会话已变更时不提供 TCP 位姿快照。查询终态返回当时的快照。客户端兼容不带 `tcp_arrival` 的旧消息，不将缺失值视为零或用当前关节状态补算。
 
 ### 快速点动增量与停稳快照
@@ -547,7 +548,7 @@ MoveIt 编译依赖缺失时 info 返回 unavailable，move/cancel 返回明确�
 
 - 以上为 `jog` 对象，四项必填，不接受未知或重复字段。规划预算为有限正秒数，最大 120。执行时长单独指定。轴 `x/y/z` 的增量为 m，`roll/pitch/yaw` 为 rad（绝对值小于 π），均搭配单独的 `tcp_pose`。轴方向为 `base` 或起点的 `tool`，位置和四元数目标仍以基座表示。夹爪轴 `gripper` 固定 `frame=base`，按单指行程 m 增减，仅搭配夹爪单轴 `joint_targets`。增量须有限且非零。
 - Bridge 从新鲜实测起点独立推算相对目标并核对客户端绝对目标，执行前再次检查起点与规划终点。单点无运动计划不用于点动。原有硬件、规划、限幅和停稳条件继续生效。
-- 执行已受理且停稳、时钟和驱动身份有效时，终态 `position_motion.jog_arrival` 返回 `axis,frame,delta,actual,error,tolerance`。单位同 delta。actual 为实测前后位移投影、四元数相对转动绕目标轴的有符号角，或单指行程差。error 为三维位移向量误差的模、目标与实测姿态最短角，或行程增量绝对误差。tolerance 为增量绝对值的 25%，平移最多 0.005 m，旋转最多 0.02 rad，夹爪最多 0.0005 m。超限不能成功。停止失败、未执行、无有效终态快照时不得推算通过。客户端只使用当前命令匹配的快照，`elapsed_s` 是从请求受理开始的总耗时。
+- 执行已受理且停稳、时钟和驱动身份有效时，终态 `position_motion.jog_arrival` 返回 `axis,frame,delta,actual,error,tolerance`。单位同 delta。actual 为实测前后位移投影、四元数相对转动绕目标轴的有符号角，或单指行程差。error 为三维位移向量误差的模、目标与实测姿态最短角，或行程增量绝对误差。tolerance 为增量绝对值的 25%，平移最多 0.005 m，旋转最多 0.02 rad，夹爪最多 0.0005 m。仅当同一终态含 `tcp_arrival.diagnostic_only: true` 时，实测增量超限仍可完成。夹爪点动保持严格。停止失败、未执行、无有效终态快照时不得推算通过。客户端只使用当前命令匹配的快照，`elapsed_s` 是从请求受理开始的总耗时。
 
 ## 时钟同步健康
 
@@ -583,7 +584,7 @@ MoveIt 编译依赖缺失时 info 返回 unavailable，move/cancel 返回明确�
 
 ### 执行完成诊断
 
-`position_motion_info` 及 `position_motion` 的 `position_error_check_enforced:false` 表示最终关节位置差值仅作诊断。Action 成功、反馈新鲜且机械臂/夹爪按既有速度阈值连续停稳 200 ms 才报告完成；独立 TCP Pose 检查保持有效。
+`position_motion_info` 及 `position_motion` 的 `position_error_check_enforced:false` 表示最终关节位置差值仅作诊断。Action 成功、反馈新鲜且机械臂/夹爪按既有速度阈值连续停稳 200 ms 才报告完成；TCP 位姿误差由独立的 `tcp_arrival` 表达。
 
 组事件附带 `group_step_label`，来自本次执行快照。`position_motion.arrival_errors` 可含 1–7 个关节核验快照：`joint_name`、`target`、`actual`、`position_error`（actual−target）、`position_tolerance`（原参考值，非完成门槛）、`velocity`、`velocity_tolerance`、`unit`（rad 或 m）。数值须有限，关节唯一且与单位匹配；无新鲜有效反馈时省略。终态保存当时的核验快照，后续查询重放不重新计算，不表示当前实时反馈。
 
@@ -659,7 +660,7 @@ Action ID 为至多 128 字节的 ASCII 字母、数字、下划线或连字符�
 
 清除选择：`{"op":"visual_target_release","request_id":"uuid","subscription_id":"RGBD-token","target_id":"selected-target-UUID"}`。仅允许持有该订阅及 UUID 的客户端，执行任务期间拒绝释放；先取消并确认终态。返回 `visual_target_released`。释放清空绑定与预览，下次选择生成新 UUID。取消任务不自动重置身份；重新订阅或断线销毁当前会话。未知、重复或非标量字段拒绝。
 
-毫米级 TCP 目标按当前 FK 到目标的位置距离收紧 MoveIt 位置区域半径：距离的 1/4，限制在 0.1–3 mm；位置不变的纯旋转保留 3 mm。`plan_tcp_goal.planning_position_radius_m` 记录本次值。执行终点和实测到位校验仍沿用原有边界。
+毫米级 TCP 目标按当前 FK 到目标的位置距离收紧 MoveIt 位置区域半径：距离的 1/4，限制在 0.1–3 mm；位置不变的纯旋转保留 3 mm。`plan_tcp_goal.planning_position_radius_m` 记录本次值。规划终点仍须通过校验，执行后的实测偏差按上述 TCP 规则处理。
 
 身份进入 `uncertain` 后保留首次失效 `message`；`age_ms` 继续增长，但后续过期不会抹去原始关联/遮挡原因。桌面显式重选（包括相同 `object_id`）先串行完成旧 UUID 的 `visual_target_release`，再发送新 `visual_pick_preview`；普通轮询不得重新绑定失效身份。预览响应的 `tracking` 与 RCT1 使用同一有效期，即使后续未收到 RCT1，也不能持续显示可执行候选。
 
@@ -957,7 +958,7 @@ POS_VEL 同时要求新鲜 Controller 列表且无 active effort 接口占用。
 `trajectory_task_state` 可返回 `task_phase=canceled, terminal=true, evidence=hold_observed`：
 必须是原驱动会话锁存禁止续跑、固件独立读回仍使能，并连续 200 ms 有新鲜停稳反馈。
 健康 plugin 的 `hold_for_switch=true` 会冻结目标并持续发帧：MIT 读回 HOLD，POS_VEL 读回 TRACK 且原租约有效；Bridge 仍核验 boot/epoch、掩码、实际模式、来源/租约、速度能力及无故障状态。单独 TRACK 或保持标记不能证明停止。
-plugin 状态查询和独立 MCU 回读都必须晚于该会话首次保持请求；保持前仍未过期的 TRACK 缓存不能完成停止确认。重发保持请求不重置首次请求边界。
+plugin 状态查询和独立 MCU 回读都必须晚于该会话首次保持请求；保持前仍未过期的 TRACK 缓存不能完成停止确认。重发保持请求不重置首次请求边界。Bridge 在保持请求入队和发送前均检查同一会话的插件与固件回读。保持已经确认时撤销尚未发出的重试，避免旧请求影响后续会话。
 异常锁存路径继续要求 plugin inhibited、固件 HOLD、租约已释放及允许的故障状态。MoveIt 执行失败/取消使用同样的独立保持与停稳证据结束任务。
 执行 Action 已返回失败时，保持造成的运动准入拒绝不会把该失败改记为取消；仍保留原 error_code，保持未确认超过 5 秒会显示 stop_failed 并保留任务。
 单独的服务 ACK、状态文字或输出关闭不构成此证据。无法核验时保留任务占用；该会话不能自动恢复旧轨迹。

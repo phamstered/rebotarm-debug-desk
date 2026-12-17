@@ -51,13 +51,13 @@ function fixture() {
     },
   };
   const at = performance.now();
-  function Panel() {
+  function Panel({ measured = pose }: { measured?: typeof pose }) {
     const [armed, setArmed] = useState(false);
     return (
       <JogPanel
         active
         motion={{ ...motion, armed, setArmed }}
-        pose={pose}
+        pose={measured}
         model={model}
         jointAt={at}
         controllerAt={at}
@@ -68,7 +68,7 @@ function fixture() {
     );
   }
   const view = render(<Panel />);
-  return { motion, executeJog, cancel, refresh: () => view.rerender(<Panel />) };
+  return { motion, executeJog, cancel, refresh: (measured = pose) => view.rerender(<Panel measured={measured} />) };
 }
 afterEach(() => {
   vi.restoreAllMocks();
@@ -139,6 +139,29 @@ describe("快速点动", () => {
     act(() => vi.advanceTimersByTime(1001));
     expect(safety()).not.toBeChecked();
     expect(btn(/Yaw −/)).toBeDisabled();
+  });
+  it("uses the latest measured pose for the next click after an MIT jog misses by 7 mm", () => {
+    vi.spyOn(trajectory, "planTrajectory")
+      .mockReturnValue({ plan: { positionError: 0, orientationError: 0 } as trajectory.TrajectoryPlan });
+    const { motion, executeJog, refresh } = fixture();
+    click(safety());
+    click(within(screen.getByRole("group", { name: "TCP 步长" })).getByText("10"));
+    click(btn(/↑ 前/));
+    expect(executeJog.mock.calls[0][2].position[0]).toBeCloseTo(.26);
+    motion.busy = true;
+    motion.state = { commandId: "step", label: "基座 X+10 mm", phase: "verifying", message: "",
+      tcpGoal: true, jog: { ...step, delta: .01, frame: "base" } };
+    refresh();
+    expect(btn(/↑ 前/)).toBeDisabled();
+    motion.busy = false;
+    motion.state = { ...motion.state, phase: "succeeded",
+      tcpArrival: { diagnostic_only: true, position_error_m: .007, position_tolerance_m: .005,
+        orientation_error_rad: 0, orientation_tolerance_rad: .02 } };
+    refresh({ ...pose, position: [.253, 0, .1] });
+    expect(executeJog).toHaveBeenCalledTimes(1);
+    click(btn(/↑ 前/));
+    expect(executeJog).toHaveBeenCalledTimes(2);
+    expect(executeJog.mock.calls[1][2].position[0]).toBeCloseTo(.263, 6);
   });
   it("locks out stale gripper, invalid direction and busy actions, cancels on disarm", () => {
     const { motion, executeJog, cancel, refresh } = fixture();

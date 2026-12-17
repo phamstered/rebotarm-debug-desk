@@ -336,6 +336,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
         steps: group?.steps.map((step) => ({ id: step.id, label: step.positionName, positions: [...step.positions], gripper_position: step.gripperPosition, motion_duration_s: step.duration, hold_duration_s: step.hold,
           captures: group.actions?.some(a => a.afterStepId === step.id) ? group.actions.filter(a => a.afterStepId === step.id).map(a => ({ id: a.id, label: a.name, type: a.type, topic: a.topic, timeout_s: a.timeout })) : undefined })),
         jog, tcp_pose: tcp ? { ...tcp.pose, position: [...tcp.pose.position], orientation: [...tcp.pose.orientation] } : undefined,
+        ...(tcp && gripperTarget === undefined ? { tcp_context: "robot_view" as const } : {}),
         gripper_position: tcp?.gripperPosition ?? saved?.gripperPosition,
         home: tcp || group ? undefined : position === "home", positions: saved ? [...saved.positions] : undefined,
         joint_name: joint?.jointName, joint_position: joint?.position,
