@@ -475,6 +475,10 @@ export type BridgeEnvelope = {
   accepted?: boolean;
   code?: number;
   /** RGBD binary frame fields (op=rgbd_frame). */
+  /** Ask for display-only color when a synchronized pair is unavailable. */
+  rgb_fallback?: boolean;
+  /** An RCD1 packet without geometry. Never usable for motion. */
+  rgb_only?: boolean;
   rgb_topic?: string;
   depth_topic?: string;
   camera_info_topic?: string;

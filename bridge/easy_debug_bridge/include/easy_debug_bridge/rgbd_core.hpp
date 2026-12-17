@@ -36,6 +36,18 @@ inline bool usable_rgbd_stamp(int64_t stamp, int64_t now, int64_t consumed) {
   return age >= -50000000LL && age < 500000000LL;
 }
 
+// Allow normal pairing and TF jitter before using colour on its own.
+// Low-rate subscriptions must not receive a second stream between frames.
+inline bool rgb_only_due(std::chrono::steady_clock::time_point now,
+                         std::chrono::steady_clock::time_point last_pair,
+                         std::chrono::steady_clock::time_point last_colour,
+                         double max_fps) {
+  if (!std::isfinite(max_fps) || max_fps <= 0.) return false;
+  const std::chrono::duration<double> interval(1. / max_fps);
+  return now - last_pair >= std::chrono::milliseconds(100) &&
+         now - last_pair >= interval && now - last_colour >= interval;
+}
+
 // Among mutually nearest captures choose the newest complete pair. This keeps
 // an exact partner ahead of a cross-frame match while allowing a new pair with
 // slight timestamp skew to supersede an older exact pair.

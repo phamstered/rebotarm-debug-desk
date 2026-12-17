@@ -17,6 +17,16 @@ describe("manual Gemini camera actions", () => {
     fireEvent.click(screen.getByText("启动 Gemini 305 / 补齐 TF"));
     await waitFor(()=>expect(invoke).toHaveBeenLastCalledWith("gemini_camera_action",{profile:defaultProfile,action:"start"}));
   });
+  it("passes the selected profile only on explicit startup", async () => {
+    vi.mocked(invoke).mockResolvedValue(ready);
+    render(<GeminiCameraCard profile={defaultProfile} connected />);
+    const choice = screen.getByRole("combobox", {name: "启动分辨率"});
+    expect((choice as HTMLSelectElement).value).toBe("start");
+    fireEvent.change(choice, {target:{value:"start_full"}});
+    expect(invoke).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("启动 Gemini 305 / 补齐 TF"));
+    await waitFor(()=>expect(invoke).toHaveBeenLastCalledWith("gemini_camera_action",{profile:defaultProfile,action:"start_full"}));
+  });
   it("discards a previous connection result and logs missing TF", async () => {
     let resolve!: (value:unknown)=>void;vi.mocked(invoke).mockReturnValue(new Promise(r=>{resolve=r;}));
     const report=vi.fn();const view=render(<GeminiCameraCard profile={defaultProfile} connected onReport={report}/>);

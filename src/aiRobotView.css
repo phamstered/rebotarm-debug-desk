@@ -97,6 +97,17 @@
   object-fit: contain;
   cursor: crosshair;
 }
+.ai-wrist:has(.ai-color-only) canvas { cursor: default; }
+.ai-color-only {
+  position: absolute;
+  bottom: 9px;
+  left: 10px;
+  padding: 4px 7px;
+  border-radius: 5px;
+  background: #261e10e8;
+  color: #ffcf88;
+  font-size: 11px;
+}
 .ai-camera-issue {
   text-align: center;
   padding: 12px;

@@ -214,7 +214,7 @@ export function UrdfViewer({
   rgbdColorMode?: RgbdColorMode;
   rgbdNearM?: number;
   rgbdFarM?: number;
-  rgbdStatus?: Pick<RgbdSessionState, "stale" | "tfOk" | "tfError" | "waitingReason" | "fps" | "enabled" | "expiresAt"> & { stampDiffNs?: number; pointCount?: number } | null;
+  rgbdStatus?: Pick<RgbdSessionState, "stale" | "tfOk" | "tfError" | "waitingReason" | "fps" | "enabled" | "expiresAt" | "rgbOnly"> & { stampDiffNs?: number; pointCount?: number } | null;
   onRgbdVisibleChange?(visible: boolean): void;
   onRgbdPointSizeChange?(size: number): void;
   onRgbdColorModeChange?(mode: RgbdColorMode): void;
@@ -489,6 +489,7 @@ export function UrdfViewer({
   return (
     <div className={`viewer${normal && interaction === "joint" ? " joint-mode" : ""}`}>
       {ai && active && <AiRobotView key={handleSession + token} bridge={bridge} auxState={auxState} cloud={liveCloud} status={rgbdStatus}
+        rgbOnly={rgbdStatus?.rgbOnly?.subscriptionId === token ? rgbdStatus.rgbOnly : undefined}
         error={overlayError || loading} info={motionInfo} jog={jogProps} />}
       <div className="viewer-layout" hidden={ai} onContextMenu={event=>{if(!(event.target as Element).closest('.viewer-heads-up'))canvasMenu.onContextMenu(event);}}>
       {canvasMenu.menu}{normal && <div className="viewer-canvas-menu">{canvasMenu.trigger}</div>}
@@ -624,7 +625,7 @@ export function UrdfViewer({
             onSelect={normal&&visualActive&&!visualBusy?(id)=>{const box=rgbdCloud?.objects?.items.find(b=>b.id===id);if(box)setSelection(previous=>({token,id,box,revision:(previous?.revision??0)+1}));providedJointMotion?.setArmed(false);}:undefined}/>
           <VisualPickPreviewLayer preview={visualActive&&selected?visualPreview:null}/>
           <RgbdPointCloudLayer
-            cloud={rgbdCloud}
+            cloud={ai ? null : rgbdCloud}
             visible={rgbdVisible}
             pointSize={rgbdPointSize}
             colorMode={rgbdColorMode}

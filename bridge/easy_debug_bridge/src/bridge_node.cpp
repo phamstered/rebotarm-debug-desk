@@ -1,4 +1,5 @@
 #include "easy_debug_bridge/session_outbox.hpp"
+#include "easy_debug_bridge/preview_writer.hpp"
 #include "easy_debug_bridge/quic_preview.hpp"
 #include "easy_debug_bridge/lan_preview.hpp"
 #include <ament_index_cpp/get_package_share_directory.hpp>
@@ -439,10 +440,15 @@ class WebSocketSession : public std::enable_shared_from_this<WebSocketSession> {
     if (preview_only_) {
       // Drop whole frames before the first WebSocket fragment. Never truncate
       // a message in place: an in-flight timeout closes only this reader.
-      if (!lock.try_lock()) { ++preview_dropped_; return false; }
-      int queued = 0;
-      if (::ioctl(data_socket().next_layer().native_handle(), TIOCOUTQ, &queued) == 0 &&
-          queued > 128 * 1024) { ++preview_dropped_; return false; }
+      const auto queued_bytes = [this] {
+        int queued = 0;
+        return ::ioctl(data_socket().next_layer().native_handle(), TIOCOUTQ, &queued) == 0 ? queued : 0;
+      };
+      if (!easy_debug_bridge::delivery::acquire_preview_writer(
+              lock, deadline, queued_bytes, Clock::now, [](auto at) { std::this_thread::sleep_until(at); })) {
+        ++preview_dropped_;
+        return false;
+      }
     } else {
       lock.lock();
     }
@@ -2014,6 +2020,11 @@ class BridgeNode : public rclcpp::Node {
     double max_fps = 30.0;
     bool detect_objects = false;
     bool paced_preview = false;
+    bool rgb_fallback = false;
+    // Observation only. Never read by point cloud, tracking or pick logic.
+    sensor_msgs::msg::Image::ConstSharedPtr latest_preview_rgb;
+    int64_t last_preview_stamp = 0;
+    std::chrono::steady_clock::time_point last_rgb_only{};
     std::chrono::steady_clock::time_point skew_wait{};
 #ifdef REBOTARM_RUNTIME
     std::optional<easy_debug_bridge::RuntimeObjects> observations;
@@ -2244,6 +2255,13 @@ class BridgeNode : public rclcpp::Node {
         throw std::runtime_error("detect_objects 必须为 boolean");
     }
     const bool detection = request.get<bool>("detect_objects", false);
+    if (const auto field = request.get_child_optional("rgb_fallback")) {
+      if (!field->empty() || (field->data() != "true" && field->data() != "false"))
+        throw std::runtime_error("rgb_fallback 必须为 boolean");
+    }
+    const bool rgb_fallback = request.get<bool>("rgb_fallback", false);
+    if (rgb_fallback && subscription_id.empty())
+      throw std::runtime_error("rgb_fallback 必须带 subscription_id");
     easy_debug_bridge::ObjectConfig config;
     if (detection) {
       if (runtime_mode_) {
@@ -2270,7 +2288,8 @@ class BridgeNode : public rclcpp::Node {
     rgbd->max_height = max_height;
     rgbd->max_fps = easy_debug_bridge::rgbd_preview_rate(max_fps, detection, runtime_mode_);
     rgbd->detect_objects = detection;
-    rgbd->paced_preview = rgbd->max_fps >= 24. && (runtime_mode_ || detection);
+    rgbd->rgb_fallback = rgb_fallback;
+    rgbd->paced_preview = rgbd->max_fps >= 24.;
 #ifdef REBOTARM_RUNTIME
     if (runtime_mode_ && detection) rgbd->observations.emplace();
 #endif
@@ -2307,6 +2326,7 @@ class BridgeNode : public rclcpp::Node {
         const auto rgb_revision = current->rgb_revision, depth_revision = current->depth_revision;
         lock.unlock();
         try_emit_rgbd(current);
+        if (current->rgb_fallback) try_emit_rgb_only(current);
         lock.lock();
         // Wake early once both inputs have advanced. TF may arrive separately,
         // so retain the bounded retry for the fixed, already claimed capture.
@@ -2361,6 +2381,9 @@ class BridgeNode : public rclcpp::Node {
     }
     if (!easy_debug_bridge::usable_rgbd_stamp(stamp, now().nanoseconds(),
                                                rgb ? session->consumed_rgb : session->consumed_depth)) return;
+    if (rgb && session->rgb_fallback &&
+        (!session->latest_preview_rgb || stamp > image_stamp(*session->latest_preview_rgb)))
+      session->latest_preview_rgb = message;
     auto &queue = rgb ? session->rgb_queue : session->depth_queue;
     const auto next = std::lower_bound(queue.begin(), queue.end(), stamp,
         [](const auto &frame, int64_t time) { return image_stamp(*frame) < time; });
@@ -2423,6 +2446,62 @@ class BridgeNode : public rclcpp::Node {
     }
   }
 
+  // Called by the same serial worker as try_emit_rgbd. Only observe the
+  // newest colour, without claiming a pair or extending any RGBD deadline.
+  void try_emit_rgb_only(const std::shared_ptr<RgbdSession> &session) {
+    using Clock = std::chrono::steady_clock;
+    const auto steady = Clock::now();
+    const auto last_pair = session->last_valid_pair == Clock::time_point{}
+        ? session->started : session->last_valid_pair;
+    if (!easy_debug_bridge::rgb_only_due(steady, last_pair, session->last_rgb_only, session->max_fps))
+      return;
+    sensor_msgs::msg::Image::ConstSharedPtr rgb;
+    {
+      std::lock_guard<std::mutex> lock(session->mutex);
+      rgb = session->latest_preview_rgb;
+    }
+    if (!rgb || rgb->header.frame_id.empty() || !session->active.load()) return;
+    const int64_t stamp = image_stamp(*rgb);
+    if (!easy_debug_bridge::usable_rgbd_stamp(stamp, now().nanoseconds(), session->last_preview_stamp))
+      return;
+    const auto ws = find_session(session->client_id);
+    const auto channel = ws ? ws->preview_channel() : nullptr;
+    if (!channel) return;
+    session->last_rgb_only = steady;
+    session->last_preview_stamp = stamp;
+    const auto size = easy_debug_bridge::choose_preview_size(
+        rgb->width, rgb->height, session->max_width, session->max_height);
+    const auto image = easy_debug_bridge::downsample_image_nn(
+        rgb->data.data(), rgb->data.size(), rgb->width, rgb->height, rgb->step, rgb->encoding,
+        rgb->is_bigendian, size.width, size.height);
+    if (!image) return;
+    const auto age = now().nanoseconds() - stamp;
+    if (age < -50000000LL || age >= 500000000LL) return;
+    const auto deadline = Clock::now() + std::chrono::nanoseconds(500000000LL - std::max<int64_t>(0, age));
+    const auto seq = channel->preview_sequence();
+    std::ostringstream meta;
+    meta << "{\"op\":\"rgbd_frame\",\"tf_ok\":false,\"rgb_only\":true"
+         << (seq ? ",\"preview_sequence\":" + std::to_string(seq) : "")
+         << ",\"subscription_id\":" << json_quote(session->subscription_id)
+         << ",\"tf_error\":" << json_quote(session->last_error.empty()
+              ? "仅 RGB，等待同步深度和相机位姿" : session->last_error)
+         << ",\"frame_age_ms\":" << std::max(0., static_cast<double>(age) / 1000000.)
+         << ",\"rgb_topic\":" << json_quote(session->rgb_topic)
+         << ",\"depth_topic\":" << json_quote(session->depth_topic)
+         << ",\"camera_info_topic\":" << json_quote(session->camera_info_topic)
+         << ",\"target_frame\":" << json_quote(session->target_frame)
+         << ",\"source_frame\":" << json_quote(rgb->header.frame_id)
+         << ",\"rgb\":" << image_part_json(*image, rgb->header, 0)
+         << ",\"data_length\":" << image->data.size() << "}";
+    const auto frame = easy_debug_bridge::binary_rgbd_frame(meta.str(), image->data, {});
+    std::lock_guard<std::mutex> publish(session->publish_mutex);
+    const auto sync = clock_snapshot();
+    if (!session->active.load() || !sync.healthy() || sync.generation != session->clock_generation) return;
+    // QUIC carries complete, pose-verified frames only. Share its sequence
+    // watermark so delayed datagrams cannot displace this newer preview.
+    channel->send_binary(frame, deadline);
+  }
+
   void try_emit_rgbd(const std::shared_ptr<RgbdSession> &session) {
     const auto steady = std::chrono::steady_clock::now();
     if (!session->active.load()) return;
@@ -2449,6 +2528,9 @@ class BridgeNode : public rclcpp::Node {
       session->tracking_depth_history.clear();
       session->rgb_queue.clear(); session->depth_queue.clear();
       session->consumed_rgb = session->consumed_depth = 0;
+      session->latest_preview_rgb.reset();
+      session->last_preview_stamp = 0;
+      session->last_rgb_only = {};
 #ifdef REBOTARM_RUNTIME
       if (session->observations) {
         session->observations.emplace();
@@ -2685,6 +2767,7 @@ class BridgeNode : public rclcpp::Node {
     // A slow reader does not invalidate the camera pair. Only successful
     // delivery below is allowed to replace the selectable pick snapshot.
     session->last_valid_pair = std::chrono::steady_clock::now();
+    session->last_preview_stamp = std::max(session->last_preview_stamp, image_stamp(*rgb));
     session->last_error.clear();
     // Queuing a datagram is never evidence of delivery. Keep selectable
     // observations and the target-tracking seed on the verified WS path.
