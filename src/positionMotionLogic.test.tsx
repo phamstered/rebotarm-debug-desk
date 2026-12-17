@@ -36,7 +36,7 @@ describe("saved MoveIt motion", () => {
     await act(async()=>{await Promise.all([result.current.executeJog!(jog,5,pose),result.current.executeJog!(jog,5,pose)])});
     const moves=request.mock.calls.filter(([m])=>m.op==="position_move");
     expect(moves).toHaveLength(1);
-    expect(moves[0][0]).toMatchObject({tcp_pose:pose,motion_duration_s:5,jog,confirmation:"ARMED"});
+    expect(moves[0][0]).toMatchObject({tcp_pose:pose,tcp_context:"robot_view",motion_duration_s:5,jog,confirmation:"ARMED"});
     const arrival={axis:jog.axis,frame:jog.frame,delta:jog.delta,actual:.001,error:0,tolerance:.00025};
     const event={op:"position_motion",command_id:result.current.state.commandId,motion_phase:"succeeded",jog_arrival:arrival};
     emit({...event,command_id:"unrelated"});emit({...event,motion_phase:"verifying"});
@@ -45,6 +45,55 @@ describe("saved MoveIt motion", () => {
     expect(result.current.state.jogArrival).toEqual(arrival);
     await act(()=>result.current.executeJog!(jog,5,pose));emit(event);
     expect(result.current.state.jogArrival).toBeUndefined();
+  });
+  it("allows a new request only after the matching settled MIT result and never retries a missed jog", async () => {
+    const { result, request, emit } = setup({ tcp_pose_supported: true, jog_supported: true });
+    await waitFor(() => expect(result.current.jogReason).toBe(""));
+    act(() => result.current.setArmed(true));
+    const jog = { axis: "x", frame: "base", delta: .01, planning_time_s: 2 } as const;
+    const run = () => act(() => result.current.executeJog!(jog, 5, {
+      frame_id: "base_link", tcp_link: "gripper_link", position: [.26, 0, .1], orientation: [0, 0, 0, 1],
+    }));
+    const moves = () => request.mock.calls.filter(([m]) => m.op === "position_move");
+    await run();
+    const event = {
+      op: "position_motion", command_id: result.current.state.commandId, motion_phase: "succeeded",
+      tcp_arrival: { diagnostic_only: true, position_error_m: .007, position_tolerance_m: .005,
+        orientation_error_rad: .001, orientation_tolerance_rad: .02 },
+      jog_arrival: { ...jog, actual: .003, error: .007, tolerance: .0025 },
+    };
+    emit({ ...event, motion_phase: "verifying" });
+    emit({ ...event, command_id: "other" });
+    expect(result.current.busy).toBe(true);
+    expect(result.current.state.tcpArrival).toBeUndefined();
+    emit(event);
+    expect(result.current.busy).toBe(false);
+    expect(result.current.state.tcpArrival).toEqual(event.tcp_arrival);
+    expect(result.current.state.jogArrival).toEqual(event.jog_arrival);
+    expect(moves()).toHaveLength(1);
+    await run();
+    expect(moves()).toHaveLength(2);
+    expect(result.current.state.commandId).not.toBe(event.command_id);
+    expect(result.current.state.tcpArrival).toBeUndefined();
+  });
+  it("omits the Robot View TCP context for combined targets, finger jogs and saved poses", async () => {
+    const { result, request, emit } = setup({ tcp_pose_supported: true, jog_supported: true,
+      gripper_supported: true, gripper_available: true, gripper_joint_name: "gripper_finger_left_joint",
+      gripper_feedback_fresh: true, gripper_lower: 0, gripper_upper: .04, gripper_position: .02 });
+    await waitFor(() => expect(result.current.gripper?.available).toBe(true));
+    act(() => result.current.setArmed(true));
+    const finish = () => emit({ op: "position_motion", command_id: result.current.state.commandId, motion_phase: "succeeded" });
+    await act(() => result.current.executeTcpPose!({
+      frame_id: "base_link", tcp_link: "gripper_link", position: [.26, 0, .1], orientation: [0, 0, 0, 1],
+    }, 5, 0));
+    finish();
+    await act(() => result.current.executeJog!({ axis: "gripper", frame: "base", delta: .001, planning_time_s: 2 }, 5, .021));
+    finish();
+    await act(() => result.current.execute(point));
+    const moves = request.mock.calls.filter(([m]) => m.op === "position_move");
+    expect(moves).toHaveLength(3);
+    expect(moves[0][0].gripper_position).toBe(0);
+    for (const [move] of moves) expect(move).not.toHaveProperty("tcp_context");
   });
   it("keeps the matched TCP terminal snapshot through late events and never carries it to another task", async () => {
     const { result, emit, rerender } = setup({ tcp_pose_supported: true });

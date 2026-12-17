@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real Bridge with isolated plugin/MCU/MoveIt peers; no physical motors."""
 import json
+import math
 import os
 import signal
 import socket
@@ -100,6 +101,11 @@ class DriveRobot(MockRobot):
         self.motor.mode = self.mode = 1 if self.runtime['drive_mode'] == 'POS_VEL' else 0
         response.success = True
         return response
+
+    def plan(self, handle):
+        start = handle.request.request.start_state.joint_state
+        self.last_plan_start = dict(zip(start.name, start.position))
+        return super().plan(handle)
 
     def run(self, handle):
         if not self.fail_execution:
@@ -218,6 +224,78 @@ def main(binary):
             assert result['motion_phase'] in ('canceled', 'failed'), result
             robot.hold_plan = False
             assert len(robot.executions) == count
+
+            # Only a successful, settled Robot View MIT arm move can treat
+            # measured TCP / jog deviations as diagnostics and keep planning.
+            def tcp_move(yaw, **options):
+                pose = dict(frame_id='base_link', tcp_link='gripper_link',
+                            position=[.02 * math.cos(yaw), .02 * math.sin(yaw), .4],
+                            orientation=[0., 0., math.sin((yaw + .3) / 2), math.cos((yaw + .3) / 2)])
+                command = str(uuid.uuid4())
+                reply = ws.request('position_move', command_id=command, confirmation='ARMED',
+                                   tcp_pose=pose, motion_duration_s=6., **options)
+                assert reply.get('accepted'), reply
+                return terminal(command)
+
+            robot.configure_mode('MIT')
+            ready('MIT')
+            # Parallel axes 150 mm apart give a start 10 mm behind the
+            # zero pose along base X. The 0.334 mm Z drift is within the
+            # jog's 1.25 mm start margin and its 2.5 mm planned error limit.
+            bend = math.asin(.010 / .15)
+            assert terminal(move({'joint1': 0., 'joint2': -bend, 'joint5': bend}))['motion_phase'] == 'succeeded'
+            holds = robot.holds
+            robot.pose_translation_bias = True
+            result = tcp_move(0., tcp_context='robot_view',
+                              jog=dict(axis='x', frame='base', delta=.010, planning_time_s=5.))
+            assert result['motion_phase'] == 'succeeded' and result['code'] == 1, result
+            assert result['tcp_arrival']['diagnostic_only'] is True, result
+            assert result['tcp_arrival']['position_error_m'] > .005
+            jog = result['jog_arrival']
+            assert jog['axis'] == 'x' and jog['frame'] == 'base' and jog['delta'] == .010
+            assert jog['error'] > jog['tolerance'] == .0025, jog
+            assert math.isclose(jog['actual'], .010 + .15 * math.sin(.045), abs_tol=1e-8), jog
+            assert robot.holds == holds and not robot.runtime['hold_for_switch']
+
+            # No restart or mode switch. The next MoveGroup request must
+            # start at the measured joints rather than the previous plan.
+            result = tcp_move(.1, tcp_context='robot_view')
+            assert robot.last_plan_start['joint2'] == .045 and robot.last_plan_start['joint5'] == -.045
+            assert result['motion_phase'] == 'succeeded' and result['code'] == 1, result
+            assert result['tcp_arrival']['diagnostic_only'] is True, result
+            assert result['tcp_arrival']['position_error_m'] > .005
+            assert robot.holds == holds and not robot.disables
+            ready('MIT')
+
+            # Missing context and POS_VEL still require measured pose accuracy.
+            for mode, options in [('MIT', {}), ('POS_VEL', {'tcp_context': 'robot_view'})]:
+                if mode == 'POS_VEL':
+                    robot.configure_mode(mode)
+                    ready(mode)
+                holds = robot.holds
+                result = tcp_move(.3 if mode == 'MIT' else .4, **options)
+                assert result['motion_phase'] == 'failed' and result['code'] == 1, result
+                assert result['tcp_arrival']['position_error_m'] > .005
+                assert not result['tcp_arrival'].get('diagnostic_only', False)
+                assert robot.holds > holds and robot.runtime['hold_for_switch'] and not robot.disables
+            robot.pose_translation_bias = False
+
+            robot.configure_mode('MIT')
+            ready('MIT')
+            robot.invalid_pose_plan = True
+            before = len(robot.executions)
+            result = tcp_move(.15, tcp_context='robot_view')
+            assert result['motion_phase'] == 'failed' and 'tcp_arrival' not in result, result
+            assert len(robot.executions) == before
+            robot.invalid_pose_plan = False
+            robot.fail_execution = True
+            holds = robot.holds
+            result = tcp_move(.15, tcp_context='robot_view')
+            assert result['motion_phase'] == 'failed' and result['code'] == -4, result
+            assert not result['tcp_arrival'].get('diagnostic_only', False)
+            assert robot.holds > holds and not robot.disables
+            robot.fail_execution = False
+
             # An aborted MoveIt execution must settle under healthy energized
             # hold, including POS_VEL TRACK with its still-valid lease.
             for mode in ('MIT', 'POS_VEL'):

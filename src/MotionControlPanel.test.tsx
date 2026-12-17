@@ -16,6 +16,34 @@ const result = { state: "position", tcpGoal: true, phase: "failed", label: "TCP 
 } as const;
 
 describe("MotionControlPanel", () => {
+  it("reports a settled MIT TCP miss as a diagnostic without claiming arrival or masking failure", () => {
+    const settled = { ...result, phase: "succeeded" as const, message: "已执行",
+      tcpArrival: { ...tcpArrival, diagnostic_only: true }, arrivalErrors: [...result.arrivalErrors] };
+    const view = render(<MotionControlPanel info={settled} />);
+    const panel = screen.getByRole("region", { name: "运动控制" });
+    expect(panel).toHaveTextContent("MIT 已停稳 · 偏差仅诊断");
+    expect(panel).toHaveTextContent("位置误差14.01 mm参考 5 mm超限");
+    expect(panel).toHaveTextContent("joint3 +0.0407 rad");
+    expect(panel).not.toHaveTextContent(/失败|完成|通过|达标/);
+    view.rerender(<MotionControlPanel info={{ ...settled, phase: "failed" }} />);
+    expect(panel).toHaveTextContent("失败 · 已停稳");
+    expect(panel).not.toHaveTextContent("仅诊断");
+  });
+  it("keeps a missed MIT jog visible without reporting it as a failed or verified step", () => {
+    const jog = { axis: "x", frame: "base", delta: .01, planning_time_s: 2 } as const;
+    const info = { ...result, label: "基座 X+10 mm", phase: "succeeded" as const, jog,
+      message: "已执行", arrivalErrors: [], tcpArrival: { ...tcpArrival, diagnostic_only: true },
+      jogArrival: { ...jog, actual: .003, error: .007, tolerance: .0025 } };
+    const view = render(<MotionControlPanel info={info} />);
+    const panel = screen.getByRole("region", { name: "运动控制" });
+    expect(panel).toHaveTextContent("MIT 已停稳 · 偏差仅诊断");
+    expect(panel).toHaveTextContent("目标 10 mm · 实测 3 mm");
+    expect(panel).toHaveTextContent("增量误差 7 / 参考 2.5 mm · 超限");
+    expect(panel).not.toHaveTextContent(/失败|完成|核验通过|未通过核验/);
+    view.rerender(<MotionControlPanel info={{ ...info, tcpArrival }} />);
+    expect(panel).toHaveTextContent("未通过核验");
+    expect(panel).not.toHaveTextContent("仅诊断");
+  });
   it("shows TCP checks, highlights the largest signed arm error, and expands all six measurements", () => {
     const gripper = { ...row(7, 0, .2), joint_name: "gripper_finger_left_joint", unit: "m" as const };
     const { rerender } = render(<MotionControlPanel info={{ ...result, arrivalErrors: [...result.arrivalErrors, gripper] }} />);

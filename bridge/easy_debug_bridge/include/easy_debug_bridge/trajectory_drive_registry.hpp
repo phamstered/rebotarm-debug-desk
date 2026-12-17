@@ -15,6 +15,10 @@ class TrajectoryDriveRegistry {
     motor_v2::Time at, hold_started{};
     bool holding() const { return hold_started != motor_v2::Time{} && drive.holding(firmware, at, hold_started); }
     std::string error(uint32_t mask) const { return drive.error(firmware, at, mask, controllers_fresh, effort_active); }
+    bool verified_arm_mit() const {
+      return drive.discovered && drive.have && drive.runtime.managed &&
+             drive.runtime.mode == motor_v2::mit && error(0x3f).empty();
+    }
     std::string json() const;
     std::string identity() const;
   };

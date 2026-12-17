@@ -18,8 +18,14 @@ export type MotionControlInfo =
     perJoint: Array<{ name: string; deltaRad: number }>;
   };
 
-function TcpErrorRow({ label, error, limit, unit }: {
-  label: string; error: number; limit: number; unit: "mm" | "rad";
+const mitSettled = "MIT 已停稳 · 偏差仅诊断";
+function diagnosticOnly(info: PositionInfo) {
+  return info.phase === "succeeded" && info.tcpGoal === true && info.jog?.axis !== "gripper" &&
+    info.tcpArrival?.diagnostic_only === true;
+}
+
+function TcpErrorRow({ label, error, limit, unit, diagnostic }: {
+  label: string; error: number; limit: number; unit: "mm" | "rad"; diagnostic: boolean;
 }) {
   // Compare the original values before converting metres or rounding for display.
   const exceeded = error > limit;
@@ -30,8 +36,8 @@ function TcpErrorRow({ label, error, limit, unit }: {
   return <div className={`motion-tcp-error${exceeded ? " exceeded" : ""}`}>
     <span>{label}<span>误差</span></span>
     <b title={`${error * scale} ${unit}`}>{display}<span> {unit}</span></b>
-    <span>限 {bound} {unit}</span>
-    <b>{exceeded ? "超限" : "达标"}</b>
+    <span>{diagnostic ? "参考" : "限"} {bound} {unit}</span>
+    <b>{exceeded ? "超限" : diagnostic ? "限内" : "达标"}</b>
   </div>;
 }
 
@@ -63,15 +69,21 @@ function JogStatus({ info }: { info: PositionInfo }) {
   const step = info.jog!, sample = info.jogArrival;
   const scale = displayScale(step.axis), unit = jogUnit(step.axis);
   const value = (n: number) => Number((n * scale).toFixed(4));
+  const diagnostic = diagnosticOnly(info);
+  if (diagnostic && !sample) return <PositionStatus info={{ ...info, jog: undefined }} />;
   const ok = sample && sample.error <= sample.tolerance && info.phase === "succeeded";
   const terminal = ["succeeded","failed","canceled"].includes(info.phase);
   return <div className="motion-jog-result" role="status">
     <div><b>{info.label}</b> <span title={info.commandId}>#{info.commandId?.slice(0,8)}</span></div>
     {sample ? <>
-      <div className={ok ? "ok" : "error"}>{info.phase === "canceled" ? "已取消" : ok ? "已停稳 · 核验通过" : "未通过核验"}
+      <div className={diagnostic ? "motion-diagnostic" : ok ? "ok" : "error"}>
+        {diagnostic ? mitSettled : info.phase === "canceled" ? "已取消" : ok ? "已停稳 · 核验通过" : "未通过核验"}
         {info.elapsed !== undefined && " · 总计 " + info.elapsed.toFixed(2) + " s"}</div>
       <div>目标 {value(step.delta)} {unit} · 实测 {value(sample.actual)} {unit}</div>
-      <div>增量误差 {value(sample.error)} / 限 {value(sample.tolerance)} {unit}</div>
+      <div className={diagnostic && !ok ? "motion-diagnostic-exceeded" : undefined}>
+        增量误差 {value(sample.error)} / {diagnostic ? "参考" : "限"} {value(sample.tolerance)} {unit}
+        {diagnostic && !ok && " · 超限"}
+      </div>
     </> : <p>{terminal && "未取得停稳核验 · "}{info.message}</p>}
     {sample && <details><summary>到位详情</summary><PositionStatus info={{...info,jog:undefined}} /></details>}
   </div>;
@@ -85,13 +97,15 @@ function PositionStatus({ info }: { info: PositionInfo }) {
   if (!terminal || !info.tcpGoal || !tcp) return <><p>{label}</p><p>{message}</p></>;
   // Gripper travel in metres cannot be ranked against angles.
   const joints = info.arrivalErrors?.filter(row => row.unit === "rad") ?? [];
-  return <div className="motion-tcp-arrival">
+  const diagnostic = diagnosticOnly(info);
+  return <div className={diagnostic ? "motion-tcp-arrival motion-diagnostic" : "motion-tcp-arrival"}>
     <div className="motion-tcp-result">
       <b>{label}</b>
-      <span className={phase}>{phase === "failed" ? "失败" : phase === "succeeded" ? "完成" : "已取消"} · 已停稳</span>
+      {diagnostic ? <span>{mitSettled}</span> :
+        <span className={phase}>{phase === "failed" ? "失败" : phase === "succeeded" ? "完成" : "已取消"} · 已停稳</span>}
     </div>
-    <TcpErrorRow label="位置" error={tcp.position_error_m} limit={tcp.position_tolerance_m} unit="mm" />
-    <TcpErrorRow label="姿态" error={tcp.orientation_error_rad} limit={tcp.orientation_tolerance_rad} unit="rad" />
+    <TcpErrorRow diagnostic={diagnostic} label="位置" error={tcp.position_error_m} limit={tcp.position_tolerance_m} unit="mm" />
+    <TcpErrorRow diagnostic={diagnostic} label="姿态" error={tcp.orientation_error_rad} limit={tcp.orientation_tolerance_rad} unit="rad" />
     <JointErrors joints={joints} message={message} />
   </div>;
 }

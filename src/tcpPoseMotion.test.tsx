@@ -50,6 +50,7 @@ describe("TCP pose protocol", () => {
     const wire = JSON.parse(JSON.stringify(moves[0][0]));
     expect(wire).toMatchObject({
       tcp_pose: pose,
+      tcp_context: "robot_view",
       motion_duration_s: 5,
       confirmation: "ARMED",
     });

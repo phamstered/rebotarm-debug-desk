@@ -515,6 +515,9 @@ def main(binary):
                             dict(pose(.2), position=[0.,0.])]:
                 assert move(tcp_pose=invalid)['accepted'] is False
             assert move(tcp_pose=pose(.2), home=False)['accepted'] is False
+            assert move(tcp_pose=pose(.2), tcp_context='unknown')['accepted'] is False
+            assert move(tcp_pose=pose(.2), tcp_context='robot_view', gripper_position=.025)['accepted'] is False
+            assert move(joint_targets={GRIPPER: .02}, tcp_context='robot_view')['accepted'] is False
             for malformed_gripper in [None, 'oops', {}]:
                 assert move(tcp_pose=pose(.2), gripper_position=malformed_gripper)['accepted'] is False
             assert len(robot.groups) == before
@@ -554,11 +557,13 @@ def main(binary):
             robot.invalid_pose_plan = False
             # Per-joint errors <0.02rad can still exceed the orientation tolerance.
             robot.pose_measurement_bias = True
-            reply = move(tcp_pose=pose(.2), motion_duration_s=6.)
+            # The legacy fixture has no managed MIT drive proof.
+            reply = move(tcp_pose=pose(.2), motion_duration_s=6., tcp_context='robot_view')
             assert reply.get('accepted') is not False, reply
             wait_for(lambda: completed('failed'))
             robot.pose_measurement_bias = False
             settled = ws.events[ws.command_id]['tcp_arrival']
+            assert not settled.get('diagnostic_only', False)
             assert math.isclose(settled['orientation_error_rad'], .03, abs_tol=1e-8), settled
             assert math.isclose(settled['position_error_m'], .04 * math.sin(.015), abs_tol=1e-8), settled
             # A small error on each joint can leave the TCP outside its 5 mm bound.

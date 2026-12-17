@@ -6,6 +6,10 @@ describe("motion verification diagnostics", () => {
     const tcp = { position_error_m: .01401, position_tolerance_m: .005, orientation_error_rad: .01917, orientation_tolerance_rad: .02 };
     expect(parseMotionTcpArrival(tcp)).toEqual(tcp);
     expect(parseMotionTcpArrival(tcp)).not.toBe(tcp);
+    expect(parseMotionTcpArrival({ ...tcp, diagnostic_only: true })).toEqual({ ...tcp, diagnostic_only: true });
+    for (const marker of ["true", 1, null, false, {}]) {
+      expect(parseMotionTcpArrival({ ...tcp, diagnostic_only: marker })?.diagnostic_only).not.toBe(true);
+    }
     for (const field of Object.keys(tcp)) {
       for (const value of [undefined, null, "0.005", NaN, Infinity, -.001]) {
         expect(parseMotionTcpArrival({ ...tcp, [field]: value })).toBeUndefined();
