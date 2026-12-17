@@ -1,6 +1,9 @@
 import type { ObjectDetectionFrame, ObjectBox } from "./types";
 import { urdfToScenePoint, type Vec3 } from "./kinematicsLogic";
 
+export const OBJECT_PREVIEW_RATE_HINT =
+  "带三维框的点云预览在兼容模式下最高 30 FPS，在 Runtime 模式下最高 10 FPS。若连接配置的上限更低，则按配置限频。";
+
 function positiveUint64(value: unknown): boolean {
   return typeof value === "string" && /^[1-9][0-9]{0,19}$/.test(value)
     && BigInt(value) <= 18446744073709551615n;

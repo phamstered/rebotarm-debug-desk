@@ -1,11 +1,12 @@
 import type { ObjectDetectionFrame } from "./types";
+import { OBJECT_PREVIEW_RATE_HINT } from "./objectDetectionLogic";
 export function ObjectDetectionControls({ supported, enabled, onEnabledChange, frame, labels, dimensions, onLabelsChange, onDimensionsChange }: {
   supported: boolean; enabled: boolean; onEnabledChange?(value: boolean): void;
   frame?: ObjectDetectionFrame; labels: boolean; dimensions: boolean;
   onLabelsChange(value: boolean): void; onDimensionsChange(value: boolean): void;
 }) {
   return <div className="object-detection-controls">
-    <div className="viewer-overlay-row"><label title={supported ? "识别分离的桌面物体，不驱动机械臂。开启后点云预览上限为 10 FPS" : "需要支持物体检测的 Bridge，且 RGBD 目标坐标系为 base_link"}>
+    <div className="viewer-overlay-row"><label title={supported ? `识别分离的桌面物体，不驱动机械臂。${OBJECT_PREVIEW_RATE_HINT}` : "需要支持物体检测的 Bridge，且 RGBD 目标坐标系为 base_link"}>
       <input type="checkbox" checked={enabled} disabled={!supported} onChange={e => onEnabledChange?.(e.target.checked)} /> 物体三维框
     </label>{!supported && <span>当前不可用</span>}</div>
     {enabled && <>

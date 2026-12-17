@@ -44,6 +44,7 @@
 #include <tf2/exceptions.h>
 #include "easy_debug_bridge/rgbd_core.hpp"
 #include "easy_debug_bridge/object_detection.hpp"
+#include "easy_debug_bridge/object_worker.hpp"
 #include "easy_debug_bridge/visual_pick.hpp"
 #include "easy_debug_bridge/rgb_target.hpp"
 #include "easy_debug_bridge/rgbd_qos.hpp"
@@ -649,6 +650,7 @@ class BridgeNode : public rclcpp::Node {
     if (runtime_mode_) throw std::runtime_error("Runtime Gateway requires the rebotarm_gateway overlay");
 #endif
     declare_parameter<std::string>("object_detection_config", ament_index_cpp::get_package_share_directory("easy_debug_bridge") + "/config/object_detection.json");
+    declare_parameter<bool>("object_cuda", true);
     declare_parameter<std::string>("visual_pick_config", ament_index_cpp::get_package_share_directory("easy_debug_bridge") + "/config/visual_pick.json");
     command_topic_ = declare_parameter<std::string>("command_topic", "/stm32/joint_commands");
     status_topic_ = declare_parameter<std::string>("status_topic", "/stm32/status");
@@ -2017,6 +2019,8 @@ class BridgeNode : public rclcpp::Node {
     std::optional<easy_debug_bridge::RuntimeObjects> observations;
 #endif
     easy_debug_bridge::ObjectConfig object_config;
+    std::unique_ptr<easy_debug_bridge::ObjectWorker> detector;
+    easy_debug_bridge::ClusterBackend last_backend = easy_debug_bridge::ClusterBackend::None;
     easy_debug_bridge::ObjectTracker object_tracker;
     uint64_t object_frame_seq = 0;
     easy_debug_bridge::RgbTargetTracker target_tracker;
@@ -2166,6 +2170,7 @@ class BridgeNode : public rclcpp::Node {
       previous->active.store(false);
       previous->images_received.notify_one();
       if (previous->worker.joinable()) previous->worker.join();
+      previous->detector.reset();
       if (previous->tracking_worker.joinable()) previous->tracking_worker.join();
       // Fence any in-flight frame before the unsubscribe/replacement ACK.
       { std::lock_guard<std::mutex> lock(previous->publish_mutex); }
@@ -2249,8 +2254,10 @@ class BridgeNode : public rclcpp::Node {
       } else if (!easy_debug_bridge::object_detection_supported())
         throw std::runtime_error("Bridge 未安装 PCL 物体检测组件");
       if (target_frame != "base_link") throw std::runtime_error("物体检测要求 base_link 坐标系");
-      if (!runtime_mode_)
+      if (!runtime_mode_) {
         config = easy_debug_bridge::load_object_config(get_parameter("object_detection_config").as_string());
+        config.use_cuda = get_parameter("object_cuda").as_bool();
+      }
     }
     clear_rgbd_session(session->id());
     auto rgbd = std::make_shared<RgbdSession>();
@@ -2261,13 +2268,14 @@ class BridgeNode : public rclcpp::Node {
     rgbd->target_frame = target_frame;
     rgbd->max_width = max_width;
     rgbd->max_height = max_height;
-    rgbd->max_fps = detection ? std::min(max_fps, 10.) : max_fps;
+    rgbd->max_fps = easy_debug_bridge::rgbd_preview_rate(max_fps, detection, runtime_mode_);
     rgbd->detect_objects = detection;
-    rgbd->paced_preview = runtime_mode_ && !detection && max_fps >= 24.;
+    rgbd->paced_preview = rgbd->max_fps >= 24. && (runtime_mode_ || detection);
 #ifdef REBOTARM_RUNTIME
     if (runtime_mode_ && detection) rgbd->observations.emplace();
 #endif
     rgbd->object_config = config;
+    if (detection && !runtime_mode_) rgbd->detector = std::make_unique<easy_debug_bridge::ObjectWorker>();
     rgbd->subscription_id = subscription_id;
 
     // Own ROS subscriptions — never touch ImageInterests / shared image map.
@@ -2483,7 +2491,8 @@ class BridgeNode : public rclcpp::Node {
         // When one image is late, allow its partner to arrive before
         // consuming the adjacent capture. Never extend the validity window.
         if (!session->skew_wait.time_since_epoch().count()) session->skew_wait = steady;
-        if (steady - session->skew_wait < std::chrono::milliseconds(6)) return;
+        const auto wait_ms = session->detector ? 16 : 6;
+        if (steady - session->skew_wait < std::chrono::milliseconds(wait_ms)) return;
       }
       session->skew_wait = {};
       if (pair && info) {
@@ -2553,21 +2562,45 @@ class BridgeNode : public rclcpp::Node {
 
     const auto preview = easy_debug_bridge::choose_preview_size(
         rgb->width, rgb->height, session->max_width, session->max_height);
-    auto rgb_ds = easy_debug_bridge::downsample_image_nn(
-        rgb->data.data(), rgb->data.size(), rgb->width, rgb->height, rgb->step, rgb->encoding,
-        rgb->is_bigendian, preview.width, preview.height);
-    auto depth_ds = easy_debug_bridge::downsample_image_nn(
+    auto depth_preview = easy_debug_bridge::downsample_image_nn(
         depth->data.data(), depth->data.size(), depth->width, depth->height, depth->step,
         depth->encoding, depth->is_bigendian, preview.width, preview.height);
-    if (!rgb_ds || !depth_ds) {
+    if (!depth_preview) {
       send_rgbd_frame_failure(ws, session, source_frame, "RGBD 降采样失败或不支持的编码", false);
       return;
     }
+    auto depth_ds = std::make_shared<easy_debug_bridge::DownsampledImage>(std::move(*depth_preview));
 
     double k_src[9];
     for (int i = 0; i < 9; ++i) k_src[i] = info->k[static_cast<size_t>(i)];
     const auto k = easy_debug_bridge::scale_intrinsics(
         k_src, rgb->width, rgb->height, preview.width, preview.height);
+    // Overlap depth detection with RGB preparation. Never wait for detection
+    // while holding a ROS receive, target tracking or publication lock.
+    std::future<easy_debug_bridge::ObjectResult> detection;
+    std::chrono::steady_clock::time_point detection_deadline;
+    if (session->detector) {
+      // The output interval is not a compute timeout. Leave room for brief
+      // scheduling stalls, without queuing frames or extending source TTL.
+      const auto budget = std::chrono::duration<double>(std::clamp(1. / session->max_fps, .1, .25));
+      detection_deadline = std::chrono::steady_clock::now() +
+          std::chrono::ceil<std::chrono::steady_clock::duration>(budget);
+      detection = session->detector->submit(
+          [depth_ds, k, extrinsics = transform.transform, config = session->object_config] {
+            const auto &t = extrinsics.translation;
+            const auto &q = extrinsics.rotation;
+            const auto points = easy_debug_bridge::object_points(*depth_ds, k, {t.x,t.y,t.z},
+                                                                 {q.x,q.y,q.z,q.w}, config);
+            return easy_debug_bridge::detect_objects(points, config);
+          });
+    }
+    auto rgb_ds = easy_debug_bridge::downsample_image_nn(
+        rgb->data.data(), rgb->data.size(), rgb->width, rgb->height, rgb->step, rgb->encoding,
+        rgb->is_bigendian, preview.width, preview.height);
+    if (!rgb_ds) {
+      send_rgbd_frame_failure(ws, session, source_frame, "RGBD 降采样失败或不支持的编码", false);
+      return;
+    }
     const int64_t diff_ns = easy_debug_bridge::stamp_diff_ns(
         rgb->header.stamp.sec, rgb->header.stamp.nanosec,
         depth->header.stamp.sec, depth->header.stamp.nanosec);
@@ -2586,10 +2619,12 @@ class BridgeNode : public rclcpp::Node {
     if (session->detect_objects) {
       easy_debug_bridge::ObjectResult result;
       try {
-        const auto &t = transform.transform.translation;
-        const auto &q = transform.transform.rotation;
-        const auto points = easy_debug_bridge::object_points(*depth_ds, k, {t.x,t.y,t.z}, {q.x,q.y,q.z,q.w}, session->object_config);
-        result = easy_debug_bridge::detect_objects(points, session->object_config);
+        result = easy_debug_bridge::frame_objects(detection, detection_deadline);
+        if (result.backend != easy_debug_bridge::ClusterBackend::None && result.backend != session->last_backend) {
+          session->last_backend = result.backend;
+          RCLCPP_INFO(get_logger(), "[RGBD] tabletop clustering backend: %s",
+                      result.backend == easy_debug_bridge::ClusterBackend::Cuda ? "CUDA" : "PCL");
+        }
         session->object_tracker.assign(result.items, oldest_stamp);
         if (result.status == "ok" && result.items.empty()) {
           result.status = "empty";
@@ -2665,7 +2700,7 @@ class BridgeNode : public rclcpp::Node {
       session->pick_transform.position={translation.x,translation.y,translation.z};session->pick_transform.orientation={rotation.x,rotation.y,rotation.z,rotation.w};
       auto &seed=session->pick_rgb_frame;
       seed.rgb=std::make_shared<easy_debug_bridge::DownsampledImage>(std::move(*rgb_ds));
-      seed.depth=depth->header.frame_id==source_frame?std::make_shared<easy_debug_bridge::DownsampledImage>(std::move(*depth_ds)):nullptr;
+      seed.depth=depth->header.frame_id==source_frame ? depth_ds : nullptr;
       seed.k=k;seed.distortion=info->d;seed.distortion_model=info->distortion_model;
       seed.source_frame=source_frame;seed.target_frame=session->target_frame;seed.subscription=session->subscription_id;
       seed.camera_to_base=session->pick_transform;seed.stamp_ns=session->pick_rgb_stamp;seed.depth_stamp_ns=session->pick_depth_stamp;seed.generation=sync.generation;

@@ -32,7 +32,7 @@ Command IDs and plan names contain only ASCII letters, digits and hyphens. Maxim
 
 Revision is a decimal string. Idle has no command ID. Active phases include accepted, running, paused, stopping and uncertain. Only succeeded, canceled and failed are terminal. A definite refusal before acceptance returns `runtime_rejected` with the matching command_id and message. A missing reply or ordinary error after dispatch leaves the result unknown. Query the same ID, never resubmit on reconnect. Gateway waits up to 2 seconds for the ROS service response and reserves extra request capacity for cancellation.
 
-Ordinary preview uses a bounded scheduling adjustment in Gateway mode at 24 Hz and above. A delayed transform or image may consume up to half a frame period from the following interval. Long gaps reset the schedule. A candidate skew over half the tolerance gets up to 6 ms for its closer partner. Source timestamps, acceptance limits and capture-time TF checks still apply. Detection and the compatibility path keep their existing cadence.
+Gateway preview with Runtime detections is capped at 10 Hz. Ordinary Gateway preview and compatibility preview with detection use a bounded scheduling adjustment at 24 Hz and above. A delayed transform or image may consume up to half a frame period from the following interval. Long gaps reset the schedule. If the candidate skew exceeds half the tolerance, the worker waits up to 16 ms for a closer partner in compatibility detection mode and up to 6 ms for ordinary Gateway preview. Source timestamps, acceptance limits and capture-time TF checks still apply.
 
 ## Requests
 
@@ -623,7 +623,9 @@ Action ID 为至多 128 字节的 ASCII 字母、数字、下划线或连字符�
 
 ### 同帧桌面物体检测
 
-`hello.object_detection_supported` 表示当前 Bridge 是否编译了 PCL 检测组件。`subscribe_rgbd` 新增可选布尔字段 `detect_objects`（默认 false）。true 要求 `target_frame: "base_link"` 且组件可用；类型错误、配置错误或不支持时返回关联 `request_id` 的 `error`，不替换已有订阅。检测开启时实际 `max_fps` 不超过 10。老客户端仍收到原有 RGBD；新客户端在老 Bridge 上禁用检测。
+`hello.object_detection_supported` 表示当前 Bridge 支持带框预览。兼容模式需要 PCL，[Runtime Gateway](./runtime-perception) 使用独立的 ROS 感知结果。客户端在 `subscribe_rgbd` 中设置可选布尔字段 `detect_objects`（默认 false）。true 要求 `target_frame: "base_link"` 且检测可用，Runtime 还要求默认腕部相机 Topic。类型错误、配置错误或不支持时返回关联 `request_id` 的 `error`，不替换已有订阅。
+
+开启检测时，兼容模式按 `min(max_fps, 30)` 调度，Runtime Gateway 按 `min(max_fps, 10)` 调度，单位为 Hz。兼容模式每个订阅最多有一项检测在运行，检测超时按预览周期计算，最短 100 ms，最长 250 ms。结果就绪即发送。检测忙或超时可返回有效点云和 `objects.status="error"`、`items=[]`。迟到结果不用于后续帧。选中目标的跟踪图 `RCT1` 仍单独限频。
 
 开启检测后，每个有效 `RCD1` 帧元数据增加 `objects`，与该帧的深度、内参、采集时刻 TF 和订阅令牌一致，不另发异步检测包：
 

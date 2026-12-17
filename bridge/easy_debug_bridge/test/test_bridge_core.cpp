@@ -384,6 +384,14 @@ int main() {
   {
     using namespace std::chrono_literals;
     using easy_debug_bridge::rgbd_preview_wait;
+    using easy_debug_bridge::rgbd_preview_rate;
+    assert(rgbd_preview_rate(60., true, false) == 30.);
+    assert(rgbd_preview_rate(30., true, false) == 30.);
+    assert(rgbd_preview_rate(7.5, true, false) == 7.5);
+    assert(rgbd_preview_rate(30., true, true) == 10.);
+    assert(rgbd_preview_rate(5., true, true) == 5.);
+    assert(rgbd_preview_rate(45., false, false) == 45.);
+    assert(rgbd_preview_rate(30., false, true) == 30.);
     const auto start = std::chrono::steady_clock::time_point(1s);
     const auto deadline = start + 500ms;
     assert(easy_debug_bridge::preview_write_fits(start + 450ms, deadline));

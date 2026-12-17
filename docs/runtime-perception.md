@@ -12,7 +12,7 @@ Jetson 上的 `rebotarm_perception` 独立完成物体检测和跟踪。Desk 断
 | 对齐深度 | `/cameras/left_arm/wrist/aligned_depth_to_color/image_raw` |
 | 彩色相机内参 | `/cameras/left_arm/wrist/color/camera_info` |
 
-此模式的三维框仅供查看。Desk 不提供旧版目标选择、抓取预览或启动操作。实际抓取须由受控的本地 Runtime 任务执行，仍需通过标定、目标确认和运动授权检查。关闭 `runtime_gateway` 后，旧版检测与视觉抓取行为保持原样。
+此模式的三维框仅供查看。Desk 不提供旧版目标选择、抓取预览或启动操作。实际抓取须由受控的本地 Runtime 任务执行，仍需通过标定、目标确认和运动授权检查。关闭 `runtime_gateway` 后，Bridge 可在[兼容模式](./basic-features#桌面物体三维框几何检测)下自行检测，带框预览最高 30 Hz。Bridge 的 `object_cuda` 参数仅作用于兼容模式。
 
 ## 同帧校验和故障定位
 

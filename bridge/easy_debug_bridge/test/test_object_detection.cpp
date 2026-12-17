@@ -34,6 +34,16 @@ int main(int argc, char **argv) {
       for (int y = 0; y < 10; ++y) points.push_back({center + x * .006, y * .006, -.08});
   auto objects = detect_objects(points, config);
   assert(objects.status == "ok" && objects.items.size() == 2);
+  auto cpu_config = config;
+  cpu_config.use_cuda = false;
+  auto reference = detect_objects(points, cpu_config);
+  assert(reference.backend == ClusterBackend::Pcl && objects.backend != ClusterBackend::None);
+  assert(reference.items.size() == objects.items.size());
+  for (size_t i = 0; i < objects.items.size(); ++i) {
+    assert(reference.items[i].point_count == objects.items[i].point_count);
+    assert(reference.items[i].center == objects.items[i].center);
+    assert(reference.items[i].size == objects.items[i].size);
+  }
   for (const auto &box : objects.items) {
     assert(box.point_count >= 20);
     assert(box.size[0] > .04 && box.size[0] < .07);

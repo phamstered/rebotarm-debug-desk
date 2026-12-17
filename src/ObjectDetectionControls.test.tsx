@@ -6,6 +6,9 @@ it("gates unsupported detection and exposes display-only options", () => {
   const view=render(<ObjectDetectionControls {...props}/>);
   expect(screen.getByLabelText("物体三维框")).toBeDisabled();
   view.rerender(<ObjectDetectionControls {...props} supported/>);
+  expect(screen.getByLabelText("物体三维框").closest("label")).toHaveAttribute(
+    "title", expect.stringMatching(/兼容模式.*30 FPS.*Runtime.*10 FPS/),
+  );
   fireEvent.click(screen.getByLabelText("物体三维框"));expect(change).toHaveBeenCalledWith(true);
   view.rerender(<ObjectDetectionControls {...props} supported enabled frame={{status:"no_table",message:"未找到桌面",items:[],frame_seq:1}}/>);
   expect(screen.getByText("0 个物体 · 未找到桌面")).toBeInTheDocument();

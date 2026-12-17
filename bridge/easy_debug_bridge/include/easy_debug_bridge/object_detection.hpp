@@ -11,6 +11,7 @@ struct ObjectConfig {
   double voxel_m = .005, plane_distance_m = .005, plane_angle_deg = 15., table_min_z = -.3, table_max_z = .1,
          min_height_m = .01, max_height_m = .3, cluster_tolerance_m = .015, max_extent_m = .35;
   int min_cluster_points = 20;
+  bool use_cuda = true;
 };
 ObjectConfig load_object_config(const std::string &path);
 bool object_detection_supported();
@@ -19,9 +20,11 @@ struct ObjectBox {
   ObjectPoint center{}, size{};
   size_t point_count = 0;
 };
+enum class ClusterBackend { None, Pcl, Cuda };
 struct ObjectResult {
   std::string status = "no_table", message;
   std::vector<ObjectBox> items;
+  ClusterBackend backend = ClusterBackend::None;
 };
 // Same preview pixels, optical intrinsics and timestamped TF as the displayed cloud.
 inline std::vector<ObjectPoint> object_points(const DownsampledImage &depth, const std::array<double, 9> &k,
@@ -46,6 +49,7 @@ inline std::vector<ObjectPoint> object_points(const DownsampledImage &depth, con
   std::vector<ObjectPoint> points;
   const uint32_t stride =
       std::max(1u, static_cast<uint32_t>(std::ceil(std::sqrt(double(depth.width) * depth.height / 30000.))));
+  points.reserve(std::min<size_t>(30000, size_t(depth.width) * depth.height / stride / stride));
   for (uint32_t v = 0; v < depth.height; v += stride)
     for (uint32_t u = 0; u < depth.width; u += stride) {
       const auto *bytes = depth.data.data() + size_t(v) * depth.step + u * bpp;

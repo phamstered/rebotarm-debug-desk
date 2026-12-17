@@ -60,6 +60,7 @@ export type ConnectionProfile = {
   rgbdTargetFrame: string;
   rgbdMaxWidth: number;
   rgbdMaxHeight: number;
+  /** Requested max_fps. With boxes the Bridge caps this at 30 Hz in compatibility mode and 10 Hz in Runtime mode. */
   rgbdMaxFps: number;
   rgbdEnabled: boolean;
   lanPreview?: boolean;
