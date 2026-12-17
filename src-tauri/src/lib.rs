@@ -497,7 +497,7 @@ fn parse_usb_probe(output: &str) -> UsbProbeStatus {
     let mut realsense_lines = Vec::new();
     for line in lsusb.lines() {
         let lower = line.to_ascii_lowercase();
-        if lower.contains("8086:") {
+        if lower.split_whitespace().any(|field| field == "8086:0b3a") {
             realsense_lines.push(line.trim().to_string());
         }
     }
@@ -622,36 +622,24 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
                  teleop_pid_file=\"$HOME/.cache/robot-console/arm-teleop.pid\"; \
                  traj_pid_file=\"$HOME/.cache/robot-console/arm-trajectory.pid\"; \
                  teaching_pid_file=\"$HOME/.cache/robot-console/arm-teaching.pid\"; \
-                 rs_pid_file=\"$HOME/.cache/robot-console/arm-realsense.pid\"; ";
+                 rs_pid_file=\"$HOME/.cache/robot-console/arm-d435i.pid\"; ";
     let alive_fn = "alive_pid() { p=\"$1\"; marker=\"$2\"; case \"$p\" in *[!0-9]*|\"\") echo 0; return; esac; \
                     if kill -0 \"$p\" 2>/dev/null; then \
                       if [ -z \"$marker\" ] || ps -p \"$p\" -o args= | grep -Fq -- \"$marker\"; then echo 1; return; fi; \
                     fi; echo 0; }; ";
-    let camera_alive_fn = "camera_alive() { p=\"$1\"; \
-                           if [ \"$(alive_pid \"$p\" \"left_wrist_camera.launch.py\")\" = 1 ] || \
-                              [ \"$(alive_pid \"$p\" \"realsense2_camera rs_launch.py\")\" = 1 ]; then echo 1; \
-                           else echo 0; fi; }; ";
+    let camera = camera_shell_quote(include_str!("d435i_camera.py"));
     let planner = include_str!("moveit_lifecycle.py").replace('\'', "'\"'\"'");
     let stop_fn = format!("{}\nmoveit_manage() {{ timeout 48 python3 -c '{planner}' \"$1\"; }};\n", include_str!("arm_mode_lifecycle.sh"));
-    let camera_stop_fn = "stop_camera_pg() { file=\"$1\"; pid=$(cat \"$file\" 2>/dev/null || true); \
-                   if [ \"$(camera_alive \"$pid\")\" = 1 ]; then \
-                     kill -INT -\"$pid\" 2>/dev/null || kill -INT \"$pid\" 2>/dev/null || true; \
-                     for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do \
-                       if [ \"$(camera_alive \"$pid\")\" != 1 ]; then break; fi; sleep 0.25; \
-                     done; \
-                     if [ \"$(camera_alive \"$pid\")\" = 1 ]; then kill -TERM -\"$pid\" 2>/dev/null || kill -TERM \"$pid\" 2>/dev/null || true; fi; \
-                   fi; rm -f \"$file\"; }; ";
-
     let status_body = format!(
-        "{paths}{alive_fn}{camera_alive_fn}{stop_fn}\
+        "{paths}{alive_fn}{stop_fn}\
          tpid=$(cat \"$teleop_pid_file\" 2>/dev/null || true); \
          jpid=$(cat \"$traj_pid_file\" 2>/dev/null || true); \
-         rpid=$(cat \"$rs_pid_file\" 2>/dev/null || true); \
+         rpid=0; if [ -f \"$rs_pid_file\" ]; then rpid=$(timeout 2 /usr/bin/python3 -c {camera} pid 2>/dev/null || echo 0); fi; \
          talive=$(alive_pid \"$tpid\" \"start_arm_teleop\"); \
          jalive=$(alive_pid \"$jpid\" \"\"); \
-         ralive=$(camera_alive \"$rpid\"); \
+         ralive=0; \
          nodes=$(timeout 5 ros2 node list 2>/dev/null || true); \
-         echo \"$nodes\" | grep -Eqi \"realsense|camera/camera|cameras/left_arm/wrist\" && ralive=1; \
+         echo \"$nodes\" | grep -Fxq /cameras/external/d435i && ralive=1; \
          towns=0; jowns=0; \
          if [ \"$talive\" = 1 ]; then \
            if [ -n \"$tpid\" ] && [ \"$tpid\" != 0 ] && [ \"$(alive_pid \"$tpid\" \"start_arm_teleop\")\" = 1 ]; then \
@@ -666,7 +654,7 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
          hpid=$(cat \"$teaching_pid_file\" 2>/dev/null || true); \
          halive=$(alive_pid \"$hpid\" \"--mode=teaching\"); \
          mode=idle; \
-         if [ \"$talive\" = 1 ]; then mode=teleop; elif [ \"$jalive\" = 1 ]; then mode=trajectory; elif [ \"$halive\" = 1 ]; then mode=teaching; elif [ \"$ralive\" = 1 ]; then mode=realsense; fi; \
+         if [ \"$talive\" = 1 ]; then mode=teleop; elif [ \"$jalive\" = 1 ]; then mode=trajectory; elif [ \"$halive\" = 1 ]; then mode=teaching; fi; \
          printf \"ARM|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s|%s\\n\" \"$mode\" \"$talive\" \"$jalive\" \"$ralive\" \
            \"${{tpid:-0}}\" \"${{jpid:-0}}\" \"${{rpid:-0}}\" \"$towns\" \"$jowns\" \"$halive\" \"${{hpid:-0}}\""
     );
@@ -765,14 +753,7 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
              arm_start_planner || exit 1;"
         ),
         "realsense" => format!(
-            "{setup}{paths}{alive_fn}{camera_alive_fn}{camera_stop_fn}{stop_fn}\
-             stop_camera_pg \"$rs_pid_file\" || exit 1; \
-             arm_rotate_log \"$HOME/.cache/robot-console/arm-realsense.log\" || exit 1; \
-             setsid nohup ros2 launch rebotarm_gazebo left_wrist_camera.launch.py \
-               >\"$HOME/.cache/robot-console/arm-realsense.log\" 2>&1 </dev/null 9>&- & pid=$!; \
-             printf \"%s\\n\" \"$pid\" >\"$rs_pid_file\"; sleep 1; \
-             if [ \"$(camera_alive \"$pid\")\" != 1 ]; then cat \"$HOME/.cache/robot-console/arm-realsense.log\" >&2; exit 1; fi; \
-             printf \"OK|%s|realsense\\n\" \"$pid\""
+            "{setup}export PYTHONNOUSERSITE=1; timeout -k 2 40 /usr/bin/python3 -c {camera} start"
         ),
         _ => return Err("不支持的 arm mode 操作".into()),
     };
@@ -1553,6 +1534,31 @@ async fn start_arm_mode(window: tauri::Webview, profile: ConnectionProfile, mode
     }
     if let Some(request) = trajectory_drive { request.validate(&mode, support_confirmed == Some(true))?; }
     let remote = arm_mode_remote_command_with_drive(&profile, &mode, trajectory_drive)?;
+    if mode == "realsense" {
+        // The arm-mode lock serializes remote changes, but a camera error
+        // must never enter the controller journal or request a motor stop.
+        let _camera = hub.begin_d435i(window.label(), &profile)?;
+        let mut command = ssh_base(&profile);
+        command.kill_on_drop(true).arg("-o").arg("BatchMode=yes")
+            .arg(ssh_target(&profile)).arg(remote);
+        let output = tokio::time::timeout(Duration::from_secs(55), command.output()).await
+            .map_err(|_| "外置 D435i 操作等待超时，请刷新状态")?
+            .map_err(|e| format!("外置 D435i SSH 失败：{e}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        if !output.status.success() {
+            if matches!(output.status.code(), Some(124 | 137)) {
+                return Err("外置 D435i 启动超时，请查看 arm-d435i.log".into());
+            }
+            return Err(stderr_tail(&String::from_utf8_lossy(&output.stderr), &stdout));
+        }
+        if !stdout.lines().any(|line| line.starts_with("OK|") && line.ends_with("|realsense")) {
+            return Err("外置 D435i 启动回执缺失，请刷新状态".into());
+        }
+        return Ok(RemoteActionResult {
+            ok: true, exit_code: 0, message: "外置 D435i 已启动，已核验新鲜 RGB 和对齐深度".into(),
+            detail: String::new(),
+        });
+    }
     if mode == "disable-stop" && hub.disable_finite_terminal(window.label(), &profile).await? {
         return Err("DISABLE 请求已受理；原控制操作已结束但恢复记录仍在清理。请核对新的输出关闭反馈；环境清理尚未执行".into());
     }
@@ -2251,7 +2257,7 @@ mod tests {
     #[test]
     fn parses_usb_probe_for_mcu_and_realsense() {
         let sample = "Bus 001 Device 003: ID 0483:5740 STMicroelectronics Virtual COM Port\n\
-Bus 001 Device 004: ID 8086:0b3a Intel Corp. Intel(R) RealSense(TM) Depth Camera 455\n\
+Bus 001 Device 004: ID 8086:0b3a Intel Corp. Intel(R) RealSense(TM) Depth Camera 435i\n\
 __USB_SEP__\n\
 usb-STMicroelectronics_STM32_STLink_ABC\n\
 __BYID_SEP__\n\
@@ -2270,7 +2276,7 @@ __BYID_SEP__\n\
 
     #[test]
     fn parses_usb_probe_missing_devices() {
-        let parsed = parse_usb_probe("Bus 001 Device 001: ID 1d6b:0002 Linux Foundation\n__USB_SEP__\n__BYID_SEP__\n");
+        let parsed = parse_usb_probe("Bus 001 Device 002: ID 8086:0b07 Intel RealSense D435\nBus 001 Device 001: ID 1d6b:0002 Linux Foundation\n__USB_SEP__\n__BYID_SEP__\n");
         assert!(!parsed.mcu_present);
         assert!(!parsed.realsense_present);
         assert!(parsed.serial_path.is_none());
@@ -2307,8 +2313,12 @@ __BYID_SEP__\n\
         assert!(traj.contains("Controller self-check passed:"));
         assert!(traj.contains("wait_arm_ready"));
         let camera = arm_mode_remote_command(&profile(""), "realsense").unwrap();
-        assert!(camera.contains("ros2 launch rebotarm_gazebo left_wrist_camera.launch.py"));
-        assert!(camera.contains("camera_alive"));
+        assert!(camera.contains("external_d435i.launch.py"));
+        assert!(camera.contains("arm-d435i.pid"));
+        assert!(camera.contains("arm-mode.lock"));
+        assert!(!camera.contains("left_wrist_camera.launch.py"));
+        assert!(!camera.contains("arm-realsense"));
+        assert!(!camera.contains("arm_clean_environment"));
         assert!(!camera.contains("setsid nohup bash \"$ws/scripts/start_arm_teleop.sh\""));
         let stop = arm_mode_remote_command(&profile(""), "stop").unwrap();
         assert!(stop.contains("stop_pg"));
@@ -2399,7 +2409,7 @@ __BYID_SEP__\n\
             fs::write(workspace.join("scripts/start_arm_teleop.sh"), "#!/bin/bash\n").unwrap();
             fs::write(
                 workspace.join("install/setup.bash"),
-                "printf 'WORKSPACE=%s\\n' \"$ws\"\nros2() { printf '/arm_teleop_controller\\n/move_group\\n'; }\ntimeout() { shift; \"$@\"; }\n",
+                "printf 'WORKSPACE=%s\\n' \"$ws\"\nros2() { printf '/arm_teleop_controller\\n/move_group\\n/cameras/left_arm/wrist/wrist\\n/cameras/external/d435i_aux\\n/camera/camera\\n'; }\ntimeout() { shift; \"$@\"; }\n",
             )
             .unwrap();
             workspace
@@ -2411,6 +2421,14 @@ __BYID_SEP__\n\
         let status = parse_arm_mode_status(&output).unwrap();
         assert!(!status.teleop_running && !status.trajectory_running,
             "Inactive controller/planner node names must not imply an active arm mode");
+
+        assert!(!status.realsense_running, "wrist and legacy cameras cannot satisfy external D435i status");
+        fs::write(custom.join("install/setup.bash"),
+            "ros2() { printf '/cameras/external/d435i\\n'; }\ntimeout() { shift; \"$@\"; }\n").unwrap();
+        let external = parse_arm_mode_status(&run_status("Project/custom_stack/install/setup.bash")).unwrap();
+        assert!(external.realsense_running);
+        assert_eq!(external.realsense_pid, 0);
+        assert_eq!(external.mode, "idle");
 
         let current = make_workspace("rebotarm-ros2-stack");
         let output = run_status("Project/missing/install/setup.bash");

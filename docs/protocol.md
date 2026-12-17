@@ -433,7 +433,7 @@ Desk Robot View 通过独立的 `subscribe_rgbd` / `unsubscribe_rgbd` 请求彩�
 
 取消：`{"op":"unsubscribe_rgbd","request_id":"uuid"}` → `{"op":"unsubscribed_rgbd","request_id":"uuid"}`。
 
-默认 Topic 与左臂腕部 RealSense 启动入口一致：`camera_namespace=cameras/left_arm`、`camera_name=wrist`、`align_depth.enable=true`、`enable_sync=true`。已有完整旧默认 Topic 组合在加载时迁移；用户自定义组合保持原值。Bridge 不替任意 CameraInfo / 未对齐 Depth 做空间配准。
+默认腕部前缀为 `/cameras/left_arm/wrist/`。外置 D435i 独立使用 `/cameras/external/d435i/`，同样提供 `color/image_raw`、`aligned_depth_to_color/image_raw` 及各自的 `camera_info`，对应帧为 `d435i_color_optical_frame`。Status 启动相机不会改写 Bridge 的预览订阅或连接配置。已有完整旧默认 Topic 组合在加载时迁移；用户自定义组合保持原值。Bridge 不替任意 CameraInfo / 未对齐 Depth 做空间配准。
 RGB、对齐 Depth 和 CameraInfo 的实时预览订阅均使用 `BEST_EFFORT + VOLATILE + KeepLast(3)`，兼容可靠及尽力发布端，并避免预览积压历史帧。RealSense 图像可提供 `TRANSIENT_LOCAL`，而 CameraInfo 可仅提供 `VOLATILE`，因此不能复用图像的 durability。
 
 ### 二进制帧 `RCD1`

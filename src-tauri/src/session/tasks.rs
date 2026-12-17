@@ -641,6 +641,16 @@ impl Tasks {
     pub fn local_operation(self: &Arc<Self>, label: &str) -> Result<LocalOperation, String> {
         self.local_activity(label, false, false)
     }
+    pub fn camera_operation(self: &Arc<Self>, label: &str) -> Result<LocalOperation, String> {
+        // Reserve the page and exclude playback without creating a Controller
+        // transaction, its DISABLE path, or a durable motor recovery record.
+        let reservation = self.sampling_operation(label)?;
+        let inner = self.inner.lock().unwrap();
+        if inner.task.is_some() || inner.automation.is_some() {
+            return Err("已有共享运动或控制任务，请等待结束再启动外置相机".into());
+        }
+        Ok(reservation)
+    }
     pub fn sampling_operation(self: &Arc<Self>, label: &str) -> Result<LocalOperation, String> {
         self.local_activity(label, true, false)
     }

@@ -59,7 +59,7 @@ import type { TrajectoryDriveRequest } from "./TrajectoryDriveControl";
 import { StatusPage } from "./StatusPage";
 import { useArmModeWorkflow } from "./armModeWorkflowLogic";
 import type { BridgeHelloInfo, StatusCardAction, StatusCardModel } from "./statusLogic";
-import { formatHardwareMode, isFault11Latched } from "./statusLogic";
+import { D435I_RGB_TOPIC, formatHardwareMode, isFault11Latched } from "./statusLogic";
 import { createCommandPayload } from "./motorLogic";
 import { TopicInspector } from "./TopicInspector";
 import { addFieldsToSeries } from "./dataGraphLogic";
@@ -450,6 +450,8 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   const [usbChecked, setUsbChecked] = useState(false);
   const [armMode, setArmMode] = useState<ArmModeStatus | null>(null);
   const [statusActionBusy, setStatusActionBusy] = useState<string | null>(null);
+  const [d435iBusy, setD435iBusy] = useState(false);
+  const d435iInFlight = useRef(false);
   const [statusActionNotice, setStatusActionNotice] = useOperationNotice("Controller");
   const bridge = useMemo(() => new BridgeClient(), []);
   const sharedObservations = useNativeObservations(nativeDesktop() && stage === "connected",
@@ -1138,7 +1140,34 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     }
   }
 
-  async function runStatusRestart(actionId: string, mode: "teaching" | "teleop" | "trajectory" | "realsense" | "stop" | "agent" | "moveit", trajectoryDrive?: TrajectoryDriveRequest) {
+  // Camera startup must not occupy the controller UI or delay its stop action.
+  async function restartD435i() {
+    if (d435iInFlight.current || stage !== "connected" || !sshOk) return;
+    if (controllerAction || statusActionInFlightRef.current) {
+      terminalPublish({ source: "Camera", level: "warn", message: "请等待当前操作完成后再启动 D435i" });
+      return;
+    }
+    const generation = connectionGenerationRef.current;
+    d435iInFlight.current = true;
+    setD435iBusy(true);
+    try {
+      const result = await armWorkflow.run("realsense");
+      if (generation !== connectionGenerationRef.current) return;
+      terminalPublish({ source: "Camera", level: result.ok ? "info" : "error",
+        message: result.ok ? result.message : `${result.message}：${result.detail || result.exitCode}` });
+    } catch (reason) {
+      if (generation === connectionGenerationRef.current)
+        terminalPublish({ source: "Camera", level: "error", message: `D435i 启动失败：${String(reason)}` });
+    } finally {
+      if (generation === connectionGenerationRef.current) {
+        d435iInFlight.current = false;
+        setD435iBusy(false);
+        void refreshUsbAndArm();
+      }
+    }
+  }
+
+  async function runStatusRestart(actionId: string, mode: "teaching" | "teleop" | "trajectory" | "stop" | "agent" | "moveit", trajectoryDrive?: TrajectoryDriveRequest) {
     if (controllerAction && mode !== "stop") { setStatusActionNotice("Controller 切换进行中，请等待完成"); return; }
     if (statusActionBusy || statusActionInFlightRef.current) return;
     const actionGeneration = connectionGenerationRef.current;
@@ -1212,7 +1241,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       return;
     }
     if (action.id === "realsense-restart") {
-      void runStatusRestart("realsense-restart", "realsense");
+      void restartD435i();
       return;
     }
     if (action.id === "vla-start") {
@@ -1275,6 +1304,8 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     setUsbProbe(null);
     setUsbChecked(false);
     setArmMode(null);
+    d435iInFlight.current = false;
+    setD435iBusy(false);
     statusActionInFlightRef.current = false;
     setStatusActionBusy(null);
     setStatusActionNotice("");
@@ -2107,10 +2138,10 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           usbProbe={usbProbe}
           usbChecked={usbChecked}
           armMode={armMode}
-          realsenseTopicSample={messages[profile.rgbdRgbTopic]}
+          realsenseTopicSample={messages[D435I_RGB_TOPIC]}
           vlaChunkSample={messages[VLA_CHUNK_TOPIC]}
           onSaveTeachingPose={openSavePose}
-          actionBusy={statusActionBusy}
+          actionBusy={appPage === "status" && d435iBusy ? "realsense-restart" : statusActionBusy}
           onCameraReport={(message, error) => terminalPublish({ source: "Camera", message, level: error ? "error" : "info" })}
           actionNotice={statusActionNotice}
           onCardAction={handleStatusCardAction}

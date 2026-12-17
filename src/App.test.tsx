@@ -893,6 +893,50 @@ describe("App workflow", () => {
     expect(doubles.invoke).toHaveBeenCalledWith("controller_manager_manage",expect.objectContaining({request:{action:"switch",activate:[],deactivate:["joint_state_broadcaster"],expected:"a".repeat(64)}}));
   });
 
+  it("starts only the external D435i and never credits it with the wrist RGB topic", async () => {
+    const user = userEvent.setup();
+    const base = doubles.invoke.getMockImplementation()!;
+    let finish!: (result: unknown) => void;
+    const interval = vi.spyOn(window, "setInterval").mockImplementation(() => 0);
+    doubles.invoke.mockImplementation((command, args) => {
+      if (command === "probe_jetson_usb") return Promise.resolve({
+        mcuPresent: true, mcuVidPid: "0483:5740", realsensePresent: true,
+        realsenseLines: ["8086:0b3a"], rawLsusb: "8086:0b3a\n2bc5:0840",
+      });
+      if (command === "start_arm_mode") return new Promise(resolve => { finish = resolve; });
+      return base(command, args);
+    });
+    try {
+      render(<App />);
+      await user.click(screen.getByRole("button", { name: "连接 Jetson" }));
+      await user.click(await screen.findByRole("button", { name: "Status" }));
+      await user.click(screen.getByRole("tab", { name: /硬件健康/ }));
+      const card = within(screen.getByRole("article", { name: /D435i/ }));
+      expect(card.getByText("/cameras/external/d435i/color/image_raw")).toBeVisible();
+      // Even an otherwise matching header on the configured wrist topic must be ignored.
+      const data = { header: { frame_id: "d435i_color_optical_frame" } };
+      act(() => doubles.listener?.({ op: "topic_message", topic: defaultProfile.rgbdRgbTopic, data }));
+      expect(card.getByText("无近期采样")).toBeVisible();
+      act(() => doubles.listener?.({ op: "topic_message", topic: "/cameras/external/d435i/color/image_raw", data }));
+      expect(card.getByText("已收到外置 RGB")).toBeVisible();
+      doubles.controllers.mockClear();
+      doubles.send.mockClear();
+      await user.click(card.getByRole("button", { name: "启动 D435i" }));
+      expect(card.getByRole("button", { name: "启动中…" })).toBeDisabled();
+      await act(async () => finish({ ok: true, exitCode: 0, message: "D435i ready" }));
+      expect(doubles.invoke.mock.calls.filter(([command]) => command === "start_arm_mode")).toEqual([
+        ["start_arm_mode", expect.objectContaining({ mode: "realsense", supportConfirmed: false })],
+      ]);
+      expect(doubles.invoke).not.toHaveBeenCalledWith("gemini_camera_action", expect.anything());
+      expect(doubles.controllers).not.toHaveBeenCalled();
+      expect(doubles.send).not.toHaveBeenCalled();
+      expect((await readTerminal(logAfter)).entries).toContainEqual(expect.objectContaining({ source: "Camera", message: "D435i ready" }));
+    } finally {
+      doubles.invoke.mockImplementation(base);
+      interval.mockRestore();
+    }
+  });
+
   it("refreshes Controllers from the Bridge every second independently of the Topics interval", async () => {
     // This test drives the captured interval callbacks explicitly. Scheduling
     // them in real time as well adds extra requests on a slow CI runner.

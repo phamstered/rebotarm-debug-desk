@@ -77,17 +77,17 @@ class LogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '普通文件'): self.read()
         path.unlink(); path.write_bytes(b'line\xff\n')
         self.assertIn('\ufffd', self.read()['content'])
-        for source in ['trajectory', 'realsense']:
-            (self.cache / ('arm-' + source + '.log')).write_text(source)
+        for source, stem in [('trajectory', 'trajectory'), ('gemini', 'realsense'), ('realsense', 'd435i')]:
+            (self.cache / ('arm-' + stem + '.log')).write_text(source)
             self.assertEqual(self.read(source)['content'], source)
 
     def test_app_session_clears_all_sources_without_truncating_remote_logs(self):
-        for source in ('teleop', 'trajectory', 'realsense'):
+        for source in ('teleop', 'trajectory', 'realsense', 'd435i'):
             (self.cache / f'arm-{source}.log').write_text('historical\n')
         root = self.home / '.ros/log'; root.mkdir(parents=True)
         controller = root / 'ros2_control_node_1.log'; controller.write_text('old controller\n')
         baseline = reader.capture_baseline(self.home)
-        for source in ('teleop', 'trajectory', 'realsense', 'controller'):
+        for source in ('teleop', 'trajectory', 'realsense', 'gemini', 'controller'):
             self.assertEqual(reader.read_log(source, home=self.home, baseline=baseline)['content'], '')
         path = self.cache / 'arm-trajectory.log'
         with path.open('a') as stream: stream.write('new output\n')
@@ -99,6 +99,12 @@ class LogTests(unittest.TestCase):
         self.assertEqual(reader.read_log('vla', home=self.home, baseline=baseline)['content'], 'new output\n')
         restarted = reader.capture_baseline(self.home)
         self.assertEqual(reader.read_log('trajectory', home=self.home, baseline=restarted)['content'], '')
+
+    def test_terminal_separates_external_and_wrist_camera_logs(self):
+        (self.cache / 'arm-realsense.log').write_text('wrist\n')
+        (self.cache / 'arm-d435i.log').write_text('external\n')
+        self.assertEqual(reader.terminal_batch({}, self.home)['entries'], [
+            dict(source='realsense', message='external'), dict(source='gemini', message='wrist')])
 
     def test_new_files_replacement_and_in_place_truncation_show_new_output(self):
         path = self.cache / 'arm-trajectory.log'; path.write_text('previous\n')

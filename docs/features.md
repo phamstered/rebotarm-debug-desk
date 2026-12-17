@@ -64,7 +64,7 @@ JointState topic: /stm32/joint_states           # 内置默认
 
 ### 做什么
 
-左侧导航第一项 **Status** 分为「连接 / 硬件健康 / 控制模式 / 传感器」四个 Tab；每个 Tab 按分区内卡片的最高严重程度显示色标和数量，未打开的分区也会更新。卡片汇总 SSH/隧道、Bridge、micro-ROS Agent、Hardware、ROS 就绪、ros2_control、DDS Domain、USB CDC、Teleop、Trajectory/MoveIt、VLA、RealSense。成功卡片展示详情，失败卡片展示原因；禁用的一键/卡片操作旁显示短中文原因。HOLD 且 fault_code=0 时 Hardware 用注意色并提示「重力补偿未确认，可能下垂」。VLA 卡片提示 Desk 一键 Teleop 拉起的 ros2_control 风险（见 PR #102）。可重启项提供「重新拉起」，USB 仅「刷新检测」。顶部提供一键 Teleop / Trajectory / VLA（及停止）。
+左侧导航第一项 **Status** 分为「连接 / 硬件健康 / 控制模式」三个 Tab；每个 Tab 按分区内卡片的最高严重程度显示色标和数量，未打开的分区也会更新。卡片汇总 SSH/隧道、Bridge、micro-ROS Agent、Hardware、ROS 就绪、ros2_control、DDS Domain、USB CDC、Teleop、Trajectory/MoveIt、VLA、腕部 Gemini 305 与[眼在手外 D435i](./basic-features#external-d435i)。成功卡片展示详情，失败卡片展示原因；禁用的一键/卡片操作旁显示短中文原因。HOLD 且 fault_code=0 时 Hardware 用注意色并提示「重力补偿未确认，可能下垂」。VLA 卡片提示 Desk 一键 Teleop 拉起的 ros2_control 风险（见 PR #102）。可重启项提供「重新拉起」，USB 仅「刷新检测」。顶部提供一键 Teleop / Trajectory / VLA（及停止）。
 
 ### 怎么用
 

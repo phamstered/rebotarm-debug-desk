@@ -393,7 +393,16 @@ impl Runtime {
         self.tasks.begin_controller(Owner { epoch: core.epoch, window: token })
     }
 
+    pub fn begin_d435i(&self, label: &str, profile: &crate::ConnectionProfile) -> Result<super::tasks::LocalOperation, String> {
+        self.with_mode_owner(label, profile, |owner| self.tasks.camera_operation(&owner.window.label))
+    }
+
     pub fn begin_arm_mode(&self, label: &str, profile: &crate::ConnectionProfile) -> Result<u64, String> {
+        self.with_mode_owner(label, profile, |owner| self.tasks.begin_arm_mode(owner))
+    }
+
+    fn with_mode_owner<T>(&self, label: &str, profile: &crate::ConnectionProfile,
+                          reserve: impl FnOnce(Owner) -> Result<T, String>) -> Result<T, String> {
         let core = self.core.lock().unwrap();
         if core.gateway() { return Err("Jetson Runtime 已接管，禁止从旧入口切换模式".into()); }
         if core.error.is_some() || core.transport.is_none() { return Err("Bridge 尚未连接".into()); }
@@ -402,7 +411,7 @@ impl Runtime {
         }
         let token = core.clients.iter().find(|(token, client)| token.label == label && client.error.is_none())
             .map(|(token, _)| token.clone()).ok_or("功能页面尚未附着当前连接")?;
-        self.tasks.begin_arm_mode(Owner { epoch: core.epoch, window: token })
+        reserve(Owner { epoch: core.epoch, window: token })
     }
 
     pub async fn disable_finite_terminal(&self, label: &str, profile: &crate::ConnectionProfile) -> Result<bool, String> {
@@ -3154,10 +3163,20 @@ mod tests {
         assert!(hub.begin_arm_mode("page-motion",&request).is_err());
         hub.set_profile(profile.clone());hub.connect(port).await.unwrap(); seed_idle_activity(&hub).await;
         assert!(hub.begin_arm_mode("page-motion",&request).is_err());
+        assert!(hub.begin_d435i("page-status",&request).is_err());
+        let (status,_)=hub.attach("page-status").unwrap();
         let (motion,_)=hub.attach("page-motion").unwrap();
         let mut other=request.clone();other.ros_domain_id+=1;
         assert!(hub.begin_arm_mode("page-motion",&other).is_err());
+        assert!(hub.begin_d435i("page-status",&other).is_err());
+        let camera = hub.begin_d435i("page-status",&request).unwrap();
+        assert!(hub.tasks.snapshot().is_none(), "camera must not create a controller task");
+        assert!(hub.begin_d435i("page-status",&request).is_err());
+        assert!(hub.tasks.migration("page-status").is_err());
+        drop(camera);
         let id=hub.begin_arm_mode("page-motion",&request).unwrap();
+        assert!(hub.begin_d435i("page-status",&request).is_err());
+        hub.detach("page-status",&status).await.unwrap();
         assert!(hub.send_controller("page-motion",motion.epoch+1,id,&request).is_err());
         assert!(hub.send_controller("page-motion",motion.epoch,id,&other).is_err());
         hub.detach("page-motion",&motion).await.unwrap();
