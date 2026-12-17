@@ -341,6 +341,8 @@ npm run build
 3. `npm run test:bridge`：不依赖 ROS 安装的 Bridge 核心 C++ 单元测试。
 4. `npm run test:install`：macOS `install:mac` 安装脚本单元测试。
 5. `npm run test:deploy`：Bridge 部署脚本（参数、rsync、校验解析）单元测试。
+6. `npm run test:motion`、`npm run test:handeye`、`npm run test:motor-e2e` 和 `npm run test:camera` 依次验证运动诊断、手眼标定、电机离线编排和相机生命周期。
+7. `npm run test:workflow` 离线验证合并后的 Issue 关闭逻辑。用例覆盖默认分支、跨仓过滤、合并后修改正文或重开 Issue、重复执行和 API 错误。该测试不会写入 GitHub。
 
 Jetson、Fast DDS、micro-ROS Agent 和 STM32 属于外部进程/硬件边界，不能由本机单元测试替代。涉及这些边界的变更还需执行 ROS 2 `colcon test`、隔离测试 Topic 或安全的 DISABLE 验证，但外部验证不能取代上述全量单元测试。
 
