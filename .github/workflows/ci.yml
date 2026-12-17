@@ -52,6 +52,9 @@ jobs:
       - name: Install npm dependencies
         run: npm ci
 
+      - name: Verify merged PR issue handling
+        run: npm run test:workflow
+
       - name: Frontend unit tests
         run: npm run test:frontend
 

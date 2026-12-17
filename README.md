@@ -165,7 +165,7 @@ npm test
 npm run build
 ```
 
-`npm test` 依次运行：前端 Vitest、Tauri/Rust、Bridge 核心 C++、`test:install`、`test:deploy`。
+`npm test` 覆盖前端、Tauri/Rust、Bridge、安装与部署、运动诊断、手眼标定、电机离线测试、相机和 GitHub 工作流。分项命令见[测试说明](docs/basic-features.md#_14-测试命令)。
 
 Bridge 建立隧道后可运行：
 
@@ -179,6 +179,12 @@ node scripts/smoke-bridge.mjs 18765
 - 协议说明：[docs/protocol.md](docs/protocol.md)
 - 架构说明：[docs/architecture.md](docs/architecture.md)
 - 贡献 / Agent 规范：[AGENTS.md](AGENTS.md)
+
+### 合并 PR 后关闭 Issue
+
+在 PR 正文中为每个待关闭的 Issue 单独写一行 `Closes #123`。合入默认分支后，自动合并任务直接调用 **Close linked issues**，手动合并由同一工作流响应。工作流核对 GitHub 解析的关闭指令，只补关本仓仍打开的 Issue。普通引用、仅从侧栏关联的 Issue、跨仓引用和合并后重新打开的 Issue 均跳过。
+
+若 API 请求失败，可在 **Actions → Close linked issues → Run workflow** 选择默认分支，填写已合并的 **PR 编号**重跑。也可在仓库内执行 `gh workflow run close-linked-issues.yml --ref main -f pr_number=123`。若合并后编辑过正文，工作流会从最近 10 次修订中检查合并前的最后一版。无法核实当时存在独立关闭指令时会跳过该 Issue，并在运行日志中说明原因。
 
 ### Teleop 的 Graph / DDS 故障
 

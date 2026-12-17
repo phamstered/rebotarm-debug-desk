@@ -34,8 +34,11 @@ jobs:
       github.event.workflow_run.event == 'pull_request' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ubuntu-22.04
+    outputs:
+      merged_pr: ${{ steps.merge.outputs.merged_pr }}
     steps:
       - name: Find and squash-merge owner PR
+        id: merge
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -79,14 +82,28 @@ jobs:
           for attempt in 1 2; do
             if gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --squash --delete-branch --match-head-commit "$HEAD_SHA"; then
               echo "Merged #${PR_NUMBER} via squash."
+              echo "merged_pr=$PR_NUMBER" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             STATE=$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq .state)
             if [ "$STATE" = "MERGED" ]; then
               echo "PR already merged."
+              echo "merged_pr=$PR_NUMBER" >> "$GITHUB_OUTPUT"
               exit 0
             fi
             [ "$attempt" = 1 ] && sleep 15
           done
           echo "Failed to merge #${PR_NUMBER}."
           exit 1
+
+  # A GITHUB_TOKEN merge does not reliably start a second PR event workflow.
+  close-issues:
+    needs: merge
+    if: needs.merge.outputs.merged_pr != ''
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+    uses: ./.github/workflows/close-linked-issues.yml
+    with:
+      pr_number: ${{ needs.merge.outputs.merged_pr }}
