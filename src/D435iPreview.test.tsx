@@ -61,6 +61,18 @@ it("waits for a live external sequence and draws just the latest binary frame pe
   expect(canvas).toBeVisible();
 });
 
+it.each([15, 30])("renders a %i Hz auxiliary stream without a second rate limit", fps => {
+  const { emit, put } = setup();
+  emit(frame(0)); // First timestamp establishes a live sequence.
+  for (let i = 1; i <= fps; i++) {
+    tick(Math.round(i * 1000 / fps) - Math.round((i - 1) * 1000 / fps));
+    emit(frame(i));
+  }
+  tick();
+  expect(put).toHaveBeenCalledTimes(fps);
+  expect(put.mock.calls.at(-1)?.[0].data[0]).toBe(fps);
+});
+
 it("rejects a foreign optical frame, old queue, or corrupt RGB then resumes on valid input", () => {
   const { emit, put, canvas } = setup();
   emit(frame(1));

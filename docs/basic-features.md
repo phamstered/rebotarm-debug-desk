@@ -940,13 +940,23 @@ Motion 的 MoveGroup / ExecuteTrajectory 结果、停止核验和最终失败提
 
 ### 在 AI 模式查看辅助画面
 
-在 **Motion → Robot View → AI 模式** 展开「多画面」。辅助图像使用 `/cameras/external/d435i/color/preview`，320×240，最高 15 Hz。它只用于观察，无需外部安装变换。取样点、相对 TCP 的偏移、坐标轴和点动所需的视觉有效性判断继续使用腕部数据。腕部 RGB 和深度之间切换时，辅助相机保持彩色。
+在 **Motion → Robot View → AI 模式** 展开「多画面」。辅助窗口订阅 `/cameras/external/d435i/color/preview`，显示 320×240 彩色图。支持 `preview_fps` 的 Jetson 启动文件默认随源帧发布，最高 30 Hz。旧版预览节点仍可能限制在 15 Hz。窗口中的 Hz 是实际绘制速率，会受采集帧率、传输和渲染负载影响。
+
+辅助图只用于观察，无需外部安装变换。取样点、相对 TCP 的偏移、坐标轴和点动所需的视觉有效性判断继续使用腕部数据。腕部 RGB 和深度之间切换时，辅助相机保持彩色。
 
 只有兼容模式下连接正常、实时显示开启、页面可见且多画面展开时，才订阅这一路图像。收起、切页、暂停或断开后释放该窗口的订阅。超过 500 ms 没有新的有效图像时隐藏旧画面，来帧后恢复。若持续等待，请确认 Jetson 的 `rebotarm_gazebo` 包已安装 `d435i_preview.py`，并通过新版 `external_d435i.launch.py` 启动 D435i。只运行原厂 `rs_launch.py` 时没有轻量预览话题。不会自动切换到高带宽原始图像。
 
 ### 启动和检查
 
 在 Jetson 安装 `realsense2_camera`，更新 [ROS 2 栈](https://github.com/phamstered/rebotarm-ros2-stack/blob/main/docs/build-run.md#dual-camera) 并构建 `rebotarm_gazebo`。在兼容模式的 **Status → 硬件健康** 刷新 USB 和节点状态，使用「启动 D435i」或「重启 D435i」。此操作调用 `ros2 launch rebotarm_gazebo external_d435i.launch.py`，成功前检查独立节点、彩色和对齐深度的新鲜数据。控制器、手眼标定和 Robot View 的腕部订阅保持原样。启动文件缺失时，请更新 Jetson 的控制栈。
+
+Status 使用 Jetson 上启动文件的默认参数。若要节省带宽，同时保留 30 fps 彩色和深度采集，可在 D435i 未运行时从 Jetson 终端启动 15 Hz 辅助预览。
+
+```bash
+ros2 launch rebotarm_gazebo external_d435i.launch.py fps:=30 preview_fps:=15
+```
+
+`preview_fps` 可选 15 或 30，只控制辅助图。若采集参数 `fps:=15`，预览也最多 15 Hz。
 
 - 专属节点为 `/cameras/external/d435i`。Topics 采样只认该节点路径下的 `color/image_raw` 和帧名 `d435i_color_optical_frame`。没有近期样本时，卡片可单独显示节点状态。不会为卡片自动订阅视频。
 - 外置相机的进程记录与日志为 `~/.cache/robot-console/arm-d435i.pid` 和 `arm-d435i.log`。腕部沿用 `arm-realsense.pid` 和 `arm-realsense.log`。底部 Terminal 可分别筛选「D435i ROS」和「Gemini 305 ROS」。
