@@ -603,7 +603,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     !nativeMain && appPage === "motion" && motionTab === "robot" && windowVisible && liveUpdates && profile.rgbdEnabled,
     stage === "connected", profile, bridgeHello?.rgbdSubscriptionIdSupported === true,
     JSON.stringify([profile.id, profile.host, profile.username, profile.sshPort, effectiveLocalPort, profile.remotePort, profile.rosDomainId]),
-    objectsEnabled && objectsSupported, bridgeHello?.runtimeGateway === true, robotMode === "ai");
+    objectsEnabled && objectsSupported, bridgeHello?.runtimeGateway === true, robotMode === "ai", topics);
 
   // 只有 active 的轨迹控制器才允许在 Robot View 拖拽 TCP 并下发轨迹。
   const activeTrajectoryController = useMemo(
