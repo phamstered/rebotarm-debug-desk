@@ -650,9 +650,10 @@ pub fn initialize(app: &tauri::AppHandle) {
                 );
             }
             if context["connected"] == true {
-                if let Ok(profile) =
-                    serde_json::from_value::<crate::ConnectionProfile>(context["profile"].clone())
-                {
+                let hub = handle.state::<crate::session::runtime::Runtime>();
+                let Some(epoch) = context["epoch"].as_u64() else { continue };
+                if let Some(ssh) = hub.probe_ssh(epoch) {
+                    let profile = &ssh.profile;
                     let key = json!([
                         profile.host,
                         profile.ssh_port,
@@ -662,13 +663,15 @@ pub fn initialize(app: &tauri::AppHandle) {
                     ])
                     .to_string();
                     let cursors = cursors_by_host.get(&key).cloned().unwrap_or(Value::Null);
-                    match crate::control_logs::terminal_batch(
-                        &profile,
+                    let batch = crate::control_logs::terminal_batch(
+                        &ssh,
                         cursors,
                         &handle.state::<crate::control_logs::LogSessions>(),
-                    )
-                    .await
-                    {
+                    ).await;
+                    if hub.probe_ssh(epoch).is_none() {
+                        continue;
+                    }
+                    match batch {
                         Ok(batch) => {
                             cursors_by_host.insert(key, batch["cursors"].clone());
                             if let Some(rows) = batch["entries"].as_array() {

@@ -56,6 +56,7 @@ struct Core {
     clients: BTreeMap<WindowToken, Client>,
     subscriptions: SubscriptionRegistry,
     transport: Option<Arc<Transport>>,
+    probe_ssh: Option<Arc<crate::ReadOnlySsh>>,
     rgbd_owner: Option<WindowToken>,
     error: Option<String>,
     latest_topics: BTreeMap<String, (WireFrame, u64)>,
@@ -156,6 +157,7 @@ impl Default for Runtime {
                 clients: BTreeMap::new(),
                 subscriptions: SubscriptionRegistry::new(0, 256),
                 transport: None,
+                probe_ssh: None,
                 rgbd_owner: None,
                 error: Some("Bridge 尚未连接".into()),
                 latest_topics: BTreeMap::new(),
@@ -467,6 +469,11 @@ impl Runtime {
         let core = self.core.lock().unwrap();
         json!({ "epoch":core.epoch, "connected":core.transport.is_some() && core.error.is_none(), "profile":core.profile, "profile_revision":core.profile_revision, "error":core.error })
     }
+    pub fn probe_ssh(&self, epoch: u64) -> Option<Arc<crate::ReadOnlySsh>> {
+        let core = self.core.lock().unwrap();
+        if core.epoch != epoch || core.error.is_some() { return None; }
+        core.probe_ssh.clone()
+    }
     pub fn close(&self) {
         self.close_matching(None);
     }
@@ -495,6 +502,7 @@ impl Runtime {
             }
             core.clients.clear();
             core.windows = WindowRegistry::default();
+            if let Some(ssh) = core.probe_ssh.take() { ssh.close(); }
             (core.transport.take(), core.epoch)
         };
         // Observations notify listeners synchronously; those listeners read Core.
@@ -578,6 +586,7 @@ impl Runtime {
                 core.error = Some(error);
                 error_tasks.lost(None, "Bridge 连接中断；停止结果尚未确认");
                 core.transport = None;
+                if let Some(ssh) = core.probe_ssh.take() { ssh.close(); }
                 core.monitor = super::monitor::History::default();
                 resources.reset(epoch);
                 for client in core.clients.values() {
@@ -618,10 +627,12 @@ impl Runtime {
             core.subscriptions = SubscriptionRegistry::new(epoch, 256)
                 .with_topic_unsubscribe(transport.hello.metadata["topic_unsubscribe_supported"] == true);
             core.transport = Some(transport.clone());
+            core.probe_ssh = serde_json::from_value(core.profile.clone()).ok()
+                .map(crate::ReadOnlySsh::shared).map(Arc::new);
             self.observations.start(
                 epoch,
                 super::motion_observations::reader(
-                    super::observations::reader(transport.clone(), core.profile.clone()),
+                    super::observations::reader(transport.clone(), core.probe_ssh.clone()),
                     transport,
                     self.motion_logs.clone(),
                     epoch,
@@ -1591,12 +1602,12 @@ mod tests {
     // cannot prove that remote bag playback is idle.
     async fn seed_idle_activity(hub: &Runtime) {
         use super::super::{activity::tests::idle_value, observations::Source};
-        let (epoch, transport, profile) = {
+        let (epoch, transport, ssh) = {
             let core = hub.core.lock().unwrap();
-            (core.epoch, core.transport.clone().unwrap(), core.profile.clone())
+            (core.epoch, core.transport.clone().unwrap(), core.probe_ssh.clone())
         };
         let reader = super::super::motion_observations::reader(
-            super::super::observations::reader(transport.clone(), profile), transport,
+            super::super::observations::reader(transport.clone(), ssh), transport,
             hub.motion_logs.clone(), epoch);
         hub.observations.start(epoch, Arc::new(move |source, force| {
             if matches!(source, Source::BagRecord | Source::BagPlay | Source::Collection) {
