@@ -68,6 +68,7 @@ Motor 的 POS_VEL「执行目标并保持」由 Bridge 在 ROS 侧每 20 ms 续�
 - 主连接意外中断时，主窗口在原转发端口最多尝试 12 次，重新获取 Topic、反馈和当前页面的只读订阅。可以点击“取消重连”。原隧道失效时可手动重新连接 Jetson。自动重连不会重新执行运动或回放请求。Terminal 的 Connection 记录接收、解码或页面分发阶段及原始异常。
 - 断开和重新连接时清空上一会话的 Topic 列表与采样、选中项、URDF、JointState、硬件/Agent/Controller 状态、错误及操作反馈；保留连接配置、最近主机、面板布局等用户偏好。
 - Bridge 关闭时拒绝上一会话尚未完成的请求，并忽略旧 WebSocket 延迟到达的数据帧，避免污染新会话。
+- 后台的 Agent、USB、控制模式、录包、回放、数据采集状态和 Terminal 日志在同一次连接内复用只读 SSH 登录。刷新周期、状态有效期和控制确认条件不变。连接切换后旧查询作废。
 - Jetson Bridge 仅监听 `127.0.0.1`，通过 SSH 隧道访问。
 - 连接后根据 Bridge `hello` 的 `bridge_version` / `bridge_build_id` 与本机期望值比对：不一致时提示升级（`deploy_bridge` → `deploy:bridge` 路径），可跳过；缺少 build id 时仅提示「无法确认版本」。升级不烧录 STM32、不同步 ros2-stack。
 

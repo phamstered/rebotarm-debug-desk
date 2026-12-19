@@ -20,6 +20,8 @@ mod arm_workflow;
 mod trajectory_drive;
 mod controller_manager;
 mod node_runtime;
+mod observation_ssh;
+use observation_ssh::ReadOnlySsh;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -887,17 +889,14 @@ async fn check_ssh(profile: ConnectionProfile) -> Result<String, String> {
 
 #[tauri::command]
 async fn check_micro_ros_agent(profile: ConnectionProfile) -> Result<AgentServiceStatus, String> {
-    const SERVICE: &str = "micro-ros-agent-stm32h723.service";
-    let output = ssh_base(&profile)
-        .kill_on_drop(true)
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg(ssh_target(&profile))
-        .arg(format!(
-            "systemctl show {SERVICE} --no-page \
+    read_agent_status(&ReadOnlySsh::direct(profile)).await
+}
+
+async fn read_agent_status(ssh: &ReadOnlySsh) -> Result<AgentServiceStatus, String> {
+    let output = ssh.output(format!(
+            "systemctl show {AGENT_SERVICE} --no-page \
              --property=LoadState,ActiveState,SubState,Result,MainPID,UnitFileState,Description"
         ))
-        .output()
         .await
         .map_err(|error| format!("无法检查 micro-ROS Agent：{error}"))?;
     if !output.status.success() {
@@ -1000,18 +999,13 @@ fn save_motion_log(local_path: String, content: String) -> Result<(), String> {
     std::fs::write(&local_path, content).map_err(|error| format!("规划日志保存失败：{error}"))
 }
 
-async fn run_rosbag_action(
-    profile: ConnectionProfile,
-    action: &str,
-) -> Result<RosbagStatus, String> {
-    let remote = rosbag_remote_command(&profile, action)?;
-    let output = ssh_base(&profile)
-        .kill_on_drop(action == "status")
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg(ssh_target(&profile))
-        .arg(remote)
-        .output()
+#[tauri::command]
+async fn get_rosbag_status(profile: ConnectionProfile) -> Result<RosbagStatus, String> {
+    read_bag_status(&ReadOnlySsh::direct(profile)).await
+}
+
+async fn read_bag_status(ssh: &ReadOnlySsh) -> Result<RosbagStatus, String> {
+    let output = ssh.output(rosbag_remote_command(&ssh.profile, "status")?)
         .await
         .map_err(|error| format!("无法执行 rosbag 操作：{error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1030,11 +1024,6 @@ async fn run_rosbag_action(
 }
 
 #[tauri::command]
-async fn get_rosbag_status(profile: ConnectionProfile) -> Result<RosbagStatus, String> {
-    run_rosbag_action(profile, "status").await
-}
-
-#[tauri::command]
 async fn start_rosbag_recording(
     app:AppHandle,window:tauri::Webview,hub:State<'_,session::runtime::Runtime>,profile:ConnectionProfile,
 )->Result<serde_json::Value,String> {
@@ -1050,19 +1039,13 @@ async fn stop_rosbag_recording(
     session::bag_operation::start(app,window.label().into(),&hub,profile,session::bag_operation::Kind::Record,false,String::new(),remote).await
 }
 
-async fn run_rosbag_play_action(
-    profile: ConnectionProfile,
-    action: &str,
-    bag_path: &str,
-) -> Result<RosbagPlayStatus, String> {
-    let remote = rosbag_play_remote_command(&profile, action, bag_path)?;
-    let output = ssh_base(&profile)
-        .kill_on_drop(action == "status")
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg(ssh_target(&profile))
-        .arg(remote)
-        .output()
+#[tauri::command]
+async fn get_rosbag_play_status(profile: ConnectionProfile) -> Result<RosbagPlayStatus, String> {
+    read_bag_play_status(&ReadOnlySsh::direct(profile)).await
+}
+
+async fn read_bag_play_status(ssh: &ReadOnlySsh) -> Result<RosbagPlayStatus, String> {
+    let output = ssh.output(rosbag_play_remote_command(&ssh.profile, "status", "")?)
         .await
         .map_err(|error| format!("无法执行 rosbag 回放：{error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1078,11 +1061,6 @@ async fn run_rosbag_play_action(
         ));
     }
     parse_rosbag_play_status(&stdout)
-}
-
-#[tauri::command]
-async fn get_rosbag_play_status(profile: ConnectionProfile) -> Result<RosbagPlayStatus, String> {
-    run_rosbag_play_action(profile, "status", "").await
 }
 
 #[tauri::command]
@@ -1417,14 +1395,11 @@ async fn deploy_bridge(
 
 #[tauri::command]
 async fn probe_jetson_usb(profile: ConnectionProfile) -> Result<UsbProbeStatus, String> {
-    let remote = usb_probe_remote_command();
-    let output = ssh_base(&profile)
-        .kill_on_drop(true)
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg(ssh_target(&profile))
-        .arg(remote)
-        .output()
+    read_usb_status(&ReadOnlySsh::direct(profile)).await
+}
+
+async fn read_usb_status(ssh: &ReadOnlySsh) -> Result<UsbProbeStatus, String> {
+    let output = ssh.output(usb_probe_remote_command())
         .await
         .map_err(|error| format!("无法探测 Jetson USB：{error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1497,14 +1472,11 @@ async fn gemini_camera_action(profile: ConnectionProfile, action: String) -> Res
 
 #[tauri::command]
 async fn probe_arm_mode(profile: ConnectionProfile) -> Result<ArmModeStatus, String> {
-    let remote = arm_mode_remote_command(&profile, "status")?;
-    let output = ssh_base(&profile)
-        .kill_on_drop(true)
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg(ssh_target(&profile))
-        .arg(remote)
-        .output()
+    read_arm_status(&ReadOnlySsh::direct(profile)).await
+}
+
+async fn read_arm_status(ssh: &ReadOnlySsh) -> Result<ArmModeStatus, String> {
+    let output = ssh.output(arm_mode_remote_command(&ssh.profile, "status")?)
         .await
         .map_err(|error| format!("无法探测 arm mode：{error}"))?;
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -1744,7 +1716,7 @@ mod tests {
         other.kill().await.unwrap(); other.wait().await.unwrap();
     }
 
-    fn profile(username: &str) -> ConnectionProfile {
+    pub(super) fn profile(username: &str) -> ConnectionProfile {
         ConnectionProfile {
             host: "jetson".into(),
             ssh_port: 22,

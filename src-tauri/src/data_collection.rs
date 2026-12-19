@@ -245,13 +245,9 @@ pub(crate) async fn run_collection_ready_gate(profile: &ConnectionProfile) -> Re
 }
 
 /// Fixed read-only source for the application-level observation scheduler.
-pub async fn read_status(profile: ConnectionProfile) -> Result<CollectionStatus, String> {
-    let remote = remote_command(&profile, "status", None)?;
-    run_remote(&profile, remote, 15).await
-}
-
-async fn run_remote(profile: &ConnectionProfile, remote: String, seconds: u64) -> Result<CollectionStatus, String> {
-    let output = timeout(Duration::from_secs(seconds), ssh_output_command(profile, remote).output())
+pub async fn read_status(ssh: &crate::ReadOnlySsh) -> Result<CollectionStatus, String> {
+    let remote = remote_command(&ssh.profile, "status", None)?;
+    let output = timeout(Duration::from_secs(15), ssh.output(remote))
         .await
         .map_err(|_| "采集查询或操作超时；远端操作可能仍在执行，请刷新状态确认")?
         .map_err(|error| format!("采集 SSH 失败：{error}"))?;

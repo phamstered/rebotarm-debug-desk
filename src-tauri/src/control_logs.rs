@@ -1,4 +1,4 @@
-use super::{ssh_base, ssh_target, ConnectionProfile};
+use super::{ConnectionProfile, ReadOnlySsh};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 use std::collections::HashMap;
@@ -12,12 +12,17 @@ pub struct LogSessions(Mutex<HashMap<String, serde_json::Value>>);
 // Process memory is deliberately not persisted: restarting the app hides all
 // earlier log bytes. Capture every source together, before a new mode starts.
 pub async fn prepare(profile: &ConnectionProfile, sessions: &LogSessions) -> Result<serde_json::Value, String> {
+    prepare_with(&ReadOnlySsh::direct(profile.clone()), sessions).await
+}
+
+async fn prepare_with(ssh: &ReadOnlySsh, sessions: &LogSessions) -> Result<serde_json::Value, String> {
+    let profile = &ssh.profile;
     let key = serde_json::json!([profile.host, profile.ssh_port, profile.username, profile.identity_file, profile.ros_domain_id]).to_string();
     let mut entries = sessions.0.lock().await;
     if let Some(baseline) = entries.get(&key) { return Ok(baseline.clone()); }
     let script = READER.replace('\'', "'\"'\"'");
     let command = format!("timeout 10 python3 -c '{script}' session baseline");
-    let baseline = execute(profile, command).await?;
+    let baseline = execute(ssh, command).await?;
     entries.insert(key, baseline.clone());
     Ok(baseline)
 }
@@ -54,18 +59,11 @@ async fn read(
     let mut remote = remote_command(source, download)?;
     let baseline = prepare(profile, sessions).await?;
     remote.push_str(&format!(" '{}'", baseline.to_string().replace('\'', "'\"'\"'")));
-    serde_json::from_value(execute(profile, remote).await?).map_err(|e| format!("日志响应无效：{e}"))
+    serde_json::from_value(execute(&ReadOnlySsh::direct(profile.clone()), remote).await?).map_err(|e| format!("日志响应无效：{e}"))
 }
 
-async fn execute(profile: &ConnectionProfile, remote: String) -> Result<serde_json::Value, String> {
-    let mut command = ssh_base(profile);
-    command
-        .kill_on_drop(true)
-        .arg("-o")
-        .arg("BatchMode=yes")
-        .arg(ssh_target(profile))
-        .arg(remote);
-    let output = tokio::time::timeout(Duration::from_secs(15), command.output())
+async fn execute(ssh: &ReadOnlySsh, remote: String) -> Result<serde_json::Value, String> {
+    let output = tokio::time::timeout(Duration::from_secs(15), ssh.output(remote))
         .await
         .map_err(|_| "日志读取超时".to_string())?
         .map_err(|e| format!("无法读取日志：{e}"))?;
@@ -174,8 +172,17 @@ mod tests {
     }
 }
 
-pub async fn terminal_batch(profile:&ConnectionProfile,cursors:serde_json::Value,sessions:&LogSessions)->Result<serde_json::Value,String>{
-    let baseline=if cursors.is_object(){cursors}else{prepare(profile,sessions).await?};
-    let script=READER.replace('\'',"'\"'\"'");
-    execute(profile,format!("timeout 10 python3 -c '{script}' terminal batch '{}'",baseline.to_string().replace('\'',"'\"'\"'"))).await
+pub async fn terminal_batch(
+    ssh: &ReadOnlySsh,
+    cursors: serde_json::Value,
+    sessions: &LogSessions,
+) -> Result<serde_json::Value, String> {
+    let baseline = if cursors.is_object() {
+        cursors
+    } else {
+        prepare_with(ssh, sessions).await?
+    };
+    let script = READER.replace('\'', "'\"'\"'");
+    let cursors = baseline.to_string().replace('\'', "'\"'\"'");
+    execute(ssh, format!("timeout 10 python3 -c '{script}' terminal batch '{cursors}'")).await
 }

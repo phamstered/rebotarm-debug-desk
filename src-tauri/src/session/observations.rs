@@ -413,27 +413,24 @@ impl Observations {
 }
 
 /// Only a fixed read-only allowlist can be scheduled. No control command is retried.
-pub fn reader(transport: Arc<Transport>, profile: Value) -> Reader {
+pub fn reader(transport: Arc<Transport>, ssh: Option<Arc<crate::ReadOnlySsh>>) -> Reader {
     Arc::new(move |source, force| {
         let transport = transport.clone();
-        let profile = profile.clone();
+        let ssh = ssh.clone();
         Box::pin(async move {
-            let profile = || {
-                serde_json::from_value::<crate::ConnectionProfile>(profile.clone())
-                    .map_err(|e| e.to_string())
-            };
+            let probe = || ssh.as_deref().ok_or("缺少有效的只读 SSH 配置");
             let serialize = |result| serde_json::to_value(result).map_err(|e| e.to_string());
             match source {
-                Source::Agent => serialize(crate::check_micro_ros_agent(profile()?).await?),
-                Source::Usb => serde_json::to_value(crate::probe_jetson_usb(profile()?).await?)
+                Source::Agent => serialize(crate::read_agent_status(probe()?).await?),
+                Source::Usb => serde_json::to_value(crate::read_usb_status(probe()?).await?)
                     .map_err(|e| e.to_string()),
-                Source::Arm => serde_json::to_value(crate::probe_arm_mode(profile()?).await?)
+                Source::Arm => serde_json::to_value(crate::read_arm_status(probe()?).await?)
                     .map_err(|e| e.to_string()),
-                Source::BagRecord => serde_json::to_value(crate::get_rosbag_status(profile()?).await?)
+                Source::BagRecord => serde_json::to_value(crate::read_bag_status(probe()?).await?)
                     .map_err(|e| e.to_string()),
-                Source::BagPlay => serde_json::to_value(crate::get_rosbag_play_status(profile()?).await?)
+                Source::BagPlay => serde_json::to_value(crate::read_bag_play_status(probe()?).await?)
                     .map_err(|e| e.to_string()),
-                Source::Collection => serde_json::to_value(crate::data_collection::read_status(profile()?).await?)
+                Source::Collection => serde_json::to_value(crate::data_collection::read_status(probe()?).await?)
                     .map_err(|e| e.to_string()),
                 _ => {
                     if source == Source::Controllers
