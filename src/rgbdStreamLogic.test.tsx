@@ -501,6 +501,8 @@ it('keeps the frame deadline and changes lease exactly once when preview stalls'
   expect(hook.result.current[0].cloud).toBeNull();
   expect(token()).toBe(old);
   act(() => vi.advanceTimersByTime(2100));
+  expect(token()).toBe(old);
+  flush();
   expect(token()).not.toBe(old);
   expect(bridge.send.mock.calls.map(([m])=>m.op)).toEqual(['subscribe_rgbd','unsubscribe_rgbd','subscribe_rgbd']);
   expect(bridge.send.mock.calls.at(-1)![0].rgb_topic).toBe(defaultProfile.rgbdRgbTopic);
@@ -512,4 +514,44 @@ it('keeps the frame deadline and changes lease exactly once when preview stalls'
   hook.rerender({active:true, profile:defaultProfile, connection:'b'});
   expect(bridge.send.mock.calls.at(-1)![0].rgb_topic).toBe(previewTopics[0].name);
   hook.unmount();
+});
+
+it('keeps the lightweight subscription across a suspended paint without renewing visible geometry', () => {
+  const {bridge, token, hook, emit, flush} = setup(true, false, false, true, previewTopics);
+  const old = token();
+  emit();
+  flush();
+  expect(hook.result.current[0].cloud).toBeTruthy();
+  for (let sec = 2; sec <= 10; ++sec) {
+    act(() => vi.advanceTimersByTime(400));
+    const meta = encodeMeta();
+    meta.rgb.header!.stamp!.sec = sec;
+    meta.depth.header!.stamp!.sec = sec;
+    emit({rgb: meta.rgb, depth: meta.depth});
+  }
+  expect(hook.result.current[0].cloud).toBeNull();
+  flush();
+  expect(token()).toBe(old);
+  expect(hook.result.current[0].cloud).toBeTruthy();
+  expect(bridge.send).toHaveBeenCalledTimes(1);
+  hook.unmount();
+});
+
+it('rechecks an outage at paint and cancels pending fallback on cleanup', () => {
+  const {bridge, token, hook, emit, flush, frames} = setup(true, false, false, true, previewTopics);
+  act(() => vi.advanceTimersByTime(5000));
+  emit();
+  flush();
+  expect(bridge.send).toHaveBeenCalledTimes(1);
+  expect(hook.result.current[0].cloud).toBeTruthy();
+  const old = token();
+  act(() => vi.advanceTimersByTime(2200));
+  emit({frame_age_ms: 500});
+  flush();
+  expect(token()).not.toBe(old);
+  hook.rerender({active:true, profile:defaultProfile, connection:'b'});
+  act(() => vi.advanceTimersByTime(2200));
+  expect(frames.size).toBe(1);
+  hook.unmount();
+  expect(frames.size).toBe(0);
 });
