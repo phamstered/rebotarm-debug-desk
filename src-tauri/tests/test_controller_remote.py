@@ -108,7 +108,9 @@ class JournalTests(unittest.TestCase):
         process(42, b"query")
         with patch.object(remote.os, "getpid", return_value=42):
             self.assertTrue(remote.arm_processes_quiescent(198, proc, self.home))
-            for marker in [b"ros2_control_node", b"controller_manager/spawner", b"start_arm_teleop.sh", b"stm32h723_arm.launch.py", b"ros2 control switch_controllers", b"python3 -c controller_manager client"]:
+            for marker in [b"ros2_control_node", b"controller_manager/spawner", b"start_arm_teleop.sh",
+                           b"stm32h723_arm.launch.py", b"trajectory_mit.launch.py", b"trajectory_pos_vel.launch.py",
+                           b"ros2 control switch_controllers", b"python3 -c controller_manager client"]:
                 folder = process(43, marker)
                 self.assertFalse(remote.arm_processes_quiescent(198, proc, self.home))
                 (folder / "environ").write_bytes(b"ROS_DOMAIN_ID=197")

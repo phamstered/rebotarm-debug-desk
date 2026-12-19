@@ -39,6 +39,7 @@ pub enum Proof {
     Rejected(String),
     Uncertain(String),
     ArmFailedQuiescent(String),
+    TrajectoryStartExited(String),
     ArmPlannerFailed(String),
     ArmStopRejected(String),
     ArmStopWaitExpired(String),
@@ -130,12 +131,19 @@ impl Job {
         if value["version"] != 1 || value["id"] != self.id || value["command_hash"] != self.hash {
             return Err("Controller 远端记录的版本、编号或命令摘要不匹配".into());
         }
-        let detail = value["message"]
+        let mut detail = value["message"]
             .as_str()
             .unwrap_or("")
             .chars()
             .take(512)
             .collect::<String>();
+        let stage = value["progress"].as_str().and_then(crate::arm_workflow::stage_line);
+        if self.id.starts_with("arm-mode-") && value["phase"] == "uncertain" {
+            if let Some(progress) = &stage {
+                let step: String = progress.message.chars().take(80).collect();
+                detail = format!("阶段 {} · {step}。{detail}", progress.stage);
+            }
+        }
         match value["phase"].as_str() {
             Some("unknown") => Ok(Proof::Unknown),
             Some("reserved") if value["started"] == false => Ok(Proof::Pending),
@@ -172,7 +180,16 @@ impl Job {
                 } else if self.id.starts_with("arm-mode-") && value["arm_quiescent"] == true
                     && value["timed_out"] == false
                     && value["exit_code"].as_u64().is_some_and(|code| (1..=255).contains(&code)) {
-                    Ok(Proof::ArmFailedQuiescent(detail))
+                    // The fixed wrapper reserves 73 for a reaped managed
+                    // supervisor that exited 1 before its self-check passed.
+                    if value["exit_code"] == 73 && value.get("recovery").is_none()
+                        && value.get("receipt").is_none()
+                        && stage.is_some_and(|p| p.stage == "startup")
+                    {
+                        Ok(Proof::TrajectoryStartExited(detail))
+                    } else {
+                        Ok(Proof::ArmFailedQuiescent(detail))
+                    }
                 } else { Ok(Proof::Uncertain(detail)) }
             },
             _ => Err("Controller 远端完成记录无效".into()),
@@ -306,6 +323,25 @@ mod tests {
         let other = Job::new(new_id().unwrap(), "exit 1".into()).unwrap();
         let mut changed = value; changed["id"] = json!(other.id); changed["command_hash"] = json!(other.hash);
         assert!(matches!(other.proof(&changed).unwrap(), Proof::Uncertain(_)));
+    }
+    #[test]
+    fn startup_exit_requires_bound_failure_stage_and_live_absence_audit() {
+        let job = Job::new(new_arm_id().unwrap(), "exit 73".into()).unwrap();
+        let record = json!({"version":1,"id":job.id,"command_hash":job.hash,"phase":"uncertain",
+            "started":true,"exit_code":73,"timed_out":false,"arm_quiescent":true,
+            "progress":"ARM_STAGE|startup|[5/9] Controller Manager",
+            "message":"首次错误：POS_VEL lease expired"});
+        let Proof::TrajectoryStartExited(detail) = job.proof(&record).unwrap() else { panic!() };
+        assert!(detail.contains("[5/9]") && detail.contains("lease expired"));
+        for (key, bad) in [("exit_code", json!(1)), ("exit_code", json!(-9)),
+            ("timed_out", json!(true)), ("arm_quiescent", json!(false)),
+            ("recovery", json!({})), ("receipt", json!({})),
+            ("progress", json!("ARM_STAGE|planner|[5/9] Controller Manager")),
+            ("progress", Value::Null), ("command_hash", json!("unbound"))] {
+            let mut value = record.clone();
+            value[key] = bad;
+            assert!(!matches!(job.proof(&value), Ok(Proof::TrajectoryStartExited(_))), "{key}");
+        }
     }
     #[test]
     fn only_known_failed_quiescent_arm_jobs_allow_post_failure_disable_recovery() {

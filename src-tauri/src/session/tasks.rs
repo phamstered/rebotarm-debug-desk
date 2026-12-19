@@ -457,6 +457,25 @@ impl Tasks {
         inner.motor_context.as_ref().filter(|c| c.epoch == epoch).cloned()
     }
 
+    /// Verify the latest frame and finish under the same lock as DISABLE,
+    /// disconnect and replacement ownership. Durable cleanup still owns release.
+    pub(super) fn finish_failed_start(
+        &self, id: u64, owner: &Owner, fence: &super::arm_exit::StartupFence,
+    ) -> Result<bool, String> {
+        let mut inner = self.inner.lock().unwrap();
+        inner.task.as_ref().filter(|t| {
+            t.snapshot.id == id && t.snapshot.kind == Kind::ArmMode && &t.owner == owner
+                && t.sent && !t.finite_restored && t.finite_terminal.is_none()
+                && t.snapshot.phase == Phase::Running
+                && t.controller.as_ref().is_some_and(|c| c.completed() && !c.requested())
+        }).ok_or("原启动任务已变更或正在停止")?;
+        let ctx = inner.motor_context.as_ref().filter(|c| c.epoch == owner.epoch)
+            .ok_or("原连接已变更")?;
+        if !fence.confirmed(ctx, Instant::now())? { return Ok(false); }
+        finite_complete(&mut inner, super::controller_stop::Outcome::Finished);
+        Ok(true)
+    }
+
     pub fn trajectory_activation_ready(&self) -> Result<(), String> {
         let inner = self.inner.lock().unwrap();
         let context = inner.motor_context.as_ref().ok_or("缺少当前硬件上下文")?;
