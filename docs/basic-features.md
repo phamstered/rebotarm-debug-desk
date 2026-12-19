@@ -971,7 +971,11 @@ Status 的硬件健康区域提供独立的 Gemini 305 卡片。仅手动点击�
 
 「启动分辨率」默认选择实时档 640 × 480，可改选预览 848 × 530 或全幅 1280 × 800。三档均请求 30 fps。实时档需要 Jetson 更新 `rebotarm_gazebo` 并支持 `gemini_profile:=realtime`。只有新启动的相机才使用所选分辨率，选择档位不会自动重启相机。手眼标定请保持同一分辨率，切换后使用对应 CameraInfo 重新采样。
 
-“启动 Gemini 305 / 补齐 TF”复用现有腕部相机节点；无节点时明确以 `camera_backend:=gemini305` 启动。缺少 robot_state_publisher 时补启只读状态管线；已有关节发布者时只补 RSP，不重复启动 relay。相机与控制模式操作通过远端锁串行，不调用电机服务、不启动 Controller、不重启现有相机。已运行但图像/TF 异常时报告具体缺失项，不把进程存在当作就绪。需要 ROS stack 的显式字符串 robot_description 修复，否则旧 launch 可能报 YAML 解析错误。
+「启动 Gemini 305 / 补齐 TF」会保留已启动或正在启动的腕部相机。即使第一次点了全幅、第二次选了实时，已有相机仍保持全幅。卡片的「最近实测档位」和 Terminal 以最近一次操作收到的新鲜 RGB 帧为准，缺少有效帧时显示「待确认」。切换下拉框只影响下一次新启动。
+
+应用同时检查 ROS 图和 Jetson 上的相机进程。没有现有实例时才以 `camera_backend:=gemini305` 启动。TF 缺失且没有对应状态发布器时会补启只读状态管线，已有关节发布者时只补 RSP。相机与控制模式操作通过远端锁串行，不调用电机服务、不启动 Controller、不重启现有相机。
+
+如果操作仍在进行，请稍后点「检查 Gemini 305 状态」。如果驱动仍在但图像异常，请先查看「Gemini 305 ROS」或 `~/.cache/robot-console/arm-realsense.log`。启动进程退出后可以重试，无需删除 PID 或锁文件。TF 异常时请检查同目录的 `camera-state.log`，旧 ROS 栈可能需要更新以修复 robot_description 的 YAML 解析错误。
 
 
 ### Trajectory 双 profile 与阶段进度
