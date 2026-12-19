@@ -123,24 +123,36 @@ export function useRgbdStream(
     // sustained outage separately, allowing two configured frame periods.
     const stallMs = profile.rgbdMaxFps > 0 ? Math.max(2000, 2000 / profile.rgbdMaxFps) : 2000;
     let lastGood = performance.now();
+    let lastInput = lastGood;
+    let fallbackFrame: number | null = null;
     let stallTimer: number | undefined;
     let reported = false;
     let reason = "尚未收到可显示帧";
     let sourceAgeMs: number | undefined;
     let desktopDelayMs: number | undefined;
     const watch = () => {
-      if (stallTimer !== undefined || reported) return;
+      if (stallTimer !== undefined || fallbackFrame !== null || reported) return;
       const check = () => {
         stallTimer = undefined;
         if (!valid) return;
-        const elapsed = performance.now() - lastGood;
+        const elapsed = performance.now() - (compact ? Math.max(lastGood, lastInput) : lastGood);
         if (elapsed < stallMs) {
           stallTimer = window.setTimeout(check, Math.ceil(stallMs - elapsed));
           return;
         }
         if (compact) {
-          terminalPublish({ source: "Camera", level: "warn", message: "腕部轻量预览中断，已切回原始 RGBD 订阅" });
-          setFallback(true);
+          // WKWebView can suspend drawing or delivery while in the background.
+          // Only request full images on a runnable frame, after rechecking input.
+          fallbackFrame = window.requestAnimationFrame(() => {
+            fallbackFrame = null;
+            if (!valid) return;
+            if (performance.now() - Math.max(lastGood, lastInput) < stallMs) {
+              watch();
+              return;
+            }
+            terminalPublish({ source: "Camera", level: "warn", message: "腕部轻量预览中断，已切回原始 RGBD 订阅" });
+            setFallback(true);
+          });
           return;
         }
         reported = true;
@@ -225,6 +237,9 @@ export function useRgbdStream(
         // once no newer live or pending image can be displaced.
         if (frame.stamp < newest && (pending || (last && performance.now() < last.expiresAt))) return;
       }
+      // Only an admitted capture can reset the transport watchdog. Do not
+      // change the display deadline or let a pending image authorize motion.
+      if (compact) lastInput = performance.now();
       pending = frame;
       if (raf === null) raf = window.requestAnimationFrame(draw);
     };
@@ -295,6 +310,7 @@ export function useRgbdStream(
     return () => {
       const release = valid;
       valid = false;
+      if (fallbackFrame !== null) window.cancelAnimationFrame(fallbackFrame);
       stop();
       clearPending();
       window.clearTimeout(expiry);
