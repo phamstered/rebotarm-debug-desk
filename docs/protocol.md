@@ -996,7 +996,12 @@ Model queries retain their existing three-second deadline. A timed-out or malfor
 
 ### Native camera operation (not a Bridge WebSocket request)
 
-`gemini_camera_action({profile, action: "check" | "start"})` returns
+`gemini_camera_action({profile, action: "check" | "start" | "start_preview" | "start_full"})` returns
 `{ok, usbPresent, rgbReady, depthReady, tfReady, resolution, message}`.
+The three start actions request `realtime`, `preview`, or `full` respectively only when a
+new wrist driver is needed. A running or starting instance keeps its profile. The
+message reports reuse or a launch request. `resolution` comes from a Gemini optical
+RGB frame received less than one second ago, and is empty when `rgbReady` is false.
+Neither the selected profile nor a live process establishes image or TF readiness.
 TF readiness requires base_link to Gemini optical with age below one second.
 Connection changes discard pending results. Unsupported actions and SSH/lock/launch failures are explicit errors.
