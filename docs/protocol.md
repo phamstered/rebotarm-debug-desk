@@ -33,6 +33,8 @@ Command IDs and plan names contain only ASCII letters, digits and hyphens. Maxim
 Revision is a decimal string. Idle has no command ID. Active phases include accepted, running, paused, stopping and uncertain. Only succeeded, canceled and failed are terminal. A definite refusal before acceptance returns `runtime_rejected` with the matching command_id and message. A missing reply or ordinary error after dispatch leaves the result unknown. Query the same ID, never resubmit on reconnect. Gateway waits up to 2 seconds for the ROS service response and reserves extra request capacity for cancellation.
 
 Gateway preview with Runtime detections is capped at 10 Hz. Both Gateway and compatibility previews use a bounded scheduling adjustment at 24 Hz and above, including plain RGBD. A delayed transform or image may consume up to half a frame period from the following interval. Long gaps reset the schedule. If the candidate skew exceeds half the tolerance, the worker waits up to 16 ms for a closer partner in compatibility detection mode and up to 6 ms for plain preview. Source timestamps, acceptance limits and capture-time TF checks still apply.
+For a default AI `subscribe_rgbd` request without detection, the desktop may select `/cameras/left_arm/wrist/preview/{color/image_raw,aligned_depth_to_color/image_raw,color/camera_info}` together. The first two are Image and the third is CameraInfo. They retain capture headers and the optical frame. Output is 320×200 from 1280×800, with scaled intrinsics. A source switch cancels the previous subscription and uses a new token. The binary layout, TF and freshness gates are unchanged.
+
 
 ## Requests
 

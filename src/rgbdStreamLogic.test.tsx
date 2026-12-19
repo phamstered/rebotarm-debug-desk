@@ -1,7 +1,7 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import * as terminal from "./terminalLogLogic";
-import { supportsDetectionSource, useRgbdStream } from "./rgbdStreamLogic";
+import { hasWristPreview, supportsDetectionSource, useRgbdStream } from "./rgbdStreamLogic";
 import { decodeBridgeEnvelope } from "./bridgeWireLogic";
 import { defaultProfile, type BridgeEnvelope } from "./types";
 import type { RgbdFrameMeta } from "./rgbdPointCloudLogic";
@@ -53,7 +53,12 @@ function payload2x2(): Uint8Array {
 }
 
 afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); });
-function setup(strict = true, detection = false, runtime = false, ai = false) {
+const previewRoot = "/cameras/left_arm/wrist/preview/";
+const previewTopics = ["color/image_raw", "aligned_depth_to_color/image_raw", "color/camera_info"].map(path => ({
+  name: previewRoot + path, types: [path.endsWith("camera_info") ? "sensor_msgs/msg/CameraInfo" : "sensor_msgs/msg/Image"],
+}));
+
+function setup(strict = true, detection = false, runtime = false, ai = false, topics: typeof previewTopics = []) {
   vi.useFakeTimers();
   let next = 0;
   const frames = new Map<number, FrameRequestCallback>();
@@ -64,7 +69,7 @@ function setup(strict = true, detection = false, runtime = false, ai = false) {
   const initialProps: {active: boolean; profile: typeof defaultProfile; connection: string; mode?: boolean} =
     { active: true, profile: defaultProfile, connection: 'a' };
   const hook = renderHook(({ active, profile, connection, mode = ai }) =>
-    useRgbdStream(bridge, active, true, profile, strict, connection, detection, runtime, mode), {
+    useRgbdStream(bridge, active, true, profile, strict, connection, detection, runtime, mode, topics), {
     initialProps,
   });
   const token = () => bridge.send.mock.calls.filter(([m]) => m.op === 'subscribe_rgbd').at(-1)![0].subscription_id;
@@ -467,4 +472,44 @@ it('sends the configured preview frame rate and switches object detection explic
   detection.hook.rerender({active:true,profile:{...defaultProfile,rgbdMaxFps:8},connection:'a'});
   expect(detection.bridge.send).toHaveBeenLastCalledWith(expect.objectContaining({op:'subscribe_rgbd',max_fps:8,detect_objects:true}));
   detection.hook.unmount();
+});
+
+it('only selects the complete typed preview graph for default AI without detection', () => {
+  expect(hasWristPreview(defaultProfile, previewTopics)).toBe(true);
+  expect(hasWristPreview(defaultProfile, previewTopics.slice(0, 2))).toBe(false);
+  expect(hasWristPreview(defaultProfile, [...previewTopics.slice(0, 2), { ...previewTopics[2], types: ["sensor_msgs/msg/Image"] }])).toBe(false);
+  for (const override of [{rgbdMaxWidth: 640}, {rgbdMaxHeight: 480}, {rgbdRgbTopic: "/custom"},
+    {rgbdDepthTopic: "/custom"}, {rgbdCameraInfoTopic: "/custom"}]) {
+    expect(hasWristPreview({...defaultProfile, ...override}, previewTopics)).toBe(false);
+  }
+  for (const [strict, detection, ai] of [[false,false,true], [true,true,true], [true,false,false]]) {
+    const {bridge, hook} = setup(strict, detection, false, ai, previewTopics);
+    expect(bridge.send.mock.calls[0][0].rgb_topic).toBe(defaultProfile.rgbdRgbTopic);
+    hook.unmount();
+  }
+});
+
+it('keeps the frame deadline and changes lease exactly once when preview stalls', () => {
+  const {bridge, token, hook, emit, flush} = setup(true, false, false, true, previewTopics);
+  const old = token();
+  expect(bridge.send.mock.calls[0][0]).toMatchObject({ rgb_topic: previewTopics[0].name,
+    depth_topic: previewTopics[1].name, camera_info_topic: previewTopics[2].name, rgb_fallback: true });
+  emit({frame_age_ms: 480});
+  flush();
+  expect(hook.result.current[0].cloud).toBeTruthy();
+  act(() => vi.advanceTimersByTime(21));
+  expect(hook.result.current[0].cloud).toBeNull();
+  expect(token()).toBe(old);
+  act(() => vi.advanceTimersByTime(2100));
+  expect(token()).not.toBe(old);
+  expect(bridge.send.mock.calls.map(([m])=>m.op)).toEqual(['subscribe_rgbd','unsubscribe_rgbd','subscribe_rgbd']);
+  expect(bridge.send.mock.calls.at(-1)![0].rgb_topic).toBe(defaultProfile.rgbdRgbTopic);
+  emit({subscription_id: old});
+  flush();
+  expect(hook.result.current[0].cloud).toBeNull();
+  act(() => vi.advanceTimersByTime(8000));
+  expect(bridge.send).toHaveBeenCalledTimes(3);
+  hook.rerender({active:true, profile:defaultProfile, connection:'b'});
+  expect(bridge.send.mock.calls.at(-1)![0].rgb_topic).toBe(previewTopics[0].name);
+  hook.unmount();
 });

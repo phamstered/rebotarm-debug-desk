@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { terminalPublish } from "./terminalLogLogic";
 import { bridgeReceivedAt } from "./nativeBridgeLogic";
 import type { BridgeClient } from "./bridge";
-import { defaultProfile, type BridgeEnvelope, type ConnectionProfile } from "./types";
+import { defaultProfile, type BridgeEnvelope, type ConnectionProfile, type TopicInfo } from "./types";
 import {
   applyRgbdFrameToSession, createRgbdSessionState, parseRgbdFrameMeta,
   readRgbOnly, resetRgbdSession, rgbCaptureStamp, type RgbdSessionState, type RgbdFrameMeta,
@@ -18,6 +18,27 @@ export function supportsDetectionSource(profile: ConnectionProfile, runtime: boo
     profile.rgbdRgbTopic === defaultProfile.rgbdRgbTopic &&
     profile.rgbdDepthTopic === defaultProfile.rgbdDepthTopic &&
     profile.rgbdCameraInfoTopic === defaultProfile.rgbdCameraInfoTopic));
+}
+
+const previewRoot = "/cameras/left_arm/wrist/preview/";
+const wristPreview = {
+  rgbdRgbTopic: previewRoot + "color/image_raw",
+  rgbdDepthTopic: previewRoot + "aligned_depth_to_color/image_raw",
+  rgbdCameraInfoTopic: previewRoot + "color/camera_info",
+};
+
+// A 4x nearest-neighbor sample reproduces the Bridge's default 320x200 result
+// exactly. Keep non-default sources, resolution requests and detection on raw.
+export function hasWristPreview(profile: ConnectionProfile, topics: readonly TopicInfo[]) {
+  if (profile.rgbdRgbTopic !== defaultProfile.rgbdRgbTopic ||
+      profile.rgbdDepthTopic !== defaultProfile.rgbdDepthTopic ||
+      profile.rgbdCameraInfoTopic !== defaultProfile.rgbdCameraInfoTopic ||
+      profile.rgbdMaxWidth !== 320 || profile.rgbdMaxHeight !== 240) return false;
+  const matches = (name: string, type: string) =>
+    topics.some(t => t.name === name && t.types.length === 1 && t.types[0] === type);
+  return matches(wristPreview.rgbdRgbTopic, "sensor_msgs/msg/Image") &&
+    matches(wristPreview.rgbdDepthTopic, "sensor_msgs/msg/Image") &&
+    matches(wristPreview.rgbdCameraInfoTopic, "sensor_msgs/msg/CameraInfo");
 }
 
 function waitForFrame(state: RgbdSessionState, reason: string): RgbdSessionState {
@@ -64,19 +85,26 @@ export function useRgbdStream(
   bridge: Pick<BridgeClient, "send" | "onMessage">,
   active: boolean,
   connected: boolean,
-  profile: ConnectionProfile,
+  configured: ConnectionProfile,
   strictToken: boolean,
   connectionKey: string,
   detectObjects = false,
   runtime = false,
   ai = false,
+  topics: readonly TopicInfo[] = [],
 ) {
+  // Topic discovery can include our own subscriptions after a driver exits.
+  // Fall back once per view/connection instead of oscillating on stale graph data.
+  const [fallback, setFallback] = useState(false);
+  useEffect(() => { setFallback(false); }, [active, connected, connectionKey, ai]);
+  const compact = ai && !detectObjects && strictToken && !fallback && hasWristPreview(configured, topics);
+  const profile = compact ? { ...configured, ...wristPreview } : configured;
   const [state, setState] = useState(() => createRgbdSessionState());
   const latest = useRef(state);
   latest.current = state;
   const key = JSON.stringify([connectionKey, profile.rgbdRgbTopic, profile.rgbdDepthTopic,
     profile.rgbdCameraInfoTopic, profile.rgbdTargetFrame, profile.rgbdMaxWidth,
-    profile.rgbdMaxHeight, profile.rgbdMaxFps, detectObjects, runtime, ai]);
+    profile.rgbdMaxHeight, profile.rgbdMaxFps, detectObjects, runtime, ai, compact]);
   useEffect(() => {
     setState(resetRgbdSession);
     if (!active || !connected) return;
@@ -110,6 +138,11 @@ export function useRgbdStream(
           stallTimer = window.setTimeout(check, Math.ceil(stallMs - elapsed));
           return;
         }
+        if (compact) {
+          terminalPublish({ source: "Camera", level: "warn", message: "腕部轻量预览中断，已切回原始 RGBD 订阅" });
+          setFallback(true);
+          return;
+        }
         reported = true;
         const timing = desktopDelayMs === undefined ? "" : ` · Bridge 帧龄 ${sourceAgeMs === undefined ? "未知" : `${Math.round(sourceAgeMs)} ms`} · 桌面投递 ${Math.round(desktopDelayMs)} ms`;
         terminalPublish({ source: "Camera", level: "warn", message: `RGBD 预览持续 ${Math.round(elapsed)} ms 无可显示帧 · ${reason}${timing} · ${profile.rgbdRgbTopic} / ${profile.rgbdDepthTopic} → ${profile.rgbdTargetFrame}` });
@@ -130,8 +163,11 @@ export function useRgbdStream(
     };
     const fail = (message: string, keepColor = false) => {
       if (!keepColor || !pending || !("rgbOnly" in pending)) clearPending();
-      window.clearTimeout(stallTimer);
-      stallTimer = undefined;
+      if (compact) watch();
+      else {
+        window.clearTimeout(stallTimer);
+        stallTimer = undefined;
+      }
       setState(current => {
         if (!valid) return current;
         // Drop geometry immediately on TF loss. A still-fresh color plane may
