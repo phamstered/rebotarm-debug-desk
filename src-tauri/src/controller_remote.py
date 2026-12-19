@@ -136,7 +136,8 @@ def arm_processes_quiescent(domain, proc=Path("/proc"), home=None):
             fields = (proc / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()
             pid = int(fields[1])
         markers = (b"ros2_control_node", b"controller_manager", b"start_arm_teleop",
-                   b"stm32h723_arm.launch", b"teaching_gripper", b"ros2 control",
+                   b"stm32h723_arm.launch", b"trajectory_pos_vel.launch", b"trajectory_mit.launch",
+                   b"teaching_gripper", b"ros2 control",
                    b"SwitchController", b"manager_remote.py", b"rebotarm_vla", b"move_group")
         for entry in proc.iterdir():
             if not entry.name.isdigit() or int(entry.name) in ancestors:

@@ -298,6 +298,19 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn("startup timed out", result.stderr)
         self.assertTrue(pid_exists)
 
+    def test_only_reaped_managed_startup_failure_has_dedicated_exit_code(self):
+        for code, kind, expected in [(1, "managed", 73), (0, "managed", 1),
+                                     (124, "managed", 1), (143, "managed", 1), (1, "", 1)]:
+            body = f'''
+                (exit {code}) & pid=$!
+                while builtin kill -0 "$pid" 2>/dev/null; do command sleep 0.01; done
+                alive_pid() {{ echo 0; }}
+                wait_arm_ready "$pid" "$ROOT/log" "marker" {kind}
+            '''
+            result, events, _ = self.run_shell(body)
+            self.assertEqual(result.returncode, expected, result.stderr)
+            self.assertEqual(events, "")
+
     def test_missing_or_malformed_hardware_status_is_rejected(self):
         result, _, _ = self.run_shell('ros2() { echo "bad response"; }; arm_safe_stop')
         self.assertNotEqual(result.returncode, 0)

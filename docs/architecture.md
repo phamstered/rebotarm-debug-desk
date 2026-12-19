@@ -361,7 +361,9 @@ Motor 页的驱动候选和执行状态分离；V1 MIT 保持原消息布局，V
 
 ### Failed arm startup recovery
 
-The fixed SSH journal's read-only query may attach fresh `arm_quiescent` evidence to an arm-mode record with a known nonzero normal exit. It never rewrites the original record. The probe checks the fixed launch PID receipts and live same-domain control processes, including delayed launchers/spawners; unreadable evidence fails closed. Generic Controller service failures, worker timeouts and unknown records remain uncertain. Native recovery treats this evidence only as a completion barrier for a subsequent user-confirmed DISABLE: it does not restore authorization, replay startup, claim success, or release ownership without fresh output-off proof. The same query-only recovery runs after a failed live operation and after desktop restart.
+The fixed SSH journal's read-only query may attach fresh `arm_quiescent` evidence to an arm-mode record with a known nonzero normal exit. It never rewrites the original record. The probe checks the fixed launch PID receipts and live same-domain control processes, including delayed launchers and spawners. Missing proof, worker timeouts and unknown records retain ownership. After a desktop restart the probe can only establish the completion barrier for a user-confirmed DISABLE.
+
+A live managed Trajectory startup can finish as failed without sending another command. The fixed wrapper must have reaped its own failed supervisor during startup, and the bound journal query must prove quiescence. The native worker then requires newer HardwareStatus and MotorControlStatus samples from the original connection and boot, with verified output off on every axis and a stable, fault-free drive state. It checks ownership, concurrent stop requests and the latest evidence under the connection and task locks. Durable cleanup precedes release. The caller receives an error even when cleanup succeeds. A concurrent explicit stop retains its own new-sequence confirmation requirement.
 
 
 ### Manager URDF 发布

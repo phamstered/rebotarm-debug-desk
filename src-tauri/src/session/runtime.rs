@@ -403,7 +403,7 @@ impl Runtime {
         self.with_mode_owner(label, profile, |owner| self.tasks.begin_arm_mode(owner))
     }
 
-    fn with_mode_owner<T>(&self, label: &str, profile: &crate::ConnectionProfile,
+    pub(super) fn with_mode_owner<T>(&self, label: &str, profile: &crate::ConnectionProfile,
                           reserve: impl FnOnce(Owner) -> Result<T, String>) -> Result<T, String> {
         let core = self.core.lock().unwrap();
         if core.gateway() { return Err("Jetson Runtime 已接管，禁止从旧入口切换模式".into()); }
@@ -2930,6 +2930,51 @@ mod tests {
                 "last_command_sequence":sequence,"mode":3,"fault_code":0,
                 "header":{"stamp":{"sec":stamp,"nanosec":0}}}})).unwrap();
             tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_start_is_read_only_and_concurrent_stop_or_profile_change_wins() {
+        for case in ["confirmed", "different profile", "stop", "stale", "missing proof"] {
+            let (port, _events, seen, server) = fake_bridge().await;
+            let (hub, profile, id, epoch) = completed_arm_exit(port).await;
+            let mut request = offline_profile("isolated-exit.invalid");
+            if case == "different profile" { request["host"] = json!("other.invalid"); }
+            let request: crate::ConnectionProfile = serde_json::from_value(request).unwrap();
+            let observe = |stamp: u64| {
+                let mut caps = super::super::motor_v2_task::tests::caps();
+                caps["stamp_ns"] = json!(stamp.to_string());
+                caps["protocol_version"] = json!(4);
+                caps["operation_id"] = json!(17);
+                caps["error_code"] = json!(0);
+                caps["reject_code"] = json!(0);
+                caps["disabled_verified"] = json!(case != "missing proof");
+                hub.tasks.observe(epoch, &json!({"op":"motor_control_status","motor_control":caps}));
+                hub.tasks.observe(epoch, &json!({"op":"topic_message","topic":"/status","data":{
+                    "last_command_sequence":1,"mode":3,"fault_code":0,"header":{"stamp":{"sec":stamp,"nanosec":0}}
+                }}));
+            };
+            observe(1);
+            let verification = super::super::arm_exit::settle_failed_start(
+                &hub, id, epoch, "page-control", &request, Some("99"));
+            let update = async {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                if case == "stop" {
+                    assert!(!seen.lock().unwrap().iter().any(|m| m["op"] == "joint_command"));
+                    assert!(hub.tasks.request_controller_disable(&profile));
+                }
+                if case != "stale" { observe(2); }
+            };
+            let (result, ()) = tokio::join!(biased; verification, update);
+            assert_eq!(result.is_ok(), case == "confirmed", "{case}: {result:?}");
+            assert_eq!(hub.tasks.snapshot().is_none(), case == "confirmed");
+            // The independent explicit-stop watchdog retains its right to
+            // publish mode=3 even while the read-only audit is running.
+            for m in seen.lock().unwrap().iter().filter(|m| m["op"] == "joint_command") {
+                assert!(case == "stop" && m["mode"] == 3, "{case}: {m:?}");
+            }
+            hub.close();
+            server.abort();
         }
     }
 

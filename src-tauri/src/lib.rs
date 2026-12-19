@@ -681,7 +681,7 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
                  setsid nohup bash \"$ws/scripts/start_arm_teleop.sh\" --profile={trajectory_profile} --pos-vel-speed={speed} --support-confirmed=true --gripper=\"$arm_gripper\" --clean=false \
                    >\"$HOME/.cache/robot-console/arm-trajectory.log\" 2>&1 </dev/null 9>&- & pid=$!; \
                  printf \"%s\\n\" \"$pid\" >\"$traj_pid_file\"; \
-                 wait_arm_ready \"$pid\" \"$HOME/.cache/robot-console/arm-trajectory.log\" \"Controller self-check passed:\" || exit 1; \
+                 wait_arm_ready \"$pid\" \"$HOME/.cache/robot-console/arm-trajectory.log\" \"Controller self-check passed:\" managed || exit $?; \
                  arm_progress planner \"启动 MoveIt 并核验规划服务\"; \
                  arm_start_planner || exit 1; \
                  trajectory_drive_manage ready || exit 1; \

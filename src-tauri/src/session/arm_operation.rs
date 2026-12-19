@@ -236,6 +236,9 @@ impl Guard {
         self.tasks.arm_progress(self.id, message);
         let _ = self.app.emit("native-tasks-changed", ());
     }
+    fn remember_failure(&mut self, message: &str) {
+        self.failure = Some(message.into());
+    }
 
     async fn confirm_exit(
         &mut self, epoch: u64, profile: &Value, boot: Option<&str>, progress: &Channel<Progress>,
@@ -254,7 +257,7 @@ impl Guard {
             Ok(()) => "连接或控制进程状态已变化".into(),
         };
         let message = format!("控制环境恢复未确认，保留占用。{detail}");
-        self.failure = Some(message.clone());
+        self.remember_failure(&message);
         let _ = progress.send(Progress { stage: "verify".into(), message: message.clone(), failed: true });
         Err(message)
     }
@@ -338,7 +341,7 @@ pub async fn start(
             failed: false,
         });
         let explicit_exit = mode == "disable-stop";
-        let exit_boot = if explicit_exit { hub.tasks.current_motor_boot(task.epoch) } else { None };
+        let exit_boot = if explicit_exit || drive.is_some() { hub.tasks.current_motor_boot(task.epoch) } else { None };
         let mut proof = job.submit(&profile).await.ok();
         let mut completed = false;
         let mut manager_receipt: Option<Value> = None;
@@ -372,7 +375,29 @@ pub async fn start(
                         return Err(format!("远端确认未启动控制环境操作：{detail}"));
                     }
                 }
-                Some(Proof::Uncertain(detail) | Proof::ArmFailedQuiescent(detail) | Proof::ArmPlannerFailed(detail) | Proof::ArmStopRejected(detail) | Proof::ArmStopWaitExpired(detail)) => {
+                Some(Proof::TrajectoryStartExited(detail)) if mode == "trajectory" && drive.is_some() => {
+                    hub.tasks.controller_remote_completed(id);
+                    let result = super::arm_exit::settle_failed_start(
+                        &hub, id, task.epoch, &label, &profile, exit_boot.as_deref(),
+                    ).await;
+                    let summary = match &result {
+                        Ok(seq) => {
+                            let _ = guard.app.emit("native-tasks-changed", ());
+                            super::finite_recovery::wait_released(&guard.app, id).await;
+                            format!("进程已退出，七轴输出已核验关闭，序列={seq}，任务已释放")
+                        }
+                        Err(reason) => format!("进程已退出，{reason}，保留占用。若尚未请求停止，请确认现场支撑后使用“直接关闭输出”"),
+                    };
+                    let message = format!("Trajectory {} 启动失败。{summary}。{detail}", drive.unwrap().mode.name());
+                    if result.is_err() {
+                        guard.remember_failure(&message);
+                    }
+                    let _ = progress.send(Progress {
+                        stage: "startup".into(), message: message.clone(), failed: true,
+                    });
+                    return Err(message);
+                }
+                Some(Proof::Uncertain(detail) | Proof::ArmFailedQuiescent(detail) | Proof::TrajectoryStartExited(detail) | Proof::ArmPlannerFailed(detail) | Proof::ArmStopRejected(detail) | Proof::ArmStopWaitExpired(detail)) => {
                     let handle = guard.app.clone();
                     let record = super::finite_recovery::Record {
                         window: label.clone(), profile: original.clone(), ticket: job.ticket(),

@@ -221,6 +221,13 @@ wait_arm_ready() {
         if [[ "$(alive_pid "$pid" "start_arm_teleop")" != 1 ]]; then
             cat "$log" >&2
             echo "Arm startup exited before its end-to-end self-check passed." >&2
+            # Reserve 73 for our own managed launcher's normal exit 1.
+            # A missed PID, signal, timeout or unverified child cannot prove it.
+            if [[ "${4:-}" == managed ]] && ! builtin kill -0 "$pid" 2>/dev/null; then
+                local result=0
+                wait "$pid" 2>/dev/null || result=$?
+                if [[ "$result" == 1 ]]; then return 73; fi
+            fi
             return 1
         fi
         stage=$(grep -E '^\[[1-9]/9\]' "$log" | tail -n 1)

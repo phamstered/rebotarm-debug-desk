@@ -1,6 +1,5 @@
-//! Supported, explicit exit only. The remote cleanup owns the normal stop
-//! while a controller is alive. After it exits, an MCU reset may still leave
-//! mode=3 with no post-CAN stop proof. Never run this on a startup preflight.
+//! Shared shutdown evidence. Only explicit exits can issue a stop. A failed
+//! managed startup may observe existing shutdown proof, never create it.
 use super::{
     controller_task::same_profile,
     motor_task::{sequence_covers, Context, Motor},
@@ -39,6 +38,85 @@ fn paired(ctx: &Context, since: Instant, now: Instant) -> Option<(&Evidence, u32
         && v["disabled_verified"].is_boolean()
         && v["enabled_joint_mask"].as_u64()? <= 127)
         .then_some((drive, seq))
+}
+
+/// The remote process audit must precede both new samples. Keep the exact
+/// hardware generation and sequence observed at the audit boundary.
+pub(super) struct StartupFence {
+    since: Instant,
+    boot: String,
+    generation: u64,
+    operation: u64,
+    owner: String,
+    sequence: u32,
+    hardware_stamp: u64,
+    drive_stamp: u64,
+}
+
+impl StartupFence {
+    fn capture(ctx: &Context, boot: Option<&str>) -> Result<Self, String> {
+        let s = ctx.status.as_ref().ok_or("缺少硬件反馈")?;
+        let d = ctx.control.as_ref().ok_or("缺少驱动反馈")?;
+        if Some(d.boot.as_str()) != boot || !d.fresh(Instant::now()) {
+            return Err("STM32 启动身份已变更或驱动反馈过期".into());
+        }
+        Ok(Self {
+            since: Instant::now(),
+            boot: d.boot.clone(),
+            generation: d.value["control_epoch"].as_u64().ok_or("缺少驱动代次")?,
+            operation: d.value["operation_id"].as_u64().ok_or("缺少驱动操作编号")?,
+            owner: d.value["owner_source_id"].as_str().ok_or("缺少驱动来源")?.into(),
+            sequence: s.sequence,
+            hardware_stamp: s.stamp,
+            drive_stamp: d.stamp,
+        })
+    }
+
+    pub(super) fn confirmed(&self, ctx: &Context, now: Instant) -> Result<bool, String> {
+        let s = ctx.status.as_ref().ok_or("缺少硬件反馈")?;
+        let d = ctx.control.as_ref().ok_or("缺少驱动反馈")?;
+        let v = &d.value;
+        if d.boot != self.boot || v["control_epoch"] != self.generation
+            || v["operation_id"] != self.operation || v["owner_source_id"] != self.owner
+            || s.sequence != self.sequence || v["last_command_sequence"] != self.sequence
+        {
+            return Err("核验期间 STM32 身份、驱动代次、操作编号、来源或指令序列变化".into());
+        }
+        if self.sequence == 0 || v["protocol_version"] != 4 || !d.disabled()
+            || s.mode != 3 || s.fault_code != Some(0) || v["fault_code"] != 0
+            || v["error_code"] != 0 || v["reject_code"] != 0
+            || !matches!(v["operation_state"].as_u64(), Some(0 | 2))
+        {
+            return Err(format!(
+                "关闭证据不完整，序列={}，模式={}/{}，使能掩码={}，关闭确认={}，租约={}，故障={}，驱动错误={}，拒绝码={}",
+                s.sequence, s.mode, v["mode"], v["enabled_joint_mask"], v["disabled_verified"],
+                v["lease_id"], v["fault_code"], v["error_code"], v["reject_code"]
+            ));
+        }
+        Ok(s.stamp > self.hardware_stamp && d.stamp > self.drive_stamp
+            && paired(ctx, self.since, now).is_some())
+    }
+}
+
+/// Called only by the live managed startup after the bound, read-only
+/// journal query proved that both supervisor and command owners have exited.
+pub(super) async fn settle_failed_start(
+    hub: &Runtime, id: u64, epoch: u64, label: &str, profile: &crate::ConnectionProfile,
+    boot: Option<&str>,
+) -> Result<u32, String> {
+    let ctx = hub.tasks.arm_exit_context(id, epoch).ok_or("原启动任务已变更或正在停止")?;
+    let fence = StartupFence::capture(&ctx, boot)?;
+    loop {
+        if fence.since.elapsed() >= Duration::from_secs(1) {
+            return Err("未收到进程退出后的新鲜 HardwareStatus 和 MotorControlStatus 关闭证据".into());
+        }
+        if hub.with_mode_owner(label, profile, |owner| {
+            hub.tasks.finish_failed_start(id, &owner, &fence)
+        })? {
+            return Ok(fence.sequence);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 fn acknowledge(proof: &mut Motor, epoch: u64, previous: u32, ack: &Value) -> Result<(), String> {
@@ -197,6 +275,48 @@ mod tests {
         assert!(paired(&other, now, now).is_none());
         other.status = None;
         assert!(paired(&other, now, now).is_none());
+    }
+
+    #[test]
+    fn startup_fence_requires_progress_on_both_streams_and_stable_fault_free_shutdown() {
+        let mut ctx = feedback(Instant::now());
+        let drive = &mut ctx.control.as_mut().unwrap().value;
+        drive["protocol_version"] = json!(4);
+        drive["operation_id"] = json!(17);
+        drive["error_code"] = json!(0);
+        drive["reject_code"] = json!(0);
+        assert!(StartupFence::capture(&ctx, None).is_err());
+        assert!(StartupFence::capture(&ctx, Some("different")).is_err());
+        let fence = StartupFence::capture(&ctx, Some("99")).unwrap();
+        let now = Instant::now();
+        assert!(!fence.confirmed(&ctx, now).unwrap());
+        let status = ctx.status.as_mut().unwrap();
+        status.at = now;
+        status.stamp += 1;
+        assert!(!fence.confirmed(&ctx, now).unwrap());
+        let drive = ctx.control.as_mut().unwrap();
+        drive.at = now;
+        drive.stamp += 1;
+        assert!(fence.confirmed(&ctx, now).unwrap());
+        assert!(!fence.confirmed(&ctx, now + Duration::from_millis(500)).unwrap());
+        for (key, invalid) in [
+            ("protocol_version", json!(3)), ("control_epoch", json!(8)),
+            ("operation_id", json!(18)), ("owner_source_id", json!("43")),
+            ("operation_state", json!(1)), ("operation_state", json!(3)),
+            ("switching", json!(true)), ("lease_id", json!(17)),
+            ("fault_code", json!(11)), ("error_code", json!(7)), ("reject_code", json!(1)),
+            ("enabled_joint_mask", json!(1)), ("disabled_verified", json!(false)),
+            ("last_command_sequence", json!(2)), ("mode", json!(0)),
+        ] {
+            let mut other = ctx.clone();
+            other.control.as_mut().unwrap().value[key] = invalid;
+            assert!(fence.confirmed(&other, now).is_err(), "{key}");
+        }
+        let mut reboot = ctx.clone();
+        reboot.control.as_mut().unwrap().boot = "100".into();
+        assert!(fence.confirmed(&reboot, now).is_err());
+        ctx.status.as_mut().unwrap().fault_code = Some(11);
+        assert!(fence.confirmed(&ctx, now).is_err());
     }
 
     #[test]

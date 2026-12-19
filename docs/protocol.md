@@ -137,7 +137,7 @@ V1 `JointCommand` 类型/Topic/布局冻结为 MIT。非 DISABLE 的 `joint_comm
 {"op":"motor_control_lease","request_id":"uuid","lease_action":"acquire","control_mode":"POS_VEL","boot_id":"123","control_epoch":8,"active_joint_mask":3,"confirmation":"ARMED"}
 ```
 
-先由同一连接完成 POS_VEL 配置，再申请 lease；回复 `motor_control_lease_ack` 需要新状态证明相同来源、非零 lease 与关节集合。`lease_action:"release"` 仅在整组恢复 MIT/关闭后可用；正常模式恢复流程已自动释放。旧 lease 不跨停止、断流、重启或重新配置复用。ACQUIRE 后仍关闭输出、尚无首帧时有独立 500 ms 启动窗口；首帧之后固件继续使用 100 ms 命令 watchdog，Bridge / 原生使用 250 ms 写流监视。状态查询和后续发布 ACK 不延长指令有效期。
+先由同一连接完成 POS_VEL 配置，再申请 lease；回复 `motor_control_lease_ack` 需要新状态证明相同来源、非零 lease 与关节集合。`lease_action:"release"` 仅在整组恢复 MIT/关闭后可用；正常模式恢复流程已自动释放。旧 lease 不跨停止、断流、重启或重新配置复用。从固件授予 ACQUIRE 起，输出仍关闭时的首帧等待窗口由固件决定。含 [固件 #56](https://github.com/phamstered/rebotarm-executor/issues/56) 修复的版本为 2000 ms，旧版为 500 ms，协议版本号不能区分这两种实现。Motor 页的 Bridge / 原生首帧等待窗口仍为 500 ms。首帧之后固件使用 100 ms 命令 watchdog，Bridge / 原生使用 250 ms 写流监视。状态查询和后续发布 ACK 不延长指令有效期。
 
 ```json
 {"op":"motor_command_v2","request_id":"uuid","boot_id":"123","control_epoch":8,"lease_id":12,"control_mode":"POS_VEL","mode":1,"active_joint_mask":3,"position":[0.1,0.2,0,0,0,0,0],"pos_vel":{"velocity_limit":[0.2,0.2,0,0,0,0,0]},"confirmation":"ARMED"}
@@ -878,6 +878,8 @@ The fixed collection helper fingerprints `/proc/sys/kernel/random/boot_id`, PID 
 发送前持久化成功才允许 `controller_sent`；磁盘等待不持有共享 Core/Tasks 锁。终态先在 Tasks 中冻结，仍阻止新任务和页面迁移；应用 worker 清空文件并完成 fsync 后释放。新操作不能覆盖尚未清理的前一个记录，迟到 worker 不能释放后继编号。预发送失效及落盘部分失败同样由后台清理，不依赖调用页面存活。
 
 跨桌面恢复使用只读 Job::recover，不执行 submit；原 Profile 当前连接之外不查询。绑定远端 succeeded/rejected 后登记完成屏障，须显式新的 DISABLE 请求及完成后硬件关闭证明才能解锁；不会恢复以前的停止意图或运动授权并主动发出控制。unknown/uncertain 不能以普通 idle 或仅有 ACK 消除。当前进程内正常完成路径不变，但成功响应等待持久化收尾。
+
+受管 Trajectory 的原始启动任务有单独的失败收尾路径。固定脚本在 `startup` 阶段通过 `wait` 确认自己的子进程退出码为 1 时返回 73。原生侧核对同一票据、`started=true`、`timed_out=false`、退出码 73、无其他恢复标记或成功回执，并要求查询实时返回 `arm_quiescent=true`。随后最多等待 1 秒，在同一页面、配置、连接和 STM32 boot 下核验两路源时间戳均前进、帧龄均小于 500 ms 的反馈。两路均须 mode=3、无故障、同一非零指令序列。MotorControlStatus 须为协议 4、无驱动错误或拒绝、无切换、操作空闲或已成功、无租约、使能掩码为零、`disabled_verified=true`。核验期间驱动代次、操作编号、来源和指令序列均须保持不变。有并发停止请求、反馈不完整或会话变化时保留原停止确认流程。此路径不发控制命令，调用结果仍为启动失败。
 
 `NativeTaskSnapshot` 增加 `recovery_error`（普通任务 false，损坏记录的合成快照 true），用于显示恢复错误而非虚构运行中的 Controller。恢复错误保留原文件和准入屏障。终态记录待清理时的显式 disable-stop 可走现有 `joint_command mode=3`，只有正确 ACK/模式/序列才报告“请求已受理”；不声称输出已关闭或环境已清理。
 
