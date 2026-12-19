@@ -416,7 +416,9 @@ The MoveIt model reader uses one persistent `GetParameters` client. On its three
 
 `handeye_auto` 在原生层串行编排六轴采样任务，并持有跨运动段的控制预留；前端只发起、续租、取消和展示报告。运动仍进入 Runtime/Tasks 的 Position MoveIt 路径，保留持久化终态及取消核验。相机采集继续通过受限 SSH 脚本；候选投影、质量判定与求解在本地 C++ helper 完成。初始外参仅用于视野预测，缺失时显式使用匹配的导入手动样本，不恢复旧相机静态 TF。
 
-Gemini 状态/启动由原生 `gemini_camera_action` 通过已校验 Profile 的 SSH 环境执行随包携带的固定 Python 程序，仅接受 check/start。检查订阅图像与 TF；启动只允许固定相机/只读状态发布命令。相机锁避免重复操作，启动另取控制模式锁；原有控制进程不停止、不夺取电机租约。底部 Terminal 接收 Camera 结果，不增加后台自动检查。
+Gemini 状态/启动由原生 `gemini_camera_action` 通过已校验 Profile 的 SSH 环境执行随包携带的固定 Python 程序，仅接受 `check`、`start`、`start_preview` 和 `start_full`。检查订阅图像与 TF。启动只允许固定相机及只读状态发布命令。请求使用 `gemini-camera.lock`，启动另取 `arm-mode.lock`。原有控制进程不停止，不夺取电机租约。底部 Terminal 接收 Camera 结果，不增加后台自动检查。
+
+每次启动同时核对腕部 ROS 命名空间、图像发布者、已收到的帧和 Linux `/proc` 中已知的相机与状态发布命令。这样可以识别从终端启动的旧实例，也能覆盖 ROS 发现滞后的窗口。USB 相机跨 ROS 域共享，状态进程按当前 ROS 域识别。应用新建的相机和只读状态启动器分别继承 `arm-realsense.owner.lock` 和 `camera-state.owner.lock` 的文件描述符，退出时由内核释放。PID 文件只在新启动时原子更新，保留原有单行格式，不用于发信号。已有驱动、进程锁和 ROS 图只能阻止重复启动，成功仍需 USB、RGB、深度与新鲜 TF 同时通过。
 
 ### Controller 查询生命周期
 
