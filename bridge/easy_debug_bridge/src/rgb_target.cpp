@@ -101,7 +101,50 @@ struct RgbTargetTracker::Impl {
   }
 #ifdef EASY_DEBUG_HAS_OPENCV
   cv::Mat hsv;
-  int hue = 0, saturation = 0;
+  int hue = 0, hue_radius = 10, shadow_hue = 0, shadow_limit = 0;
+  // OpenCV hue wraps at 180. Learn once, only from points in the selected box.
+  static int hue_distance(int a, int b) {
+    const int d = std::abs(a - b);
+    return std::min(d, 180 - d);
+  }
+  void learn_color(const RgbTargetFrame &f, const cv::Rect &roi) {
+    std::array<unsigned, 180> bins{};
+    std::vector<cv::Vec3b> pixels;
+    for (int y = roi.y; y < roi.br().y; ++y)
+      for (int x = roi.x; x < roi.br().x; ++x) {
+        const auto p = hsv.at<cv::Vec3b>(y, x);
+        if (p[1] >= 60 && p[2] >= 35 && inside_selected_box(f, x, y)) {
+          ++bins[p[0]];
+          pixels.push_back(p);
+        }
+      }
+    hue = int(std::max_element(bins.begin(), bins.end()) - bins.begin());
+    if (bins[hue] < 12)
+      throw std::runtime_error("目标缺少可稳定跟踪的颜色");
+
+    // A nearly uniform face can be separated from a similarly coloured side
+    // whose depth falls outside the selected volume. Keep the original window
+    // for textured surfaces with a more dispersed hue distribution.
+    hue_radius = bins[hue] * 2 >= pixels.size() ? 5 : 10;
+
+    // A shaded face can straddle the main cutoff. Only model it when a
+    // nearby hue recurs in the dark, depth-supported part of the selection.
+    auto median = pixels.begin() + pixels.size() / 2;
+    std::nth_element(pixels.begin(), median, pixels.end(),
+                     [](const auto &a, const auto &b) { return a[2] < b[2]; });
+    shadow_limit = int((*median)[2] * .60);
+    bins.fill(0);
+    for (const auto &p : pixels)
+      if (p[2] < shadow_limit)
+        ++bins[p[0]];
+    shadow_hue = int(std::max_element(bins.begin(), bins.end()) - bins.begin());
+    size_t support = 0;
+    for (int offset = -3; offset <= 3; ++offset)
+      support += bins[(shadow_hue + offset + 180) % 180];
+    if (hue_distance(hue, shadow_hue) > 16 || support < 12 ||
+        support * 30 < pixels.size())
+      shadow_limit = 0;
+  }
   ObjectBox initial;
   ObjectPoint anchor{}, correction{};
   std::vector<ObjectPoint> polygon;
@@ -216,9 +259,12 @@ struct RgbTargetTracker::Impl {
     for (int y = 0; y < image.rows; ++y)
       for (int x = 0; x < image.cols; ++x) {
         const auto p = image.at<cv::Vec3b>(y, x);
-        int d = std::abs(int(p[0]) - hue);
-        d = std::min(d, 180 - d);
-        if (d <= 10 && p[1] >= std::max(40, saturation / 2) && p[2] >= 35)
+        if (p[1] < 40 || p[2] < 35)
+          continue;
+        const int d = hue_distance(p[0], hue);
+        const bool shaded = p[2] < shadow_limit && d <= 18 &&
+                            hue_distance(p[0], shadow_hue) <= 10;
+        if (d <= hue_radius || shaded)
           mask.at<uint8_t>(y, x) = 255;
       }
     cv::morphologyEx(mask, mask, cv::MORPH_OPEN, cv::Mat::ones(3, 3, CV_8U));
@@ -248,7 +294,8 @@ struct RgbTargetTracker::Impl {
       cv::Mat intersection;
       cv::bitwise_and(component, prediction, intersection);
       const double overlap = cv::countNonZero(intersection) / expected_area;
-      const double ratio = cv::countNonZero(component) / expected_area;
+      const int area_pixels = cv::countNonZero(component);
+      const double ratio = area_pixels / expected_area;
       const auto m = cv::moments(c);
       if (m.m00 <= 0)
         continue;
@@ -262,6 +309,19 @@ struct RgbTargetTracker::Impl {
       if (overlap < (seed ? .40 : .85) || ratio < (seed ? .40 : .85) ||
           ratio > 1.20 || displacement > (seed ? .25 : .5) ||
           (seed && overlap / ratio < .90))
+        continue;
+      // RETR_EXTERNAL fills holes. Check the actual mask so an interior
+      // occluder or the shadow color alone cannot stand in for the target.
+      int covered = 0, primary = 0;
+      for (int y = r.y; y < r.br().y; ++y)
+        for (int x = r.x; x < r.br().x; ++x) {
+          if (!component.at<uint8_t>(y, x) || !mask.at<uint8_t>(y, x))
+            continue;
+          ++covered;
+          if (hue_distance(image.at<cv::Vec3b>(y, x)[0], hue) <= hue_radius)
+            ++primary;
+        }
+      if (covered < area_pixels * .85 || primary < area_pixels * .60)
         continue;
       result.push_back(
           {c, r, actual,
@@ -617,18 +677,7 @@ RgbTargetState RgbTargetTracker::select(const RgbTargetFrame &f,
                cv::Rect(0, 0, impl_->hsv.cols, impl_->hsv.rows);
     if (roi.area() < 36)
       throw std::runtime_error("目标 RGB 投影过小");
-    std::array<unsigned, 180> bins{};
-    for (int y = roi.y; y < roi.br().y; ++y)
-      for (int x = roi.x; x < roi.br().x; ++x) {
-        auto pixel = impl_->hsv.at<cv::Vec3b>(y, x);
-        if (pixel[1] >= 60 && pixel[2] >= 35 &&
-            impl_->inside_selected_box(f, x, y))
-          ++bins[pixel[0]];
-      }
-    impl_->hue = int(std::max_element(bins.begin(), bins.end()) - bins.begin());
-    impl_->saturation = 80;
-    if (bins[impl_->hue] < 12)
-      throw std::runtime_error("目标缺少可稳定跟踪的颜色");
+    impl_->learn_color(f, roi);
     auto found = impl_->candidates(impl_->hsv, expected, true);
     // A looser AABB silhouette is never sufficient evidence by itself:
     // require depth-supported membership in this exact selected 3D box.

@@ -54,6 +54,28 @@ int main(int argc, char **argv) {
   for (int x = 0; x < 10; ++x)
     for (int y = 0; y < 10; ++y) points.push_back({x * .006, y * .006, -.15});
   assert(detect_objects(points, config).status == "no_table");
+  // A clipped arm, thin raised connector and a single outlying top return
+  // must not enlarge either box on the organized production path.
+  ObjectGrid grid{80, 60, {}, {}};
+  points.clear();
+  for (int y = 0; y < 60; ++y)
+    for (int x = 0; x < 80; ++x) {
+      double z = -.15;
+      if (x < 10 && y > 16 && y < 35) z = .05;
+      if (((x >= 20 && x < 32) || (x >= 48 && x < 60)) && y >= 20 && y < 32) z = -.10;
+      if (x == 25 && y == 25) z += .009;
+      if (x >= 32 && x < 48 && y == 25) z = -.10;
+      grid.indices.push_back(static_cast<int>(points.size()));
+      points.push_back({(x - 40) * .006, (y - 30) * .006, z});
+    }
+  for (const auto &options : {config, cpu_config}) {
+    const auto boxes = detect_objects(points, options, &grid);
+    assert(boxes.status == "ok" && boxes.items.size() == 2);
+    for (const auto &box : boxes.items) {
+      assert(box.size[0] < .085 && box.size[1] < .075);
+      assert(std::abs(box.center[2] + .10) < .001);
+    }
+  }
   // A vertical wall must not be accepted as a table.
   points.clear();
   for (int y = -30; y < 30; ++y)

@@ -2658,8 +2658,16 @@ class BridgeNode : public rclcpp::Node {
     for (int i = 0; i < 9; ++i) k_src[i] = info->k[static_cast<size_t>(i)];
     const auto k = easy_debug_bridge::scale_intrinsics(
         k_src, rgb->width, rgb->height, preview.width, preview.height);
-    // Overlap depth detection with RGB preparation. Never wait for detection
-    // while holding a ROS receive, target tracking or publication lock.
+    auto rgb_preview = easy_debug_bridge::downsample_image_nn(
+        rgb->data.data(), rgb->data.size(), rgb->width, rgb->height, rgb->step, rgb->encoding,
+        rgb->is_bigendian, preview.width, preview.height);
+    if (!rgb_preview) {
+      send_rgbd_frame_failure(ws, session, source_frame, "RGBD 降采样失败或不支持的编码", false);
+      return;
+    }
+    auto rgb_ds = std::make_shared<const easy_debug_bridge::DownsampledImage>(std::move(*rgb_preview));
+    // A late detector can retain the matching pair past this frame's deadline.
+    // Never wait while holding a ROS receive, target tracking or publication lock.
     std::future<easy_debug_bridge::ObjectResult> detection;
     std::chrono::steady_clock::time_point detection_deadline;
     if (session->detector) {
@@ -2669,20 +2677,14 @@ class BridgeNode : public rclcpp::Node {
       detection_deadline = std::chrono::steady_clock::now() +
           std::chrono::ceil<std::chrono::steady_clock::duration>(budget);
       detection = session->detector->submit(
-          [depth_ds, k, extrinsics = transform.transform, config = session->object_config] {
+          [depth_ds, rgb_ds, k, extrinsics = transform.transform, config = session->object_config] {
             const auto &t = extrinsics.translation;
             const auto &q = extrinsics.rotation;
+            easy_debug_bridge::ObjectGrid grid;
             const auto points = easy_debug_bridge::object_points(*depth_ds, k, {t.x,t.y,t.z},
-                                                                 {q.x,q.y,q.z,q.w}, config);
-            return easy_debug_bridge::detect_objects(points, config);
+                                                                 {q.x,q.y,q.z,q.w}, config, &grid, rgb_ds.get());
+            return easy_debug_bridge::detect_objects(points, config, &grid);
           });
-    }
-    auto rgb_ds = easy_debug_bridge::downsample_image_nn(
-        rgb->data.data(), rgb->data.size(), rgb->width, rgb->height, rgb->step, rgb->encoding,
-        rgb->is_bigendian, preview.width, preview.height);
-    if (!rgb_ds) {
-      send_rgbd_frame_failure(ws, session, source_frame, "RGBD 降采样失败或不支持的编码", false);
-      return;
     }
     const int64_t diff_ns = easy_debug_bridge::stamp_diff_ns(
         rgb->header.stamp.sec, rgb->header.stamp.nanosec,
@@ -2783,7 +2785,7 @@ class BridgeNode : public rclcpp::Node {
       const auto &translation=transform.transform.translation;const auto &rotation=transform.transform.rotation;
       session->pick_transform.position={translation.x,translation.y,translation.z};session->pick_transform.orientation={rotation.x,rotation.y,rotation.z,rotation.w};
       auto &seed=session->pick_rgb_frame;
-      seed.rgb=std::make_shared<easy_debug_bridge::DownsampledImage>(std::move(*rgb_ds));
+      seed.rgb=rgb_ds;
       seed.depth=depth->header.frame_id==source_frame ? depth_ds : nullptr;
       seed.k=k;seed.distortion=info->d;seed.distortion_model=info->distortion_model;
       seed.source_frame=source_frame;seed.target_frame=session->target_frame;seed.subscription=session->subscription_id;

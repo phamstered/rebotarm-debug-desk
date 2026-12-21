@@ -3,8 +3,62 @@
 
 #include "easy_debug_bridge/object_detection.hpp"
 #include "easy_debug_bridge/object_worker.hpp"
+#include "easy_debug_bridge/object_surface.hpp"
 using namespace easy_debug_bridge;
+static void test_surfaces() {
+  constexpr int w = 64, h = 40;
+  DownsampledImage depth{w, h, w * 2, "16UC1", 0, {}}, color{w, h, w * 3, "bgr8", 0, {}};
+  depth.data.resize(w * h * 2);
+  color.data.assign(w * h * 3, 200);
+  auto patch = [&](int x0, int y0, int width, int height, int mm, uint8_t blue = 200) {
+    for (int y = y0; y < y0 + height; ++y)
+      for (int x = x0; x < x0 + width; ++x) {
+        int i = y * w + x;
+        depth.data[i * 2] = mm & 255;
+        depth.data[i * 2 + 1] = mm >> 8;
+        color.data[i * 3] = blue;
+      }
+  };
+  ObjectConfig config;
+  ObjectGrid grid;
+  auto observe = [&] {
+    auto points = object_points(depth, {100, 0, 32, 0, 100, 20, 0, 0, 1}, {0, 0, .5},
+                                {1, 0, 0, 0}, config, &grid, &color);
+    return tabletop_surfaces(grid, points, {0, 0, 1, 0}, config);
+  };
+  patch(0, 0, w, h, 500);
+  patch(0, 8, 14, 12, 250);        // A clipped near-camera finger.
+  patch(20, 5, 1, 1, 420);         // Isolated flying pixel.
+  patch(26, 3, 20, 1, 453);        // A narrow raised streak.
+  assert(observe().empty());
+  patch(22, 12, 10, 12, 450, 25);
+  patch(45, 12, 10, 12, 450, 25);
+  patch(32, 17, 13, 1, 449);       // A bridge within the Euclidean tolerance.
+  patch(25, 15, 1, 1, 0);          // Missing data cannot be synthesized.
+  auto kept = observe();
+  assert(grid.indices[15 * w + 25] == -1 && grid.colors[12 * w + 22][0] == 25);
+  assert(kept.size() == 239 && std::is_sorted(kept.begin(), kept.end()));
+  assert(std::find(kept.begin(), kept.end(), grid.indices[17 * w + 38]) == kept.end());
+
+  // A colour transition may separate a coherent step from a clipped
+  // neighbour even when the two have indistinguishable depth.
+  patch(0, 0, w, h, 500);
+  patch(0, 12, 35, 10, 450);
+  assert(observe().empty());
+  patch(25, 12, 10, 10, 450, 25);
+  assert(observe().size() == 100);
+  // Small but well-defined steps on an untextured surface still qualify.
+  patch(0, 0, w, h, 500);
+  patch(20, 10, 12, 12, 485);
+  color.encoding = "mono8";
+  assert(observe().size() == 144 && grid.colors.empty());
+  patch(16, 6, 20, 20, 0);
+  patch(20, 10, 12, 12, 445);
+  assert(observe().empty());  // No evidence of the surrounding table.
+}
+
 int main() {
+  test_surfaces();
   {
     using Clock = std::chrono::steady_clock;
     ObjectWorker detector;

@@ -1,7 +1,7 @@
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 
-#include "easy_debug_bridge/object_detection.hpp"
+#include "easy_debug_bridge/object_surface.hpp"
 #ifdef EASY_DEBUG_HAS_OBJECT_CUDA
 #include "easy_debug_bridge/object_clusters_cuda.hpp"
 #endif
@@ -91,8 +91,10 @@ static bool cuda_groups(const pcl::PointCloud<pcl::PointXYZ> &above, const Objec
   return true;
 }
 #endif
-ObjectResult detect_objects(const std::vector<ObjectPoint> &points, const ObjectConfig &c) {
+ObjectResult detect_objects(const std::vector<ObjectPoint> &points, const ObjectConfig &c,
+                            const ObjectGrid *grid) {
 #ifndef EASY_DEBUG_HAS_PCL
+  (void)grid;
   (void)points;
   (void)c;
   return {"error", "Bridge built without PCL", {}};
@@ -138,6 +140,15 @@ ObjectResult detect_objects(const std::vector<ObjectPoint> &points, const Object
   if (normal < .99 || normal > 1.01 || p[2] / normal < std::cos(c.plane_angle_deg * 3.141592653589793 / 180.))
     return {"no_table", "桌面法向无效", {}};
   auto above = Cloud::Ptr(new Cloud);
+  if (grid) {
+    const auto indices = tabletop_surfaces(*grid, points, {p[0], p[1], p[2], p[3]}, c);
+    if (indices.empty()) return {"empty", "未发现分离的桌面物体", {}};
+    auto surfaces = Cloud::Ptr(new Cloud);
+    surfaces->reserve(indices.size());
+    for (int i : indices) surfaces->push_back((*input)[i]);
+    voxel.setInputCloud(surfaces);
+    voxel.filter(*cloud);
+  }
   above->reserve(cloud->size());
   for (const auto &point : *cloud) {
     double height = p[0] * point.x + p[1] * point.y + p[2] * point.z + p[3];
@@ -161,6 +172,15 @@ ObjectResult detect_objects(const std::vector<ObjectPoint> &points, const Object
   }
   for (const auto &group : groups) {
     pcl::getMinMax3D(*above, group.indices, low, high);
+    if (grid && group.indices.size() >= 50) {
+      // An isolated depth outlier must not determine the grasp surface.
+      std::vector<float> elevations;
+      elevations.reserve(group.indices.size());
+      for (int i : group.indices) elevations.push_back((*above)[i].z);
+      auto top = elevations.end() - 1 - elevations.size() / 50;
+      std::nth_element(elevations.begin(), top, elevations.end());
+      high[2] = *top;
+    }
     ObjectBox box;
     box.center = {(low[0] + high[0]) / 2., (low[1] + high[1]) / 2., (low[2] + high[2]) / 2.};
     box.size = {std::max(c.voxel_m, double(high[0] - low[0])), std::max(c.voxel_m, double(high[1] - low[1])),
