@@ -1,6 +1,24 @@
 import { moveTcpPose, type TcpTargetPose } from "./tcpPoseInteractionLogic";
 import type { JogStep, JogArrival, JogAxis } from "./types";
 import { TRAJECTORY_FEEDBACK_MAX_AGE_MS } from "./trajectoryLogic";
+import { ARM_JOINT_NAMES } from "./positionLogic";
+
+// Mirror the Bridge's arm start check. The gripper has separate feedback and units.
+export const JOG_ARM_START_RAD_S = 0.05;
+export const JOG_STABLE_MS = 200;
+export const JOG_SAMPLE_GAP_MS = 250;
+export function jogArmSpeed(state: { name?: string[]; position?: number[]; velocity?: number[] } | null) {
+  const { name, position, velocity } = state ?? {};
+  if (!Array.isArray(name) || !Array.isArray(position) || !Array.isArray(velocity) ||
+      name.length !== position.length || name.length !== velocity.length || new Set(name).size !== name.length) return;
+  let speed = 0;
+  for (const joint of ARM_JOINT_NAMES) {
+    const index = name.indexOf(joint);
+    if (index < 0 || !Number.isFinite(position[index]) || !Number.isFinite(velocity[index])) return;
+    speed = Math.max(speed, Math.abs(velocity[index]));
+  }
+  return speed;
+}
 
 export const linearAxes = ["x", "y", "z"] as const;
 export const rotationAxes = ["roll", "pitch", "yaw"] as const;

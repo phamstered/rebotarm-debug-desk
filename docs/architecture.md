@@ -153,6 +153,8 @@ All Pose requests use plan-only and the existing shared ExecuteTrajectory/cancel
 
 Robot View jog commands use the same position motion session, cancellation, lease and MoveIt execution path. The desktop computes a full pose or a single calibrated finger target and sends the signed step and planning budget. The Bridge checks the increment against its own start feedback and the planned endpoint, then reports a command-scoped measurement after settling. Local XYZ bounds apply only to requested endpoints. No new ROS or firmware interfaces are required.
 
+AI View distinguishes an operator's workspace acknowledgement from permission to dispatch the next jog. A short velocity veto suspends input while the desktop verifies the existing JointState stream by joint name and monotonic receive time. Only advancing samples contribute to the 200 ms window. The desktop neither queues clicks nor retries rejected requests. A one-second idle wait revokes the acknowledgement. This check supplements the Bridge's independent start, pre-execution and completion checks.
+
 ## Navigation and Motion workspace
 
 Topics (`dashboard` remains its persisted identifier) owns the topic list, Graph,

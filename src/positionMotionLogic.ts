@@ -26,6 +26,8 @@ export type PositionMotionControls = {
   homePositions: number[];
   gripper?: { supported: boolean; available: boolean; message: string; lower: number; upper: number; position?: number; fresh: boolean };
   reason: string;
+  /** Only an explicit start-speed veto from position_motion_info. Still blocks dispatch. */
+  armSettling?: boolean;
   busy: boolean;
   armed: boolean;
   setArmed(value: boolean): void;
@@ -69,7 +71,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
     setLogs((value) => [...value, entry].slice(-5000));
   }, [logContext]);
   const [state, setState] = useState<PositionMotionState>(idle);
-  const initialInfo = { trajectoryDrive: undefined as TrajectoryDriveStatus | undefined, available: false, message: "等待 MoveIt 状态", home: [] as number[], busy: false, jog: false, tcpPose: false, jointRotation: false, jointTargets: false, duration: false, group: false, capture: false, durationMessage: "", gripper: { supported: false, available: false, message: "当前 Bridge 不支持夹爪，请更新 Bridge", lower: 0, upper: 0, position: undefined as number | undefined, fresh: false } };
+  const initialInfo = { trajectoryDrive: undefined as TrajectoryDriveStatus | undefined, available: false, armSettling: false, message: "等待 MoveIt 状态", home: [] as number[], busy: false, jog: false, tcpPose: false, jointRotation: false, jointTargets: false, duration: false, group: false, capture: false, durationMessage: "", gripper: { supported: false, available: false, message: "当前 Bridge 不支持夹爪，请更新 Bridge", lower: 0, upper: 0, position: undefined as number | undefined, fresh: false } };
   const [info, setInfo] = useState(initialInfo);
   const [armed, setArmed] = useState(false);
   const generation = useRef(0);
@@ -177,7 +179,8 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
           setInfo((value) => ({ ...value, gripper: { ...value.gripper, available: liveFresh() && value.gripper.available, fresh: liveFresh(), position: liveFresh() ? livePosition : undefined, message: liveFresh() ? value.gripper.message : "夹爪反馈已过期" } }));
         }, remaining);
         const home = Array.isArray(reply.home_positions) && reply.home_positions.length === 6 && reply.home_positions.every(Number.isFinite) ? reply.home_positions : [];
-        setInfo({ trajectoryDrive, available: reply.available === true, message: reply.message || "", home, busy: reply.busy === true,
+        setInfo({ trajectoryDrive, available: reply.available === true, message: reply.message || (reply.available === true ? "" : "运动状态未确认"), home, busy: reply.busy === true,
+          armSettling: reply.available === false && reply.message === "机械臂尚未停稳",
           jog: reply.jog_supported === true, tcpPose: reply.tcp_pose_supported === true, jointRotation: reply.joint_rotation_supported === true, jointTargets: reply.joint_targets_supported === true, duration: reply.motion_duration_supported === true, group: reply.motion_group_supported === true, capture: reply.motion_capture_supported === true, durationMessage: reply.motion_duration_message || "",
           gripper: { supported: reply.gripper_supported === true && reply.gripper_joint_name === GRIPPER_JOINT_NAME,
             available: reply.gripper_supported === true && reply.gripper_joint_name === GRIPPER_JOINT_NAME && reply.gripper_available === true && gripperFresh &&
@@ -198,7 +201,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
           const message = String(e instanceof Error ? e.message : e);
           if (message !== pollError) recordLog("connection", `规划状态查询失败：${message}`, "error");
           pollError = message;
-          setInfo((value) => ({ ...value, trajectoryDrive: value.trajectoryDrive ? { ...value.trajectoryDrive, fresh: false, ready: false } : undefined, available: false, message, gripper: { ...value.gripper, available: false, fresh: false, position: undefined } }));
+          setInfo((value) => ({ ...value, trajectoryDrive: value.trajectoryDrive ? { ...value.trajectoryDrive, fresh: false, ready: false } : undefined, available: false, armSettling: false, message, gripper: { ...value.gripper, available: false, fresh: false, position: undefined } }));
         }
       } finally { polling = false; }
     };
@@ -400,6 +403,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
   return {
     trajectoryDrive: info.trajectoryDrive, logs, recordLog, state, homePositions: info.home, gripper: info.gripper, armed, setArmed,
     busy: positionMotionBusy(state.phase) || info.busy,
+    armSettling: connected && !localBlock && info.armSettling,
     reason: !connected ? "请先连接 Jetson" : localBlock || (!info.available ? info.message : ""),
     jointRotationReason: !connected ? "请先连接 Jetson" : localBlock || (!info.available ? info.message : "") ||
       (!info.jointRotation ? "当前 Bridge 不支持单关节旋转，请更新 Bridge" : ""),

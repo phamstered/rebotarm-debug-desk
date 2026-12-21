@@ -437,7 +437,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   const [poseToSave, setPoseToSave] = useState<PositionDraft | null>(null);
   const [poseSaveError, setPoseSaveError] = useState("");
   const [urdf, setUrdf] = useState("");
-  const [jointState, setJointState] = useState<{ name?: string[]; position?: number[] } | null>(null);
+  const [jointState, setJointState] = useState<{ name?: string[]; position?: number[]; velocity?: number[] } | null>(null);
   const [rgbdColorMode, setRgbdColorMode] = useState<RgbdColorMode>("rgb");
 
   const [hardwareStatus, setHardwareStatus] = useState<HardwareStatus | null>(null);
@@ -892,8 +892,10 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           return next;
         });
         if (message.topic === profile.urdfTopic && typeof message.data === "string") setUrdf(message.data);
-        if (message.topic === profile.jointStateTopic && message.data && typeof message.data === "object") {
-          setJointState(message.data as { name?: string[]; position?: number[] });
+        if (message.topic === profile.jointStateTopic) {
+          // Never pair the previous velocity with the receive time of a malformed sample.
+          setJointState(message.data && typeof message.data === "object"
+            ? message.data as { name?: string[]; position?: number[]; velocity?: number[] } : null);
         }
         if (message.topic === profile.statusTopic && message.data && typeof message.data === "object") {
           setHardwareStatus(message.data as HardwareStatus);
@@ -2072,8 +2074,14 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           <IconButton icon="layout" label="重置布局" type="button" className="toolbar-action" onClick={resetWorkspaceLayout} title={appPage === "motion" ? "恢复 Motion 默认布局，保留当前 Tab 与编辑内容" : "恢复面板尺寸并展开全部面板"} />
         </div>
 </>;
+  const aiView = motionTab === "robot" && robotMode === "ai";
+  const aiJog = aiView && positionMotion.state.jog && positionMotionBusy(positionMotion.state.phase);
+  const aiSettling = aiView && positionMotion.armSettling;
+  const motionProgress = aiJog ? "点动进行中" : aiSettling ? "等待停稳" : "";
   const motionWarning = typeof faultCode === "number" && faultCode !== 0 ? `硬件故障 ${faultCode}` : agentError || (!rosReady ? "ROS 反馈未就绪" : "") ||
-    (!controllerStatusFresh(rosControl) ? "Controller 状态待确认" : "") || positionMotion.reason || captureError ||
+    (!controllerStatusFresh(rosControl) ? "Controller 状态待确认" : "") ||
+    (aiJog && positionMotion.state.phase === "stop_failed" ? "停止未确认" : "") ||
+    (!aiSettling && positionMotion.reason) || captureError ||
     (clockSync.state !== "synchronized" ? `时钟：${clockSync.message || clockSync.state}` : "");
 
 
@@ -2325,7 +2333,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       {(!hostedPage || hostedPage === "motion") && <MotionPage compact focusMode={motionFocus}
         robotMode={robotMode} onRobotModeChange={setRobotMode}
         onToggleFocus={() => motionTab === "robot" ? setRobotMode("normal") : setOtherMotionFocus(v => !v)} connection={connectionPanel}
-        connectionLabel={<span className={motionWarning ? "motion-health-warning" : "motion-health-ready"}>● {profile.name || profile.host} · {motionWarning || "就绪"}</span>}
+        connectionLabel={<span className={motionWarning ? "motion-health-warning" : motionProgress ? undefined : "motion-health-ready"}>● {profile.name || profile.host} · {motionWarning || motionProgress || "就绪"}</span>}
         tools={workspaceTools} indicators={<>{!liveUpdates && <span className="motion-active-indicator">显示已暂停</span>}{rosbagStatus?.recording && <ActionButton className="motion-recording-indicator" disabled={!!toolbarBusy} onClick={() => void toggleRosbagRecording()}>● 录制中 · 停止</ActionButton>}{toolbarNotice && <TerminalLink source="System">查看操作结果</TerminalLink>}</>}
         resetVersion={motionLayoutReset} visible={appPage === "motion"} active={appPage === "motion" && windowVisible} tab={motionTab} onTabChange={setMotionTab}
         controllersOpen={motionControllersOpen} onToggleControllers={() => setMotionControllersOpen((current) => !current)}

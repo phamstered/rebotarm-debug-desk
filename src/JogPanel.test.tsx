@@ -4,7 +4,7 @@ import { useState } from "react";
 import { JogPanel } from "./JogPanel";
 import { MotionControlPanel } from "./MotionControlPanel";
 import type { PositionMotionControls } from "./positionMotionLogic";
-import { jogTarget, jogFresh, jogFinger, parseJogArrival, jogStepValue } from "./jogLogic";
+import { jogArmSpeed, jogTarget, jogFresh, jogFinger, parseJogArrival, jogStepValue } from "./jogLogic";
 import { parseKinematics } from "./kinematicsLogic";
 import type { JogStep } from "./types";
 import * as trajectory from "./trajectoryLogic";
@@ -50,7 +50,7 @@ function fixture(aiCameraIssue?: string) {
       message: "",
     },
   };
-  const at = performance.now();
+  let at = performance.now(), speed: number | undefined = 0;
   function Panel({ measured = pose, camera = aiCameraIssue }: { measured?: typeof pose; camera?: string }) {
     const [armed, setArmed] = useState(false);
     return (
@@ -61,6 +61,7 @@ function fixture(aiCameraIssue?: string) {
         pose={measured}
         model={model}
         jointAt={at}
+        armSpeed={speed}
         controllerAt={at}
         tcpLink="gripper_link"
         controller={{ name: "arm", topic: "/arm/joint_trajectory", jointNames: names }}
@@ -69,7 +70,14 @@ function fixture(aiCameraIssue?: string) {
     );
   }
   const view = render(<Panel />);
-  return { motion, executeJog, cancel, refresh: (measured = pose, camera = aiCameraIssue) => view.rerender(<Panel measured={measured} camera={camera} />) };
+  const refresh = (measured = pose, camera = aiCameraIssue) => view.rerender(<Panel measured={measured} camera={camera} />);
+  const feedback = (value: number | undefined, ms = 100, measured = pose) => {
+    act(() => vi.advanceTimersByTime(ms));
+    at = performance.now();
+    speed = value;
+    refresh(measured);
+  };
+  return { motion, executeJog, cancel, refresh, feedback };
 }
 afterEach(() => {
   vi.restoreAllMocks();
@@ -77,8 +85,124 @@ afterEach(() => {
   localStorage.clear();
 });
 describe("快速点动", () => {
+  it("reads signed six-axis speeds by name, independently of the gripper", () => {
+    const sample = { name: ["gripper_finger_left_joint", ...names.slice().reverse()],
+      position: Array(7).fill(0), velocity: [1, 0, 0, -.052, 0, .03, 0] };
+    expect(jogArmSpeed(sample)).toBe(.052);
+    expect(jogArmSpeed({ ...sample, name: ["other", ...names.slice(1), "other2"] })).toBeUndefined();
+    expect(jogArmSpeed({ ...sample, name: ["joint1", ...names] })).toBeUndefined();
+    expect(jogArmSpeed({ ...sample, velocity: [0] })).toBeUndefined();
+    expect(jogArmSpeed({ ...sample, velocity: [0, NaN, 0, 0, 0, 0, 0] })).toBeUndefined();
+    expect(jogArmSpeed({ ...sample, position: [0, 0, 0, 0, 0, 0, Infinity] })).toBeUndefined();
+  });
+  it("keeps an existing AI confirmation during settling and requires a new click on fresh feedback", () => {
+    vi.useFakeTimers();
+    const { motion, executeJog, feedback, refresh } = fixture("");
+    vi.spyOn(trajectory, "planTrajectory").mockReturnValue({
+      plan: { positionError: 0, orientationError: 0 } as trajectory.TrajectoryPlan,
+    });
+    feedback(0);
+    feedback(0);
+    click(safety());
+    motion.busy = true;
+    motion.state = { commandId: "one", label: "X+", phase: "executing", message: "", jog: step };
+    motion.reason = "机械臂尚未停稳";
+    motion.armSettling = true;
+    feedback(.2);
+    expect(btn(/停止点动/)).toBeEnabled();
+    motion.busy = false;
+    motion.state = { ...motion.state, phase: "succeeded" };
+    feedback(0);
+    expect(safety()).toBeChecked();
+    expect(btn(/↑ 前/)).toBeDisabled();
+    motion.reason = "";
+    motion.armSettling = false;
+    feedback(.051);
+    click(btn(/↑ 前/));
+    click(btn(/闭合/));
+    expect(executeJog).not.toHaveBeenCalled();
+    feedback(.05);
+    act(() => vi.advanceTimersByTime(200));
+    refresh(); // Redrawing the same feedback cannot establish a stop.
+    expect(btn(/↑ 前/)).toBeDisabled();
+    feedback(0, 10);
+    expect(btn(/↑ 前/)).toBeDisabled();
+    feedback(0);
+    const latest = { ...pose, position: [.26, 0, .1] as typeof pose.position };
+    feedback(0, 100, latest);
+    expect(safety()).toBeChecked();
+    expect(executeJog).not.toHaveBeenCalled();
+    click(btn(/↑ 前/));
+    expect(executeJog).toHaveBeenCalledTimes(1);
+    expect(executeJog.mock.calls[0][2].position[0]).toBeCloseTo(.261);
+  });
+  it("blocks an inter-poll speed spike and sample gap without replaying clicks or counting stale samples", () => {
+    vi.useFakeTimers();
+    const { motion, feedback, refresh, executeJog } = fixture("");
+    feedback(0);
+    feedback(0);
+    click(safety());
+    expect(btn(/闭合/)).toBeEnabled();
+    feedback(.051);
+    expect(btn(/闭合/)).toBeDisabled();
+    expect(safety()).toBeChecked();
+    feedback(0);
+    feedback(0);
+    feedback(0);
+    expect(btn(/闭合/)).toBeEnabled();
+    act(() => vi.advanceTimersByTime(250));
+    expect(btn(/闭合/)).toBeDisabled();
+    expect(safety()).toBeChecked();
+    motion.reason = "机械臂尚未停稳";
+    motion.armSettling = true;
+    feedback(0);
+    motion.reason = "";
+    motion.armSettling = false;
+    refresh();
+    feedback(0);
+    feedback(0);
+    expect(btn(/闭合/)).toBeDisabled();
+    feedback(0);
+    expect(btn(/闭合/)).toBeEnabled();
+    expect(executeJog).not.toHaveBeenCalled();
+  });
+  it.each(["camera", "stale", "fault", "invalid", "unsupported", "prolonged"])(
+    "revokes AI confirmation when settling also encounters %s", (kind) => {
+      vi.useFakeTimers();
+      const { motion, feedback, refresh } = fixture("");
+      feedback(0);
+      feedback(0);
+      click(safety());
+      motion.reason = "机械臂尚未停稳";
+      motion.armSettling = true;
+      feedback(0);
+      expect(safety()).toBeChecked();
+      if (kind === "camera") refresh(pose, "腕部相机画面已过期");
+      if (kind === "stale") act(() => vi.advanceTimersByTime(1001));
+      if (kind === "fault") {
+        motion.reason = "硬件存在故障";
+        motion.armSettling = false;
+        refresh();
+      }
+      if (kind === "invalid") feedback(undefined);
+      if (kind === "unsupported") { motion.jogReason = "点动不可用"; refresh(); }
+      if (kind === "prolonged") for (let i = 0; i < 11; i++) feedback(.07);
+      expect(safety()).not.toBeChecked();
+      motion.reason = "";
+      motion.armSettling = false;
+      motion.jogReason = "";
+      feedback(0);
+      feedback(0);
+      feedback(0);
+      expect(safety()).not.toBeChecked();
+      expect(btn(/↑ 前/)).toBeDisabled();
+    },
+  );
   it("keeps all AI axes visible and uses the step belonging to the clicked axis", () => {
-    const { executeJog, refresh } = fixture("");
+    vi.useFakeTimers();
+    const { executeJog, refresh, feedback } = fixture("");
+    feedback(0);
+    feedback(0);
     vi.spyOn(trajectory, "planTrajectory").mockReturnValue({
       plan: { positionError: 0, orientationError: 0 } as trajectory.TrajectoryPlan,
     });

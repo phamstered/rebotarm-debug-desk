@@ -552,6 +552,8 @@ MoveIt 编译依赖缺失时 info 返回 unavailable，move/cancel 返回明确�
 
 `position_motion_info.jog_supported=true` 时允许在 `position_move` 中附加 `jog`。保留原有命令 ID、`confirmation: "ARMED"`、正数 `motion_duration_s` 和目标。缺少能力时禁用点动。未带 `jog` 的旧请求保持 5 秒规划上限。
 
+AI 模式只把有效的 `position_motion_info` 中 `available=false` 且 `message` 恰为「机械臂尚未停稳」视为短暂的速度等待。此时仍禁止提交。其他错误、查询失败及本地控制阻塞不会被这一分类覆盖。恢复点动同时要求 Bridge 就绪和本地六轴 JointState 连续稳定。该分类仅影响界面，不改变协议字段、执行前复核及终态判定。
+
 ```json
 {"axis":"yaw","frame":"tool","delta":0.08726646259971647,"planning_time_s":5}
 ```
