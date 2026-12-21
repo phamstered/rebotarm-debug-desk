@@ -9,6 +9,7 @@ import { ClockSyncStatus } from "./ClockSyncStatus";
 import { RgbdLivePreview } from "./RgbdLivePreview";
 import type { ClockSyncStatus as ClockStatus } from "./clockSyncLogic";
 import { GRIPPER_JOINT_NAME } from "./positionLogic";
+import { jogArmSpeed } from "./jogLogic";
 import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
@@ -56,7 +57,7 @@ import {
   applyJointState,
 } from "./urdfLogic";
 
-type JointState = { name?: string[]; position?: number[] };
+type JointState = { name?: string[]; position?: number[]; velocity?: number[] };
 
 export type TrajectorySendRequest = { jointNames: string[]; points: TrajectoryPoint[] };
 export type ViewerStatus = { kind: "info" | "success" | "error"; text: string };
@@ -463,6 +464,7 @@ export function UrdfViewer({
     active: active && Boolean(robot) && !overlayError,
     motion: jointMotion, model: model instanceof Error ? null : model, tcpLink: tcp.name,
     pose: actualPose, controller: trajectoryController, jointState, jointAt, controllerAt,
+    armSpeed: ai ? jogArmSpeed(rawJointState) : undefined,
   };
   // A safety acknowledgement is local to the visible operating mode.
   const previousMode = useRef(mode);

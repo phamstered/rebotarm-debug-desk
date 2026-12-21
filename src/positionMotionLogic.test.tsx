@@ -21,6 +21,22 @@ function setup(info: Partial<BridgeEnvelope> = {}) {
   return { ...hook, request, emit: (m: BridgeEnvelope) => act(() => listener(m)) };
 }
 describe("saved MoveIt motion", () => {
+  it("identifies only an explicit Bridge arm wait and still blocks dispatch", async () => {
+    const info = { available: false, message: "机械臂尚未停稳", tcp_pose_supported: true, jog_supported: true };
+    const { result, request, rerender } = setup(info);
+    await waitFor(() => expect(result.current.reason).toBe(info.message));
+    expect(result.current.armSettling).toBe(true);
+    act(() => result.current.setArmed(true));
+    await act(() => result.current.executeJog!({axis:"x",frame:"base",delta:.001,planning_time_s:2}, 2,
+      {frame_id:"base_link",tcp_link:"gripper_link",position:[.1,0,.2],orientation:[0,0,0,1]}));
+    expect(request.mock.calls.some(([m]) => m.op === "position_move")).toBe(false);
+    rerender({ connected: true, profile: "jetson", block: "控制模式操作进行中" });
+    expect(result.current.armSettling).toBe(false);
+    rerender({ connected: true, profile: "jetson", block: "" });
+    info.message = "硬件未处于 TRACK";
+    await waitFor(() => expect(result.current.reason).toBe(info.message));
+    expect(result.current.armSettling).toBe(false);
+  });
   it("requires jog capability and carries matched terminal measurements with the motion lock", async () => {
     const pose = { frame_id:"base_link",tcp_link:"gripper_link",position:[.1,0,.2] as [number,number,number],orientation:[0,0,0,1] as [number,number,number,number] };
     const jog = {axis:"x",frame:"base",delta:.001,planning_time_s:2} as const;

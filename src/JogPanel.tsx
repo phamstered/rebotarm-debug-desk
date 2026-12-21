@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   axisNames,
   displayScale,
+  JOG_ARM_START_RAD_S,
+  JOG_SAMPLE_GAP_MS,
+  JOG_STABLE_MS,
   jogFinger,
   jogFresh,
   jogStepValue,
@@ -30,8 +33,43 @@ type Props = {
   controller: TrajectoryController | null;
   jointState: Parameters<typeof planTrajectory>[0]["jointState"];
   jointAt?: number;
+  armSpeed?: number;
   controllerAt?: number;
 };
+
+/** Only advancing JointState samples can establish readiness. A render or timeout cannot. */
+function useJogStopWindow(enabled: boolean, at: number | undefined, commandId?: string) {
+  const samples = useRef({ start: 0, last: -Infinity, count: 0, commandId });
+  const [ready, setReady] = useState(false);
+  useLayoutEffect(() => {
+    const windowState = samples.current;
+    if (!enabled || at === undefined || !jogFresh(at) || commandId !== windowState.commandId ||
+        at < windowState.last || performance.now() - at >= JOG_SAMPLE_GAP_MS) {
+      windowState.count = 0;
+      windowState.commandId = commandId;
+      if (at !== undefined && Number.isFinite(at)) windowState.last = at;
+      setReady(false);
+      return;
+    }
+    if (at > windowState.last) {
+      if (!windowState.count || at - windowState.last >= JOG_SAMPLE_GAP_MS) {
+        windowState.start = at;
+        windowState.count = 0;
+      }
+      windowState.last = at;
+      windowState.count++;
+    }
+    const stable = windowState.count >= 3 && at - windowState.start >= JOG_STABLE_MS;
+    setReady(stable);
+    if (!stable) return;
+    const timer = window.setTimeout(() => {
+      windowState.count = 0;
+      setReady(false);
+    }, Math.ceil(at + JOG_SAMPLE_GAP_MS - performance.now()));
+    return () => window.clearTimeout(timer);
+  }, [enabled, at, commandId]);
+  return enabled && ready;
+}
 const presets = ["1", "5", "10"];
 function useStep(key: string) {
   const [value, setValue] = useWorkspacePreference<string>("jog-" + key, "1");
@@ -130,6 +168,7 @@ export function JogPanel({
   controller,
   jointState,
   jointAt,
+  armSpeed,
   controllerAt,
 }: Props) {
   const [rotation, setRotation] = useState(false),
@@ -160,15 +199,18 @@ export function JogPanel({
       return () => window.clearTimeout(timer);
     }
   }, [jointAt, controllerAt]);
-  function unavailable() {
+  // A temporary start-speed veto cannot mask another reason to revoke confirmation.
+  const settling = ai && motion?.armSettling === true;
+  function safetyBlock() {
     if (aiCameraIssue) return aiCameraIssue;
     if (ai && aiCameraExpiresAt !== undefined && performance.now() >= aiCameraExpiresAt) return "腕部相机画面已过期";
     return !active
       ? "请先加载机械臂模型"
       : !motion
         ? "等待运动控制"
-        : motion.reason ||
+        : (!settling && motion.reason) ||
           motion.jogReason ||
+          (ai && !Number.isFinite(armSpeed) ? "等待有效的六轴位置和速度反馈" : "") ||
           (!motion.executeJog
             ? "请更新 Bridge"
             : !controller?.jointNames?.length
@@ -177,8 +219,18 @@ export function JogPanel({
                 ? "关节或控制器反馈已过期"
                 : controller.readinessError || "");
   }
+  const fault = safetyBlock();
+  const stable = useJogStopWindow(
+    ai && !busy && !fault && !settling && armSpeed !== undefined && armSpeed <= JOG_ARM_START_RAD_S,
+    jointAt, current?.commandId,
+  );
+  const waiting = ai && !busy && !fault && !stable;
+  function unavailable() {
+    const gap = ai && jointAt !== undefined && performance.now() - jointAt >= JOG_SAMPLE_GAP_MS;
+    return safetyBlock() || (waiting || gap ? "等待机械臂停稳 · 暂停点动" : motion?.reason || "");
+  }
   const block = unavailable();
-  const resetArming = !active || !motion?.armed || (!busy && !!block) || !!aiCameraIssue;
+  const resetArming = !active || !motion?.armed || (!busy && !!fault) || !!aiCameraIssue;
   const setArmed = motion?.setArmed;
   useEffect(() => {
     if (resetArming) {
@@ -186,6 +238,15 @@ export function JogPanel({
       if (ai && confirmed) setArmed?.(false);
     }
   }, [resetArming, ai, confirmed, setArmed]);
+  // Bound the acknowledgement across short idle transients, never across prolonged motion.
+  useEffect(() => {
+    if (!armed || !waiting) return;
+    const timer = window.setTimeout(() => {
+      setConfirmed(false);
+      setArmed?.(false);
+    }, TRAJECTORY_FEEDBACK_MAX_AGE_MS);
+    return () => window.clearTimeout(timer);
+  }, [armed, waiting, setArmed]);
   useEffect(() => {
     if (!running || (!active && !ai)) return;
     const stop = (e: KeyboardEvent) => {
