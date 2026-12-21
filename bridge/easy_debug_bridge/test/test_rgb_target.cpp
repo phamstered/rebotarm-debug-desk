@@ -105,8 +105,80 @@ RgbTargetFrame oblique_frame(int tick) {
   }
   f.rgb=rgb;f.depth=d;return f;
 }
+// The shaded side occupies 7 of 43 columns. Its hue fluctuates around the
+// bright face's hue cutoff despite stable depth and a stationary silhouette.
+RgbTargetFrame shaded_frame(int tick, int side_blue, int side_width = 7) {
+  auto f = frame(tick);
+  auto rgb = std::make_shared<DownsampledImage>(*f.rgb);
+  for (int y = 99; y <= 141; ++y)
+    for (int x = 139; x <= 181; ++x) {
+      auto *p = rgb->data.data() + (y * 320 + x) * 3;
+      const bool side = x < 139 + side_width;
+      p[0] = side ? 56 : 154;
+      p[1] = side ? 112 : 230;
+      p[2] = side ? side_blue : 215;
+    }
+  f.rgb = rgb;
+  return f;
+}
+void test_shaded_side() {
+  RgbTargetTracker t;
+  const auto start = t.select(shaded_frame(0, 84), box(), {});
+  assert(start.mode == "confirming" && start.roi[2] == 43);
+  for (int tick = 1; tick < 10; ++tick) {
+    t.update(shaded_frame(tick, tick % 2 ? 77 : 84));
+    const auto s = t.snapshot();
+    assert(s.target_id == start.target_id && s.roi == start.roi);
+    assert(s.confidence > .9 && s.identity_valid == (tick >= 2));
+  }
+  // A similar dark object cannot match using the secondary color alone.
+  t.update(shaded_frame(10, 77, 43));
+  assert(t.snapshot().mode == "uncertain");
+  // A new selection must not inherit a previously learned shadow.
+  t.select(shaded_frame(0, 84, 0), box(), {});
+  t.update(shaded_frame(1, 77));
+  assert(t.snapshot().mode == "uncertain");
+  // Occlusion entirely inside the outline still invalidates the identity.
+  confirmed(t);
+  auto f = frame(3);
+  auto rgb = std::make_shared<DownsampledImage>(*f.rgb);
+  for (int y = 110; y < 130; ++y)
+    for (int x = 150; x < 170; ++x)
+      std::fill_n(rgb->data.begin() + (y * 320 + x) * 3, 3, 30);
+  f.rgb = rgb;
+  t.update(f);
+  assert(t.snapshot().mode == "uncertain" && !t.snapshot().metric_ready);
+}
+// Similar orange at the side has no supporting depth. A concentrated,
+// depth-supported top must stay distinct, but an exact colour merge is unsafe.
+void test_uniform_face() {
+  const auto orange = [](int tick, bool merged) {
+    auto f = frame(tick);
+    auto rgb = std::make_shared<DownsampledImage>(*f.rgb);
+    for (int y = 99; y <= 141; ++y)
+      for (int x = 123; x <= 181; ++x) {
+        auto *p = rgb->data.data() + (y * 320 + x) * 3;
+        const bool side = x < 139 && !merged;
+        p[0] = side ? 177 : 255;
+        p[1] = side ? 71 : 180;
+        p[2] = 5;
+      }
+    f.rgb = rgb;
+    return f;
+  };
+  RgbTargetTracker t;
+  const auto start = t.select(orange(0, false), box(), {});
+  assert(start.mode == "confirming" && start.roi[0] == 139 && start.roi[2] == 43);
+  t.update(orange(1, false));
+  t.update(orange(2, false));
+  assert(t.snapshot().identity_valid && t.snapshot().mode == "rgbd");
+  t.update(orange(3, true));
+  assert(t.snapshot().mode == "uncertain");
+}
 int main() {
   assert(rgb_target_supported());
+  test_shaded_side();
+  test_uniform_face();
   RgbTargetTracker t;
   auto oblique_box=box();
   oblique_box.size[0]=oblique_box.size[1]=.05*(std::cos(.52)+std::sin(.52));

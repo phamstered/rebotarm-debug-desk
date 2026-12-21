@@ -14,7 +14,7 @@ macOS 上的 ROS 2 Humble 调试与受控操作控制台（Tauri + React + Three
 
 可选的 [Robot Runtime 与 Gateway](docs/architecture.md#jetson-runtime) 支持 Jetson 独立运行任务和感知。桌面可核验任务、监督已安装的动作组，在 Robot View 查看[同帧三维框](docs/runtime-perception.md)。普通 RGBD 可选用 [QUIC Datagram 预览](docs/quic.md)，默认关闭。SSH/WebSocket 继续承载控制和回执。
 
-兼容模式的 Robot View 支持桌面物体几何检测和同帧三维框，带框预览最高 30 Hz。Jetson 安装 `libpcl-dev` 后重新构建 Bridge 即可启用检测。具备 CUDA 编译环境时可用 GPU 加速欧式聚类，无法使用 GPU 时回退到 CPU。点击确认后的物体可生成俯抓候选，分段视觉 Pick 执行默认因未标定而禁用。使用限制和 ROI 配置见[基础功能](docs/basic-features.md#桌面物体三维框几何检测)。Runtime Gateway 从独立感知节点接收检测结果，带框预览仍最高 10 Hz。
+兼容模式的 Robot View 结合对齐深度和同帧颜色边界检测桌面物体，带框预览最高 30 Hz。可[只读录制腕部 RGBD 场景](docs/record-wrist-rgbd.md)供离线复测。Jetson 安装 `libpcl-dev` 后重新构建 Bridge 即可启用检测。具备 CUDA 编译环境时可用 GPU 加速欧式聚类，无法使用 GPU 时回退到 CPU。点击确认后的物体可生成俯抓候选，分段视觉 Pick 执行默认因未标定而禁用。使用限制和 ROI 配置见[基础功能](docs/basic-features.md#桌面物体三维框几何检测)。Runtime Gateway 从独立感知节点接收检测结果，带框预览仍最高 10 Hz。
 
 Motor 页支持独立 MIT / POS_VEL 驱动选择与读回确认。旧 MIT 接口保持兼容；POS_VEL 需配套 V2 Bridge、ROS 消息与已验证的固件能力，默认未通过台架验证的轴不会开放。界面一次点击执行目标后后台仍周期续发，停止以真实反馈核验。见 [电机控制](docs/basic-features.md#_6-mit-pos-vel-电机控制) 与 [V2 协议](docs/protocol.md#motor-v2-能力、模式事务与-pos-vel)。
 

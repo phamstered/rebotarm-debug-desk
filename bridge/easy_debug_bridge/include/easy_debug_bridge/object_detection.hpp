@@ -26,10 +26,18 @@ struct ObjectResult {
   std::vector<ObjectBox> items;
   ClusterBackend backend = ClusterBackend::None;
 };
+// Index the valid projected points by sampled pixel. Missing / cropped depth
+// stays missing so gaps never become artificial edges against the table.
+struct ObjectGrid {
+  size_t width = 0, height = 0;
+  std::vector<int> indices;
+  std::vector<std::array<uint8_t, 3>> colors;
+};
 // Same preview pixels, optical intrinsics and timestamped TF as the displayed cloud.
 inline std::vector<ObjectPoint> object_points(const DownsampledImage &depth, const std::array<double, 9> &k,
                                               const ObjectPoint &t, const std::array<double, 4> &q,
-                                              const ObjectConfig &config) {
+                                              const ObjectConfig &config, ObjectGrid *grid = nullptr,
+                                              const DownsampledImage *rgb = nullptr) {
   if (!(k[0] > 0 && k[4] > 0) || !std::isfinite(k[0]) || !std::isfinite(k[4]) || !std::isfinite(k[2]) ||
       !std::isfinite(k[5]))
     throw std::runtime_error("Invalid camera intrinsics");
@@ -49,6 +57,23 @@ inline std::vector<ObjectPoint> object_points(const DownsampledImage &depth, con
   std::vector<ObjectPoint> points;
   const uint32_t stride =
       std::max(1u, static_cast<uint32_t>(std::ceil(std::sqrt(double(depth.width) * depth.height / 30000.))));
+  if (grid) {
+    grid->width = (size_t(depth.width) + stride - 1) / stride;
+    grid->height = (size_t(depth.height) + stride - 1) / stride;
+    grid->indices.assign(grid->width * grid->height, -1);
+    grid->colors.clear();
+    // Channel ordering is immaterial to the symmetric colour difference.
+    if (rgb && rgb->width == depth.width && rgb->height == depth.height &&
+        bytes_per_pixel(rgb->encoding) == 3 && rgb->step >= size_t(rgb->width) * 3 &&
+        rgb->data.size() >= size_t(rgb->step) * rgb->height) {
+      grid->colors.reserve(grid->indices.size());
+      for (uint32_t v = 0; v < rgb->height; v += stride)
+        for (uint32_t u = 0; u < rgb->width; u += stride) {
+          const auto *p = rgb->data.data() + size_t(v) * rgb->step + size_t(u) * 3;
+          grid->colors.push_back({p[0], p[1], p[2]});
+        }
+    }
+  }
   points.reserve(std::min<size_t>(30000, size_t(depth.width) * depth.height / stride / stride));
   for (uint32_t v = 0; v < depth.height; v += stride)
     for (uint32_t u = 0; u < depth.width; u += stride) {
@@ -72,7 +97,9 @@ inline std::vector<ObjectPoint> object_points(const DownsampledImage &depth, con
                         p[2] + q[3] * cross[2] + q[0] * cross[1] - q[1] * cross[0] + t[2]};
       bool inside = true;
       for (int a = 0; a < 3; ++a) inside &= world[a] >= config.roi_min[a] && world[a] <= config.roi_max[a];
-      if (inside) points.push_back(world);
+      if (!inside) continue;
+      if (grid) grid->indices[(v / stride) * grid->width + u / stride] = static_cast<int>(points.size());
+      points.push_back(world);
     }
   return points;
 }
@@ -199,7 +226,8 @@ class ObjectTracker {
     items = std::move(visible);
   }
 };
-ObjectResult detect_objects(const std::vector<ObjectPoint> &points, const ObjectConfig &config);
+ObjectResult detect_objects(const std::vector<ObjectPoint> &points, const ObjectConfig &config,
+                            const ObjectGrid *grid = nullptr);
 inline std::string object_result_json(const ObjectResult &result, uint64_t frame_seq) {
   std::ostringstream out;
   out << "{\"status\":" << position_json_quote(result.status)
