@@ -1,7 +1,7 @@
 #include <cassert>
 #include <iostream>
 
-#include "easy_debug_bridge/object_detection.hpp"
+#include "easy_debug_bridge/fastsam_objects.hpp"
 #include "easy_debug_bridge/object_worker.hpp"
 #include "easy_debug_bridge/object_surface.hpp"
 using namespace easy_debug_bridge;
@@ -57,7 +57,77 @@ static void test_surfaces() {
   assert(observe().empty());  // No evidence of the surrounding table.
 }
 
+static void test_fastsam_objects() {
+  // Two adjacent raised patches have no depth step between them. Only
+  // the instance masks separate them. A duplicate proposal must not add a box.
+  const int w = 48, h = 36;
+  ObjectGrid grid{w, h, {}, {}};
+  std::vector<ObjectPoint> points;
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      grid.indices.push_back(int(points.size()));
+      points.push_back({x * .006, y * .006, x >= 12 && x < 32 && y >= 10 && y < 20 ? .05 : 0.});
+    }
+  }
+  FastSamMask a{.95f, 12, 10, 10, 10, std::vector<uint8_t>(100, 1)};
+  auto b = a;
+  b.x += 10;
+  const ObjectConfig cfg;
+  auto observe = [&](std::vector<FastSamMask> masks) {
+    return fastsam_objects(masks, w, h, grid, points, {0, 0, 1, 0}, cfg);
+  };
+  auto result = observe({a, b, a});
+  assert(result.backend == ClusterBackend::FastSam && result.status == "ok" && result.items.size() == 2);
+  assert(result.items[0].point_count == 100 && result.items[1].point_count == 100);
+  assert(std::abs(result.items[1].center[0] - result.items[0].center[0] - .06) < 1e-6);
+  assert(observe({}).items.empty());
+  auto table = a;
+  table.y = 21;
+  assert(observe({table}).items.empty());
+  auto clipped = a;
+  clipped.y = 0;
+  clipped.height = 20;
+  clipped.pixels.assign(200, 1);
+  assert(observe({clipped}).items.empty());
+  auto bad = a;
+  bad.pixels.pop_back();
+  bool rejected = false;
+  try { observe({bad}); } catch (const std::runtime_error &) { rejected = true; }
+  assert(rejected);
+  // A stray return cannot move the box. Two disjoint equal halves cannot
+  // determine one reliable centre. A mask without depth never emits a box.
+  const int outlier = 14*w + 16;
+  points[outlier][2] = .2;
+  result = observe({a});
+  assert(result.items.size() == 1 && result.items[0].point_count == 99);
+  assert(std::abs(result.items[0].center[2] - .05) < 1e-6);
+  points[outlier][2] = .05;
+  for (int y = 10; y < 20; ++y)
+    grid.indices[y*w + 17] = -1;
+  assert(observe({a}).items.empty());  // 50 vs 40 points is ambiguous.
+  for (int y = 10; y < 20; ++y) grid.indices[y*w + 16] = -1;
+  assert(observe({a}).items.empty());
+  for (int y = 0; y < h; ++y) {
+    for (int x = 0; x < w; ++x) {
+      grid.indices[y*w+x] = y*w+x;
+      points[y*w+x][2] = std::abs(x-24)+std::abs(y-18) <= 10 ? .05 : 0.;
+    }
+  }
+  FastSamMask diamond{.95f,14,8,21,21,{}};
+  for (int y = -10; y <= 10; ++y)
+    for (int x = -10; x <= 10; ++x)
+      diamond.pixels.push_back(std::abs(x)+std::abs(y) <= 10);
+  result = observe({diamond});
+  assert(result.items.size() == 1);
+  for (int i : {0,1}) assert(std::abs(result.items.front().size[i] - .12) < 1e-6);
+  for (auto &v : points) v[2] = .05;
+  assert(observe({diamond}).items.empty());  // Surrounded by raised material.
+  for (auto &i : grid.indices) i = -1;
+  assert(observe({a, b}).items.empty());
+}
+
 int main() {
+  test_fastsam_objects();
   test_surfaces();
   {
     using Clock = std::chrono::steady_clock;

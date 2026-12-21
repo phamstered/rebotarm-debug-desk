@@ -1,17 +1,22 @@
 #pragma once
 #include <stdexcept>
+#include <memory>
 
 #include "easy_debug_bridge/position_motion_core.hpp"
 #include "easy_debug_bridge/rgbd_core.hpp"
 
 namespace easy_debug_bridge {
 using ObjectPoint = std::array<double, 3>;
+struct FastSamSession;
 struct ObjectConfig {
   ObjectPoint roi_min{-.8, -.8, -.5}, roi_max{.8, .8, 1.};
   double voxel_m = .005, plane_distance_m = .005, plane_angle_deg = 15., table_min_z = -.3, table_max_z = .1,
          min_height_m = .01, max_height_m = .3, cluster_tolerance_m = .015, max_extent_m = .35;
   int min_cluster_points = 20;
   bool use_cuda = true;
+  double fastsam_confidence = .85;
+  std::string fastsam_engine;
+  std::shared_ptr<FastSamSession> fastsam;
 };
 ObjectConfig load_object_config(const std::string &path);
 bool object_detection_supported();
@@ -20,7 +25,7 @@ struct ObjectBox {
   ObjectPoint center{}, size{};
   size_t point_count = 0;
 };
-enum class ClusterBackend { None, Pcl, Cuda };
+enum class ClusterBackend { None, Pcl, Cuda, FastSam };
 struct ObjectResult {
   std::string status = "no_table", message;
   std::vector<ObjectBox> items;
@@ -33,6 +38,9 @@ struct ObjectGrid {
   std::vector<int> indices;
   std::vector<std::array<uint8_t, 3>> colors;
 };
+inline uint32_t object_stride(uint32_t width, uint32_t height) {
+  return std::max(1u, static_cast<uint32_t>(std::ceil(std::sqrt(double(width) * height / 30000.))));
+}
 // Same preview pixels, optical intrinsics and timestamped TF as the displayed cloud.
 inline std::vector<ObjectPoint> object_points(const DownsampledImage &depth, const std::array<double, 9> &k,
                                               const ObjectPoint &t, const std::array<double, 4> &q,
@@ -55,8 +63,7 @@ inline std::vector<ObjectPoint> object_points(const DownsampledImage &depth, con
   if (depth.step < size_t(depth.width) * bpp || depth.data.size() < size_t(depth.step) * depth.height)
     throw std::runtime_error("Truncated object depth image");
   std::vector<ObjectPoint> points;
-  const uint32_t stride =
-      std::max(1u, static_cast<uint32_t>(std::ceil(std::sqrt(double(depth.width) * depth.height / 30000.))));
+  const uint32_t stride = object_stride(depth.width, depth.height);
   if (grid) {
     grid->width = (size_t(depth.width) + stride - 1) / stride;
     grid->height = (size_t(depth.height) + stride - 1) / stride;
@@ -227,7 +234,7 @@ class ObjectTracker {
   }
 };
 ObjectResult detect_objects(const std::vector<ObjectPoint> &points, const ObjectConfig &config,
-                            const ObjectGrid *grid = nullptr);
+                            const ObjectGrid *grid = nullptr, const DownsampledImage *rgb = nullptr);
 inline std::string object_result_json(const ObjectResult &result, uint64_t frame_seq) {
   std::ostringstream out;
   out << "{\"status\":" << position_json_quote(result.status)

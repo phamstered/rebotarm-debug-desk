@@ -1,6 +1,10 @@
 #include <boost/property_tree/json_parser.hpp>
 #include <boost/property_tree/ptree.hpp>
 
+#include <cstdlib>
+#include <filesystem>
+#include "easy_debug_bridge/fastsam_engine.hpp"
+#include "easy_debug_bridge/fastsam_objects.hpp"
 #include "easy_debug_bridge/object_surface.hpp"
 #ifdef EASY_DEBUG_HAS_OBJECT_CUDA
 #include "easy_debug_bridge/object_clusters_cuda.hpp"
@@ -49,6 +53,27 @@ ObjectConfig load_object_config(const std::string &path) {
   if (c.min_cluster_points < 5 || c.min_cluster_points > 1000 || c.table_min_z >= c.table_max_z ||
       c.min_height_m >= c.max_height_m)
     throw std::runtime_error("Invalid object config ranges");
+  // Only a locally installed, trusted TensorRT plan can opt in. No model or
+  // path is accepted over the WebSocket.
+  scalar("fastsam_confidence", c.fastsam_confidence, 0., 1.);
+  if (const auto field = tree.get_child_optional("fastsam_engine"); field && !field->empty())
+    throw std::runtime_error("Invalid FastSAM engine path");
+  c.fastsam_engine = tree.get<std::string>("fastsam_engine", "");
+  if (c.fastsam_engine == "auto") {
+    const auto *home = std::getenv("HOME");
+    c.fastsam_engine.clear();
+    if (home && std::filesystem::path(home).is_absolute()) {
+      const auto model = std::filesystem::path(home) / ".local/share/easy_debug_bridge/fastsam-s.engine";
+      if (std::filesystem::exists(model)) c.fastsam_engine = model.string();
+    }
+  }
+  if (!c.fastsam_engine.empty()) {
+    if (!std::filesystem::path(c.fastsam_engine).is_absolute() ||
+        !std::filesystem::is_regular_file(c.fastsam_engine))
+      throw std::runtime_error("FastSAM 引擎须为本机已安装的绝对路径");
+    if (!fastsam_supported()) throw std::runtime_error("此 Bridge 未编译 TensorRT FastSAM 支持");
+    c.fastsam = fastsam_session();
+  }
   return c;
 }
 bool object_detection_supported() {
@@ -92,8 +117,9 @@ static bool cuda_groups(const pcl::PointCloud<pcl::PointXYZ> &above, const Objec
 }
 #endif
 ObjectResult detect_objects(const std::vector<ObjectPoint> &points, const ObjectConfig &c,
-                            const ObjectGrid *grid) {
+                            const ObjectGrid *grid, const DownsampledImage *rgb) {
 #ifndef EASY_DEBUG_HAS_PCL
+  (void)rgb;
   (void)grid;
   (void)points;
   (void)c;
@@ -139,6 +165,11 @@ ObjectResult detect_objects(const std::vector<ObjectPoint> &points, const Object
   const double normal = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
   if (normal < .99 || normal > 1.01 || p[2] / normal < std::cos(c.plane_angle_deg * 3.141592653589793 / 180.))
     return {"no_table", "桌面法向无效", {}};
+  if (!c.fastsam_engine.empty()) {
+    if (!grid || !rgb || !c.fastsam) throw std::runtime_error("FastSAM 需要同帧 RGBD 数据");
+    const auto masks = fastsam_infer(*c.fastsam, c.fastsam_engine, *rgb, float(c.fastsam_confidence));
+    return fastsam_objects(masks, rgb->width, rgb->height, *grid, points, {p[0], p[1], p[2], p[3]}, c);
+  }
   auto above = Cloud::Ptr(new Cloud);
   if (grid) {
     const auto indices = tabletop_surfaces(*grid, points, {p[0], p[1], p[2], p[3]}, c);
