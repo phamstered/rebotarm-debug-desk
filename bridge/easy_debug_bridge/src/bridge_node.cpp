@@ -2683,7 +2683,7 @@ class BridgeNode : public rclcpp::Node {
             easy_debug_bridge::ObjectGrid grid;
             const auto points = easy_debug_bridge::object_points(*depth_ds, k, {t.x,t.y,t.z},
                                                                  {q.x,q.y,q.z,q.w}, config, &grid, rgb_ds.get());
-            return easy_debug_bridge::detect_objects(points, config, &grid);
+            return easy_debug_bridge::detect_objects(points, config, &grid, rgb_ds.get());
           });
     }
     const int64_t diff_ns = easy_debug_bridge::stamp_diff_ns(
@@ -2707,8 +2707,11 @@ class BridgeNode : public rclcpp::Node {
         result = easy_debug_bridge::frame_objects(detection, detection_deadline);
         if (result.backend != easy_debug_bridge::ClusterBackend::None && result.backend != session->last_backend) {
           session->last_backend = result.backend;
-          RCLCPP_INFO(get_logger(), "[RGBD] tabletop clustering backend: %s",
-                      result.backend == easy_debug_bridge::ClusterBackend::Cuda ? "CUDA" : "PCL");
+          if (result.backend == easy_debug_bridge::ClusterBackend::FastSam)
+            RCLCPP_INFO(get_logger(), "[RGBD] FastSAM TensorRT + aligned depth");
+          else
+            RCLCPP_INFO(get_logger(), "[RGBD] tabletop clustering backend: %s",
+                        result.backend == easy_debug_bridge::ClusterBackend::Cuda ? "CUDA" : "PCL");
         }
         session->object_tracker.assign(result.items, oldest_stamp);
         if (result.status == "ok" && result.items.empty()) {

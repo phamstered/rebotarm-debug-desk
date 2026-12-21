@@ -8,9 +8,14 @@ using namespace easy_debug_bridge;
 int main(int argc, char **argv) {
   assert(argc == 2);
   auto config = load_object_config(argv[1]);
+  config.fastsam_engine.clear();  // Exercise geometry regardless of local models.
+  config.fastsam.reset();
   const auto temporary = std::filesystem::temp_directory_path() /
       ("object-config-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json");
-  for (const auto &text : {"{}", "{\"roi_min\":[0,0,0],\"roi_max\":[0,1,1]}",
+  for (const auto &text : {"{}",
+                          R"({"roi_min":[0,0,0],"roi_max":[1,1,1],"fastsam_confidence":1.5})",
+                          R"({"roi_min":[0,0,0],"roi_max":[1,1,1],"fastsam_engine":["bad"]})",
+                          "{\"roi_min\":[0,0,0],\"roi_max\":[1,1,1],\"fastsam_engine\":\"relative.engine\"}", "{\"roi_min\":[0,0,0],\"roi_max\":[0,1,1]}",
                           "{\"roi_min\":[0,0,0],\"roi_max\":[1,1,1],\"voxel_m\":-1}",
                           "{\"roi_min\":[0,0,0],\"roi_max\":[1,1,1],\"min_cluster_points\":0}"}) {
     { std::ofstream output(temporary); output << text; }

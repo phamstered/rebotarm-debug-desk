@@ -1,4 +1,6 @@
 {
+  "fastsam_engine": "auto",
+  "fastsam_confidence": 0.85,
   "roi_min": [-0.8, -0.8, -0.5],
   "roi_max": [0.8, 0.8, 1.0],
   "voxel_m": 0.005,

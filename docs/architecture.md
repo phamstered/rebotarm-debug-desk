@@ -10,6 +10,8 @@ The npm package is `rebotarm-debug-desk`; Tauri `productName` / window title / `
 
 <SystemArchitecture />
 
+兼容 Bridge 的[可选 FastSAM 后端](./fastsam)在现有检测工作线程中运行。Jetson 管理员安装本机 TensorRT 引擎，模型路径只从本地配置解析。客户端不能上传引擎或指定模型文件。订阅和在途任务共享推理上下文，输出沿用同帧 RGBD 消息，推理超时不保留上一帧框。
+
 ## Jetson Runtime
 
 可选部署将感知、任务持有与执行放到 [ROS 2 控制栈](https://github.com/phamstered/rebotarm-ros2-stack/blob/main/docs/runtime.md)。C++ 感知组件读取原始 RGBD、时间、相机内参和采集时刻的 TF，独立追踪三维框。Robot Runtime 处理本机 Action 和远程监督请求，统一记录受理、进度、停止与终态。无 Mac 或网络预览时，本机任务可继续。远程监督任务离开所属页面时请求取消，失联后由 Jetson 的 3 秒租约兜底。
