@@ -1,11 +1,37 @@
-import { cp, mkdtemp, rename, rm, stat } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { cp, mkdtemp, readFile, rename, rm, stat } from "node:fs/promises";
+import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import {
+  assertBridgeBuildIdFresh,
+  generateBridgeBuildId,
+  projectRoot,
+  readBridgeBuildId,
+} from "./generate-bridge-build-id.mjs";
 
 const appName = "Robot Console.app";
-const scriptPath = fileURLToPath(import.meta.url);
-const projectRoot = resolve(dirname(scriptPath), "..");
 const builtApp = join(projectRoot, "src-tauri", "target", "release", "bundle", "macos", appName);
+
+async function verifyBridgeResources(app) {
+  const root = join(app, "Contents", "Resources", "bridge-deploy");
+  const script = "scripts/deploy-bridge.mjs";
+  const bundled = await readFile(join(root, script));
+  if (!bundled.equals(await readFile(join(projectRoot, script)))) {
+    throw new Error(`Bundled ${script} does not match this release`);
+  }
+
+  const expected = await generateBridgeBuildId({ write: false });
+  await assertBridgeBuildIdFresh(expected);
+  const pkg = join(root, "bridge", "easy_debug_bridge");
+  const actual = await readBridgeBuildId(pkg);
+  if (actual !== expected.buildId) {
+    throw new Error(`Bundled Bridge build id mismatch: expected ${expected.buildId}, got ${actual}`);
+  }
+  // The generated header itself is excluded from the source hash.
+  const header = join(pkg, "include", "easy_debug_bridge", "bridge_build_id.hpp");
+  if (await readFile(header, "utf8") !== expected.header) {
+    throw new Error("Bundled bridge_build_id.hpp does not match this release");
+  }
+}
 
 async function exists(path) {
   try {
@@ -34,6 +60,7 @@ export async function installMacApp(source = builtApp, applicationsDir = "/Appli
 
   try {
     await cp(source, stagedApp, { recursive: true, preserveTimestamps: true });
+    await verifyBridgeResources(stagedApp);
     if (await exists(installation)) {
       await rename(installation, previousApp);
       previousMoved = true;

@@ -33,7 +33,9 @@
       "icons/icon.png"
     ],
     "resources": {
-      "../native/build/": "handeye/"
+      "../native/build/": "handeye/",
+      "../scripts/deploy-bridge.mjs": "bridge-deploy/scripts/deploy-bridge.mjs",
+      "../bridge/easy_debug_bridge/": "bridge-deploy/bridge/easy_debug_bridge/"
     },
     "macOS": {
       "signingIdentity": "-"
