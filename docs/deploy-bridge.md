@@ -4,6 +4,14 @@ Bridge 源码在仓库 `bridge/easy_debug_bridge`，依赖 ROS 2 Humble、Boost.
 
 可靠预览的逐帧认证使用 OpenSSL 3。Ubuntu 22.04 构建环境需安装 `libssl-dev`，启用选配 QUIC 时还需要 [MsQuic SDK 与 Zstd](./quic)。
 
+## 在应用内升级
+
+版本不匹配时，点击「升级」会按当前 SSH Profile 调用 `deploy_bridge`，同步、构建并重启 Bridge（`--restart`）。升级不会烧录 STM32，也不会同步 ros2-stack。Mac 需有 Node.js、`ssh` 和 `rsync`。
+
+安装版默认从 `Robot Console.app/Contents/Resources/bridge-deploy/` 读取 `scripts/deploy-bridge.mjs` 和 `bridge/easy_debug_bridge/`，无需保留项目目录。内置资源缺失时应用会提示重新安装，不会搜索当前目录。
+
+`npm run tauri dev` 直接使用项目源码。若显式设置 `REBOTARM_DEBUG_DESK_ROOT`，安装版和开发版都会优先使用该目录中的脚本和源码。请只指定可信且与桌面版本匹配的目录。应用通过 `--local-package` 指定同一根目录下的 Bridge 包，`BRIDGE_DEPLOY_LOCAL` 只影响手动运行的部署脚本。
+
 ## 推荐命令
 
 ```bash
@@ -63,4 +71,4 @@ colcon build --symlink-install --packages-select easy_debug_bridge
 
 桌面端日常拉起 Bridge 仍由连接流程中的 `start_session` 负责；本脚本负责让远端 **install 树**保持最新。
 
-版本不匹配时，桌面端「升级」按钮通过 Tauri `deploy_bridge` 调用本脚本（带 `--restart` 与当前 SSH Profile），不会烧录 STM32、不会同步 ros2-stack。Bridge 身份常量由 `npm run generate:bridge-build-id` 写入 `bridge_build_id.hpp` 与 `src/bridgeVersion.ts`；修改 Bridge 源码后请重新生成并提交。
+Bridge 身份常量由 `npm run generate:bridge-build-id` 写入 `bridge_build_id.hpp` 与 `src/bridgeVersion.ts`。修改 Bridge 源码后请重新生成并提交。

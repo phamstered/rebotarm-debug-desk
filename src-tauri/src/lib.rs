@@ -1196,53 +1196,35 @@ struct DeployBridgeResult {
     message: String,
 }
 
-fn find_project_root() -> Result<PathBuf, String> {
-    if let Ok(root) = std::env::var("REBOTARM_DEBUG_DESK_ROOT") {
-        let path = PathBuf::from(root);
-        if looks_like_project_root(&path) {
-            return Ok(path);
-        }
-        return Err(format!(
-            "REBOTARM_DEBUG_DESK_ROOT 不是有效仓库根目录：{}",
-            path.display()
-        ));
-    }
+const BRIDGE_PACKAGE: &str = "bridge/easy_debug_bridge";
 
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd);
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            candidates.push(parent.to_path_buf());
+fn bridge_deployment_root(
+    override_root: Option<PathBuf>,
+    resources: Option<&Path>,
+) -> Result<PathBuf, String> {
+    // Never search the launch directory: a different checkout could deploy an older Bridge.
+    let (root, hint) = match (override_root, resources) {
+        (Some(path), _) if path.as_os_str().is_empty() => {
+            return Err("REBOTARM_DEBUG_DESK_ROOT 不能为空".into());
         }
-    }
-    candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."));
-
-    for start in candidates {
-        let mut current = start;
-        for _ in 0..10 {
-            if looks_like_project_root(&current) {
-                return Ok(current
-                    .canonicalize()
-                    .unwrap_or(current));
-            }
-            if !current.pop() {
-                break;
-            }
+        (Some(path), _) => (path, "请检查 REBOTARM_DEBUG_DESK_ROOT"),
+        (None, Some(dir)) => (dir.join("bridge-deploy"), "请重新安装完整的 Robot Console"),
+        (None, None) => (PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."), "请检查开发仓库"),
+    };
+    let package = root.join(BRIDGE_PACKAGE);
+    for required in [
+        root.join("scripts/deploy-bridge.mjs"),
+        package.join("package.xml"),
+        package.join("CMakeLists.txt"),
+        package.join("src/bridge_node.cpp"),
+        package.join("include/easy_debug_bridge/bridge_build_id.hpp"),
+    ] {
+        if !required.is_file() {
+            return Err(format!("Bridge 升级资源缺失（{}），{hint}", required.display()));
         }
     }
-    Err(
-        "找不到仓库根目录（需含 scripts/deploy-bridge.mjs 与 bridge/easy_debug_bridge）。请在仓库内运行，或设置 REBOTARM_DEBUG_DESK_ROOT。"
-            .into(),
-    )
-}
-
-fn looks_like_project_root(path: &Path) -> bool {
-    path.join("scripts/deploy-bridge.mjs").is_file()
-        && path
-            .join("bridge/easy_debug_bridge/package.xml")
-            .is_file()
+    root.canonicalize()
+        .map_err(|e| format!("无法读取 Bridge 升级目录（{}）：{e}", root.display()))
 }
 
 fn deploy_bridge_args(profile: &ConnectionProfile) -> Result<Vec<String>, String> {
@@ -1261,6 +1243,8 @@ fn deploy_bridge_args(profile: &ConnectionProfile) -> Result<Vec<String>, String
     }
     let mut args = vec![
         "scripts/deploy-bridge.mjs".into(),
+        "--local-package".into(),
+        BRIDGE_PACKAGE.into(),
         "--host".into(),
         host,
         "--port".into(),
@@ -1299,12 +1283,18 @@ async fn deploy_bridge(
     app: AppHandle,
     profile: ConnectionProfile,
 ) -> Result<DeployBridgeResult, String> {
-    let root = find_project_root()?;
     let args = deploy_bridge_args(&profile)?;
-    let script = root.join(&args[0]);
-    if !script.is_file() {
-        return Err(format!("找不到部署脚本：{}", script.display()));
-    }
+    let override_root = std::env::var_os("REBOTARM_DEBUG_DESK_ROOT").map(PathBuf::from);
+    let resources = if cfg!(debug_assertions) || override_root.is_some() {
+        None
+    } else {
+        Some(
+            app.path()
+                .resource_dir()
+                .map_err(|e| format!("无法定位应用资源目录：{e}"))?,
+        )
+    };
+    let root = bridge_deployment_root(override_root, resources.as_deref())?;
 
     let _ = app.emit(
         "bridge-deploy-progress",
@@ -2205,6 +2195,7 @@ mod tests {
         p.remote_port = 8765;
         p.ros_domain_id = 3;
         let args = deploy_bridge_args(&p).unwrap();
+        assert!(args.windows(2).any(|w| w == ["--local-package", "bridge/easy_debug_bridge"]));
         assert!(args.windows(2).any(|w| w == ["--host", "robot@jetson"]));
         assert!(args.windows(2).any(|w| w == ["--ssh-port", "2222"]));
         assert!(args.windows(2).any(|w| w == ["--identity-file", "/tmp/id_ed25519"]));
@@ -2221,9 +2212,36 @@ mod tests {
 
     #[test]
     fn finds_repo_project_root_from_cargo_manifest() {
-        let root = find_project_root().expect("project root");
+        let root = bridge_deployment_root(None, None).expect("project root");
         assert!(root.join("scripts/deploy-bridge.mjs").is_file());
         assert!(root.join("bridge/easy_debug_bridge/package.xml").is_file());
+    }
+
+    #[test]
+    fn installed_bridge_uses_tauri_resources_instead_of_a_checkout() {
+        // tauri-build stages the configured resources beside the profile's executables.
+        let exe = std::env::current_exe().unwrap();
+        let resources = exe.parent().unwrap().parent().unwrap();
+        let bundled = bridge_deployment_root(None, Some(resources)).unwrap();
+        let checkout = bridge_deployment_root(None, None).unwrap();
+        assert_eq!(bundled, resources.join("bridge-deploy").canonicalize().unwrap());
+        assert_ne!(bundled, checkout);
+        assert_eq!(
+            bridge_deployment_root(Some(checkout.clone()), Some(resources)).unwrap(),
+            checkout
+        );
+    }
+
+    #[test]
+    fn missing_bridge_resources_never_fall_back_to_the_checkout() {
+        let absent = Path::new("Missing Robot Console.app/Contents/Resources");
+        let error = bridge_deployment_root(None, Some(absent)).unwrap_err();
+        assert!(error.contains("请重新安装"));
+        assert!(error.contains("bridge-deploy/scripts/deploy-bridge.mjs"));
+        for invalid in [PathBuf::new(), absent.to_owned()] {
+            let error = bridge_deployment_root(Some(invalid), None).unwrap_err();
+            assert!(error.contains("REBOTARM_DEBUG_DESK_ROOT"));
+        }
     }
 
     #[test]

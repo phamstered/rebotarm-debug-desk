@@ -377,6 +377,8 @@ Jetson、Fast DDS、micro-ROS Agent 和 STM32 属于外部进程/硬件边界，
 
 ## Bridge 升级进度
 
+安装版默认从 `Robot Console.app` 读取配套部署脚本和 Bridge 源码。删除构建目录后仍可升级，Mac 需有 Node.js、`ssh` 和 `rsync`。如提示内置资源缺失，请重新安装完整应用。开发调试和手动指定源码目录见 [Bridge 部署](./deploy-bridge)。
+
 连接页升级 Bridge 时，stdout/stderr 与阶段提示统一进入底部 Terminal 的 `Deploy` 来源；原生进程持续采集，窗口隐藏不暂停。失败后保留构建过程和错误，重试不删除历史。连接页提供日志入口，保留连接阶段和错误操作。远端任务每 10 秒输出该阶段耗时，不表示百分比或完成保证。构建仍使用 colcon `console_direct+`；重启后最多约 10 秒等待 loopback 监听。该流程不启动或切换机械臂控制器。
 
 macOS 已安装应用在升级 Bridge 前按 `NODE_BINARY` → 应用 PATH → Homebrew 常见路径（`/opt/homebrew/bin/node`、`/usr/local/bin/node`）解析 Node，且校验文件存在、为普通文件并有执行权限位。显式覆盖无效时明确报错，不自动换版本；无 Node 时说明已检查的来源。实际 Node 路径显示在部署进度中。仅为部署子进程补齐 Node 所在目录和系统工具 PATH，不修改应用/系统环境，不调用登录 shell。Node 路径包含空格时也作为单个可执行文件传入，部署参数仍使用原有参数数组。
