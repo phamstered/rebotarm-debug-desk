@@ -100,15 +100,18 @@ arm_confirm_disabled() {
 # Read the running launch, never the requested profile or a stale PID file.
 arm_controller_profile() {
     local pid="$1" parent identity domain
+    # This script is part of bash -lc's command line. Do not put the
+    # complete executable or launch search strings in that command line.
+    local launch_prefix="ros2 launch microros_stm32h723_bridge"
     parent=$(ps -p "$pid" -o ppid= | tr -d ' ') || return 1
     [[ "$parent" =~ ^[1-9][0-9]+$ ]] || return 1
     identity=$(arm_owner_identity "$parent") || return 1
     domain=$(arm_controller_domain "$parent") || return 1
     [[ "${domain:-0}" == "${ROS_DOMAIN_ID:-0}" ]] || return 1
     case "$(tail -n 1 <<<"$identity") " in
-        *"ros2 launch microros_stm32h723_bridge trajectory_pos_vel.launch.py "*) echo POS_VEL ;;
-        *"ros2 launch microros_stm32h723_bridge trajectory_mit.launch.py "*) echo MIT ;;
-        *"ros2 launch microros_stm32h723_bridge stm32h723_arm.launch.py "*) echo legacy ;;
+        *"$launch_prefix trajectory_pos_vel.launch.py "*) echo POS_VEL ;;
+        *"$launch_prefix trajectory_mit.launch.py "*) echo MIT ;;
+        *"$launch_prefix stm32h723_arm.launch.py "*) echo legacy ;;
         *) return 1 ;;
     esac
 }
@@ -387,7 +390,7 @@ arm_stop_launch_children() {
         # ros2_control is stopped separately first. Reap only this launcher's
         # RSP, arm spawners and recognized arm command nodes, never arbitrary descendants.
         command=$(tail -n 1 <<<"$identity")
-        if [[ "$command " == *"/controller_manager/ros2_control_node "* || "$command " == *"/activate_pos_vel.py "* ]]; then
+        if [[ "$command " == */[c]ontroller_manager/ros2_control_node" "* || "$command " == *"/activate_pos_vel.py "* ]]; then
             echo "Controller appeared during cleanup; refusing to bypass drain." >&2
             return 1
         fi
@@ -429,7 +432,7 @@ arm_stop_orphans() {
             echo "Cannot verify orphan arm owner $pid; refusing cleanup." >&2
             return 1
         }
-        if [[ "$identity " == *'/controller_manager/ros2_control_node '* ]]; then
+        if [[ "$identity " == */[c]ontroller_manager/ros2_control_node" "* ]]; then
             echo "Controller appeared during cleanup; refusing to bypass drain." >&2
             return 1
         fi

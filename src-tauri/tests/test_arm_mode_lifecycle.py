@@ -236,7 +236,7 @@ class LifecycleTests(unittest.TestCase):
     def test_full_embedded_helper_does_not_match_stack_cleanup_process_patterns(self):
         body = HELPER.read_text() + r'''
             unset -f pgrep
-            for pattern in '/controller_manager/'ros2_control_node '/robot_state_publisher/'robot_state_publisher '/robo_driver/'driver 'ros2 launch microros_stm32h723_bridge 'stm32h723_arm.launch.py; do
+            for pattern in '/controller_manager/'ros2_control_node '/robot_state_publisher/'robot_state_publisher '/robo_driver/'driver 'ros2 launch microros_stm32h723_bridge 'stm32h723_arm.launch.py 'ros2 launch microros_stm32h723_bridge 'trajectory_mit.launch.py 'ros2 launch microros_stm32h723_bridge 'trajectory_pos_vel.launch.py; do
                 for pid in $(pgrep -f "$pattern"); do
                     [[ "$pid" != "$$" ]] || { echo "self matched: $pattern" >&2; exit 44; }
                 done
