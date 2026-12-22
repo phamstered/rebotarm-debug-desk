@@ -33,6 +33,24 @@ class LifecycleTests(unittest.TestCase):
         self.assertIn('service:/microros_stm32h723_hardware/safe_stop', events)
         self.assertNotIn('home:', events)
 
+    def test_launch_exit_requires_new_clean_manager_pid_receipt(self):
+        clean = '[INFO] [ros2_control_node-1]: process has finished cleanly [pid 123]'
+        crash = '[ERROR] [ros2_control_node-1]: process has died [pid 123, exit code -11]'
+        for event, success in [(clean, True), (crash, False), ('', False),
+                               (clean.replace('123', '1234'), False),
+                               (clean.replace('ros2_control_node', 'robot_state_publisher'), False)]:
+            body = f"""
+                echo '{clean}' > "$ROOT/log"
+                exec 8<"$ROOT/log"
+                offset=$(wc -c < "$ROOT/log")
+                echo '{event}' >> "$ROOT/log"
+                arm_check_manager_exit 123 8 "$((offset + 1))"
+            """
+            result, _, _ = self.run_shell(body)
+            self.assertEqual(result.returncode == 0, success, result.stderr)
+            if event == crash:
+                self.assertIn('exit code -11', result.stderr)
+
     def test_manager_drain_must_succeed_and_preserve_identity_before_signal(self):
         mock = r'''
             arm_controller_profile() { echo POS_VEL; }

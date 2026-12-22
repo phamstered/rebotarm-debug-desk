@@ -217,8 +217,29 @@ arm_controller_domain() {
     sed -n 's/^ROS_DOMAIN_ID=//p' <<<"$environment"
 }
 
+# The launch parent reaps ros2_control_node, so this shell cannot use wait
+# to distinguish a successful exit from a crash. Inspect only new launch
+# output in the same opened file, with the specific manager PID.
+arm_check_manager_exit() {
+    local pid="$1" fd="$2" offset="$3" deadline=$((SECONDS + 3)) events
+    while (( SECONDS < deadline )); do
+        events=$(tail -c "+$offset" "/dev/fd/$fd" 2>/dev/null) || break
+        if grep -E "ros2_control_node-[0-9]+.*process has died .*pid $pid," <<<"$events" >&2; then
+            echo "Controller $pid crashed during shutdown; refusing automatic restart." >&2
+            return 1
+        fi
+        if grep -Eq "ros2_control_node-[0-9]+.*process has finished cleanly .*pid $pid\]" <<<"$events"; then
+            echo "Verified clean launch exit of controller $pid."
+            return 0
+        fi
+        sleep .1
+    done
+    echo "Controller $pid disappeared without a clean launch exit receipt; check the trajectory log." >&2
+    return 1
+}
+
 arm_stop_controller() {
-    local pid domain deadline state identity profile
+    local pid domain deadline state identity profile parent exit_log exit_fd offset rc
     local -a recovery_args=()
     if [[ "${1:-}" == recover-reset ]]; then recovery_args=(--recover-reset); fi
     for pid in $(pgrep -f '^/opt/ros/humble/lib/[c]ontroller_manager/ros2_control_node( |$)'); do
@@ -244,6 +265,17 @@ arm_stop_controller() {
             arm_status || return 1
             [[ "$arm_mode" == 3 && "$arm_fault" == 0 ]] || return 1
         fi
+        exit_fd=""
+        if [[ "$profile" != legacy ]]; then
+            parent=$(ps -p "$pid" -o ppid= | tr -d ' ') || parent=""
+            exit_log="$HOME/.cache/robot-console/arm-trajectory.log"
+            if [[ "$parent" =~ ^[1-9][0-9]+$ && -f "$exit_log" && "$exit_log" -ef "/proc/$parent/fd/1" ]]; then
+                exec {exit_fd}<"$exit_log" || return 1
+                [[ "/dev/fd/$exit_fd" -ef "/proc/$parent/fd/1" ]] || return 1
+                offset=$(wc -c <"/dev/fd/$exit_fd") || return 1
+                offset=$((offset + 1))
+            fi
+        fi
         [[ "$(arm_owner_identity "$pid")" == "$identity" && "$(arm_controller_profile "$pid")" == "$profile" ]] || return 1
         domain=$(arm_controller_domain "$pid") || return 1
         [[ "${domain:-0}" == "${ROS_DOMAIN_ID:-0}" ]] || return 1
@@ -260,6 +292,14 @@ arm_stop_controller() {
             fi
             sleep 0.25
         done
+        if [[ -n "$exit_fd" ]]; then
+            rc=0
+            arm_check_manager_exit "$pid" "$exit_fd" "$offset" || rc=$?
+            exec {exit_fd}<&-
+            (( rc == 0 )) || return 1
+        elif [[ "$profile" != legacy ]]; then
+            echo "No matching desktop launch log for $pid; process disappearance checked, exit code unavailable." >&2
+        fi
     done
 }
 
