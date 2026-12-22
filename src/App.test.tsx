@@ -1714,6 +1714,10 @@ describe("App workflow", () => {
       await waitFor(() => expect(doubles.invoke).toHaveBeenCalledWith("start_arm_mode", expect.objectContaining({ mode: "teleop" })));
       await waitFor(() => expect(teleop).toBeEnabled());
       await user.click(stop);
+      const home = within(screen.getByRole("dialog", {name: "确认回零并退出"}));
+      expect(home.getByRole("checkbox")).not.toBeChecked();
+      await user.click(home.getByRole("checkbox"));
+      await user.click(home.getByRole("button", {name: "确认回零并退出"}));
       await waitFor(() => expect(stop).toBeEnabled());
     }
     expect(doubles.invoke.mock.calls.filter(([command, args]) => command === "start_arm_mode" && args.mode === "teleop")).toHaveLength(5);
@@ -2074,7 +2078,10 @@ describe("App workflow", () => {
       expect(doubles.invoke.mock.calls.some(([command,args])=>command==="start_arm_mode"&&args.mode==="teleop")).toBe(false);
       expect(doubles.controllers.mock.calls.every(([message])=>message.refresh===false)).toBe(true);
       await user.click(screen.getByRole("button",{name:"回零并退出控制"}));
-      await waitFor(()=>expect(doubles.invoke).toHaveBeenCalledWith("start_arm_mode",expect.objectContaining({mode:"stop"})));
+      const home = within(screen.getByRole("dialog", {name:"确认回零并退出"}));
+      await user.click(home.getByRole("checkbox"));
+      await user.click(home.getByRole("button", {name:"确认回零并退出"}));
+      await waitFor(()=>expect(doubles.invoke).toHaveBeenCalledWith("start_arm_mode",expect.objectContaining({mode:"stop",supportConfirmed:true})));
     }finally{doubles.connect.mockImplementation(connect);}
   });
   it("permits controlled cold-stack recovery and confirms fresh controllers after native startup",async()=>{

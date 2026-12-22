@@ -45,6 +45,10 @@ class IO:
         if phase == 'stationary' and self.changed:
             self.current['control_epoch'] += 1
 
+    def prepare_services(self, runtime):
+        if self.fail == 'discovery':
+            raise RuntimeError('discovery timeout')
+
     def trigger(self, name):
         self.events.append(name)
         if self.fail == name:
@@ -56,6 +60,50 @@ class IO:
 
 
 class Tests(unittest.TestCase):
+    def test_discovery_failure_or_shutdown_during_discovery_prevents_hold(self):
+        for fail in (True, False):
+            io = IO()
+            if fail:
+                io.fail = 'discovery'
+            else:
+                io.prepare_services = lambda runtime: setattr(io.firmware, 'mode', 3)
+            with self.assertRaisesRegex(RuntimeError, 'discovery'):
+                remote.transition(io, 'prepare', 'MIT', 127, .2)
+            self.assertEqual(io.events, [])
+
+    def test_ambiguous_graph_or_replaced_pid_blocks_each_service_before_submission(self):
+        for name in ('hold_for_switch', 'disable'):
+            for changed in ('pid', 'graph'):
+                io = remote.RosIO.__new__(remote.RosIO)
+                io.pid = 123
+                io.process = ('MIT', 1, 2, 3)
+                calls = []
+                def check_graph(names):
+                    if len(names) != 2:
+                        raise RuntimeError('duplicate node')
+                io.node = SimpleNamespace(get_node_names_and_namespaces=lambda: ['manager', 'plugin', 'plugin'])
+                io.ownership = SimpleNamespace(check_graph=check_graph,
+                    manager_identity=lambda pid: ('MIT', 2, 2, 3) if changed == 'pid' else io.process)
+                io.clients = {name: SimpleNamespace(service_is_ready=lambda: True, call_async=calls.append)}
+                with self.assertRaisesRegex(RuntimeError, 'process changed' if changed == 'pid' else 'duplicate'):
+                    io.trigger(name)
+                self.assertEqual(calls, [])
+
+    def test_session_observer_has_no_mutation_path_or_fallback(self):
+        io = remote.SessionIO.__new__(remote.SessionIO)
+        io.writer = None
+        calls = []
+        def observer(op, *args):
+            calls.append(op)
+            raise RuntimeError('expired')
+        io.request = observer
+        with self.assertRaisesRegex(RuntimeError, 'expired'):
+            io.guard('stationary', 'MIT', 127, .2)
+        with self.assertRaisesRegex(RuntimeError, 'not prepared'):
+            io.trigger('disable')
+        self.assertEqual(calls, [['stationary', 'MIT', 127, .2]])
+
+
     def test_boot_disabled_without_ack_is_rejected_immediately_without_commands(self):
         for phase in ('preflight', 'prepare'):
             for field, value in [('disabled_verified', False), ('last_command_sequence', 0),

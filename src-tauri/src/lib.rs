@@ -674,7 +674,7 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
                  trajectory_drive_manage preflight || exit 1; \
                  arm_progress safe-stop \"保持当前位置，核验静止后执行已确认的模式切换\"; \
                  trajectory_drive_manage prepare || exit 1; \
-                 arm_clean_environment disable || exit 1; \
+                 arm_prepared=1 arm_clean_environment disable || exit 1; \
                  moveit_manage stop || exit 1; \
                  arm_progress startup \"启动受管 Trajectory {drive_name}\"; \
                  arm_rotate_log \"$HOME/.cache/robot-console/arm-trajectory.log\" || exit 1; \
@@ -690,13 +690,17 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
             )
         }
         "status" => format!("{setup}{status_body}"),
-        "stop" | "disable-stop" => format!(
+        "stop" | "disable-stop" | "force-exit" => format!(
             "{setup}{paths}{alive_fn}{stop_fn}\
-             if [ \"{mode}\" = stop ]; then arm_refuse_teaching_transition || exit 1; fi; \
+             if [ \"{mode}\" = stop ]; then arm_refuse_teaching_transition || exit 1; arm_home_confirmed=1; fi; \
              arm_clean_environment {stop_service} || exit 1; \
              moveit_manage stop || exit 1; \
              printf \"OK|0|stopped\\n\"",
-            stop_service = if mode == "disable-stop" { "disable" } else { "safe_stop" },
+            stop_service = match mode {
+                "force-exit" => "disable recover-reset",
+                "disable-stop" => "disable",
+                _ => "safe_stop",
+            },
         ),
         "teleop" => format!(
             "{setup}{paths}{alive_fn}{stop_fn}\
@@ -1486,12 +1490,12 @@ async fn start_arm_mode(window: tauri::Webview, profile: ConnectionProfile, mode
     on_progress: tauri::ipc::Channel<arm_workflow::Progress>,
 ) -> Result<RemoteActionResult, String> {
     session::arm_operation::authorize(window.label())?;
-    if matches!(mode.as_str(), "teaching" | "disable-stop" | "force-exit") && support_confirmed != Some(true) {
+    if matches!(mode.as_str(), "teaching" | "stop" | "disable-stop" | "force-exit") && support_confirmed != Some(true) {
         return Err("请先确认现场支撑机械臂，且夹爪释放无风险".into());
     }
     if mode == "force-exit" {
         if trajectory_drive.is_some() { return Err("强制退出不能携带启动参数".into()); }
-        let remote = arm_mode_remote_command_with_drive(&profile, "disable-stop", None)?;
+        let remote = arm_mode_remote_command_with_drive(&profile, "force-exit", None)?;
         return session::arm_operation::force_exit(app, window.label().into(), &hub, profile, remote, on_progress).await;
     }
     if let Some(request) = trajectory_drive { request.validate(&mode, support_confirmed == Some(true))?; }
@@ -2312,6 +2316,10 @@ __BYID_SEP__\n\
         assert!(!camera.contains("setsid nohup bash \"$ws/scripts/start_arm_teleop.sh\""));
         let stop = arm_mode_remote_command(&profile(""), "stop").unwrap();
         assert!(stop.contains("stop_pg"));
+        for mode in ["stop", "disable-stop", "force-exit"] {
+            let command = arm_mode_remote_command(&profile(""), mode).unwrap();
+            assert_eq!(command.contains("arm_clean_environment disable recover-reset ||"), mode == "force-exit");
+        }
         assert!(arm_mode_remote_command(&profile(""), "delete").is_err());
         let bad = ConnectionProfile {
             bridge_auto_start: None,

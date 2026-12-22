@@ -9,6 +9,94 @@ HELPER = Path(__file__).resolve().parents[1] / "src/arm_mode_lifecycle.sh"
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_managed_home_requires_explicit_confirmation_and_live_pos_vel_parent(self):
+        mock = r'''
+            arm_controller_profile() { echo POS_VEL; }
+            mkdir -p "$arm_tools"; touch "$arm_tools/trajectory_home.py"; chmod +x "$arm_tools/trajectory_home.py"
+            python3() {
+                echo "home:$*" >> "$EVENTS"
+                echo returning > "$ROOT/phase"
+                return "$HOME_RESULT"
+            }
+        '''
+        for confirmed, code in [(0, 0), (1, 0), (1, 124)]:
+            shell = mock + f'arm_home_confirmed={confirmed}; HOME_RESULT={code}; arm_safe_stop safe_stop'
+            result, events, _ = self.run_shell(shell, controller=1, mode=1)
+            self.assertEqual(result.returncode == 0, confirmed == 1 and code == 0, result.stderr)
+            self.assertEqual(events.count('trajectory_home.py --support-confirmed --manager-pid 123'), confirmed)
+            self.assertNotIn('service:', events)
+            self.assertNotIn('signal:', events)
+            if code == 124:
+                self.assertNotIn('stop_rejected', result.stdout)
+        result, events, _ = self.run_shell(mock + 'arm_controller_profile() { echo MIT; }; arm_home_confirmed=1; arm_safe_stop', controller=1, mode=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('service:/microros_stm32h723_hardware/safe_stop', events)
+        self.assertNotIn('home:', events)
+
+    def test_launch_exit_requires_new_clean_manager_pid_receipt(self):
+        clean = '[INFO] [ros2_control_node-1]: process has finished cleanly [pid 123]'
+        crash = '[ERROR] [ros2_control_node-1]: process has died [pid 123, exit code -11]'
+        for event, success in [(clean, True), (crash, False), ('', False),
+                               (clean.replace('123', '1234'), False),
+                               (clean.replace('ros2_control_node', 'robot_state_publisher'), False)]:
+            body = f"""
+                echo '{clean}' > "$ROOT/log"
+                exec 8<"$ROOT/log"
+                offset=$(wc -c < "$ROOT/log")
+                echo '{event}' >> "$ROOT/log"
+                arm_check_manager_exit 123 8 "$((offset + 1))"
+            """
+            result, _, _ = self.run_shell(body)
+            self.assertEqual(result.returncode == 0, success, result.stderr)
+            if event == crash:
+                self.assertIn('exit code -11', result.stderr)
+
+    def test_manager_drain_must_succeed_and_preserve_identity_before_signal(self):
+        mock = r'''
+            arm_controller_profile() { echo POS_VEL; }
+            arm_owner_identity() { if [[ -f "$ROOT/drained" && "$CHANGE" == yes ]]; then echo replaced; else echo fixture; fi; }
+            python3() { echo "drain:$*" >> "$EVENTS"; touch "$ROOT/drained"; return "$DRAIN"; }
+            kill() { [[ "$1" != -0 ]] || return 1; echo "signal:$*" >> "$EVENTS"; }
+        '''
+        for code, changed in [(0, 'no'), (1, 'no'), (124, 'no'), (0, 'yes')]:
+            result, events, _ = self.run_shell(mock + f'DRAIN={code}; CHANGE={changed}; arm_stop_controller', controller=1)
+            success = code == 0 and changed == 'no'
+            self.assertEqual(result.returncode == 0, success, result.stderr)
+            self.assertEqual(events.count('trajectory_shutdown.py --manager-pid 123'), 1)
+            self.assertNotIn('--recover-reset', events)
+            self.assertEqual('signal:-INT 123' in events, success)
+            if success:
+                self.assertLess(events.index('drain:'), events.index('signal:'))
+        result, events, _ = self.run_shell(mock + 'DRAIN=0; CHANGE=no; arm_stop_controller recover-reset', controller=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('trajectory_shutdown.py --manager-pid 123 --recover-reset', events)
+
+    def test_failed_observer_does_not_fall_back_or_duplicate_disable(self):
+        body = r'''
+            mkdir -p "$arm_tools"; touch "$arm_tools/trajectory_session.py"
+            python3() { echo "observer:$*" >> "$EVENTS"; return 1; }
+            arm_status
+        '''
+        result, events, _ = self.run_shell(body)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("trajectory_session.py hardware", events)
+        self.assertNotIn("status:", events)
+        for body in ('arm_prepared=1 arm_safe_stop disable', 'pgrep() { echo 123; echo 456; }; arm_safe_stop'):
+            result, events, _ = self.run_shell(body, mode=1, controller=1)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertNotIn('service:', events)
+
+    def test_managed_fatal_log_never_triggers_planner_or_claims_settled_exit(self):
+        body = r'''
+            echo "[ros2_control_node-1] Motion inhibited: MIT drive admission lost" > "$ROOT/log"
+            echo "selfcheck" >> "$ROOT/log"
+            wait_arm_ready 123 "$ROOT/log" "selfcheck" managed
+        '''
+        result, events, _ = self.run_shell(body, mode=1)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('MIT drive admission lost', result.stderr)
+        self.assertEqual(events, '')
+
     def test_planner_failure_receipt_only_for_normal_failure_and_no_followup(self):
         for code in (0, 1, 124, 137, 143):
             body = '''
@@ -63,6 +151,8 @@ class LifecycleTests(unittest.TestCase):
             (root / "stamp").write_text("0")
             mock = r'''
                 source "$HELPER"
+                arm_tools="$ROOT/tools"
+                arm_controller_profile() { echo legacy; }
                 timeout() { shift; "$@"; }
                 pgrep() { [[ "$CONTROLLER" == 1 ]] && echo 123; }
                 arm_controller_domain() { echo 0; }
@@ -164,7 +254,7 @@ class LifecycleTests(unittest.TestCase):
     def test_full_embedded_helper_does_not_match_stack_cleanup_process_patterns(self):
         body = HELPER.read_text() + r'''
             unset -f pgrep
-            for pattern in '/controller_manager/'ros2_control_node '/robot_state_publisher/'robot_state_publisher '/robo_driver/'driver 'ros2 launch microros_stm32h723_bridge 'stm32h723_arm.launch.py; do
+            for pattern in '/controller_manager/'ros2_control_node '/robot_state_publisher/'robot_state_publisher '/robo_driver/'driver 'ros2 launch microros_stm32h723_bridge 'stm32h723_arm.launch.py 'ros2 launch microros_stm32h723_bridge 'trajectory_mit.launch.py 'ros2 launch microros_stm32h723_bridge 'trajectory_pos_vel.launch.py; do
                 for pid in $(pgrep -f "$pattern"); do
                     [[ "$pid" != "$$" ]] || { echo "self matched: $pattern" >&2; exit 44; }
                 done
