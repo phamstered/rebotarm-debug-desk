@@ -25,9 +25,18 @@ arm_rotate_log() {
     mv -- "$file" "$archive" || return 1
 }
 
+arm_tools="${LEADER_FOLLOWER_WS:-}/install/microros_stm32h723_bridge/lib/microros_stm32h723_bridge"
+arm_read_hardware() {
+    if [[ -f "$arm_tools/trajectory_session.py" ]]; then
+        timeout 5 python3 "$arm_tools/trajectory_session.py" hardware
+    else
+        timeout 5 ros2 topic echo /stm32/status microros_stm32h723_bridge/msg/HardwareStatus --once --no-daemon --qos-reliability best_effort --qos-durability volatile
+    fi
+}
+
 arm_status() {
     local sample
-    sample=$(timeout 5 ros2 topic echo /stm32/status microros_stm32h723_bridge/msg/HardwareStatus --once --no-daemon --qos-reliability best_effort --qos-durability volatile 2>&1) || {
+    sample=$(arm_read_hardware 2>&1) || {
         echo "Cannot read fresh STM32 HardwareStatus: $sample" >&2
         return 1
     }
@@ -88,11 +97,31 @@ arm_confirm_disabled() {
     done
 }
 
+# Read the running launch, never the requested profile or a stale PID file.
+arm_controller_profile() {
+    local pid="$1" parent identity domain
+    parent=$(ps -p "$pid" -o ppid= | tr -d ' ') || return 1
+    [[ "$parent" =~ ^[1-9][0-9]+$ ]] || return 1
+    identity=$(arm_owner_identity "$parent") || return 1
+    domain=$(arm_controller_domain "$parent") || return 1
+    [[ "${domain:-0}" == "${ROS_DOMAIN_ID:-0}" ]] || return 1
+    case "$(tail -n 1 <<<"$identity") " in
+        *"ros2 launch microros_stm32h723_bridge trajectory_pos_vel.launch.py "*) echo POS_VEL ;;
+        *"ros2 launch microros_stm32h723_bridge trajectory_mit.launch.py "*) echo MIT ;;
+        *"ros2 launch microros_stm32h723_bridge stm32h723_arm.launch.py "*) echo legacy ;;
+        *) return 1 ;;
+    esac
+}
+
 arm_has_controller() {
     local pid domain found=1
+    arm_manager_pid=""
     for pid in $(pgrep -f '^/opt/ros/humble/lib/[c]ontroller_manager/ros2_control_node( |$)'); do
         domain=$(arm_controller_domain "$pid") || return 2
-        [[ "${domain:-0}" != "${ROS_DOMAIN_ID:-0}" ]] || found=0
+        [[ "${domain:-0}" == "${ROS_DOMAIN_ID:-0}" ]] || continue
+        [[ -z "$arm_manager_pid" ]] || return 2
+        arm_manager_pid="$pid"
+        found=0
     done
     return "$found"
 }
@@ -105,6 +134,10 @@ arm_safe_stop() {
         echo "Cannot determine controller ownership; command processes preserved." >&2
         return 1
     fi
+    if [[ "${arm_prepared:-0}" == 1 && ( "$arm_mode" != 3 || "$arm_fault" != 0 ) ]]; then
+        echo "Drive changed after prepare; refusing to repeat DISABLE." >&2
+        return 1
+    fi
     if [[ "$owner" == 0 ]]; then
         # A physical reset can leave the old controller active above a disabled
         # MCU. Do not ask that obsolete session to RETURN and re-enable motors.
@@ -112,6 +145,27 @@ arm_safe_stop() {
             arm_confirm_disabled || return 1
             echo "Firmware is already persistently DISABLE; cleanup will not request RETURN."
             return 0
+        fi
+        if [[ "$service" == safe_stop ]]; then
+            local profile
+            profile=$(arm_controller_profile "$arm_manager_pid") || {
+                echo "Cannot verify controller launch for PID $arm_manager_pid; refusing RETURN." >&2
+                return 1
+            }
+            if [[ "$profile" == POS_VEL ]]; then
+                if [[ "${arm_home_confirmed:-0}" != 1 || ! -x "$arm_tools/trajectory_home.py" ]]; then
+                    echo "POS_VEL requires explicit supported home and the updated trajectory_home.py. No legacy RETURN issued." >&2
+                    printf 'ROBOT_CONSOLE_ARM_RECOVERY={"kind":"stop_rejected","schema_version":1}\n'
+                    return 1
+                fi
+                arm_progress safe-stop "POS_VEL 六轴轨迹回零，核验停稳与关闭回执"
+                timeout 90 python3 "$arm_tools/trajectory_home.py" --support-confirmed --manager-pid "$arm_manager_pid" || {
+                    echo "POS_VEL home not confirmed; preserving controller without retry." >&2
+                    return 1
+                }
+                arm_confirm_disabled || return 1
+                return 0
+            fi
         fi
         # Keep ros2_control alive throughout its existing RETURN -> DISABLE flow.
         response=$(timeout 10 ros2 service call "/microros_stm32h723_hardware/$service" std_srvs/srv/Trigger '{}' 2>&1) || call_status=$?
@@ -161,7 +215,9 @@ arm_controller_domain() {
 }
 
 arm_stop_controller() {
-    local pid domain deadline state identity
+    local pid domain deadline state identity profile
+    local -a recovery_args=()
+    if [[ "${1:-}" == recover-reset ]]; then recovery_args=(--recover-reset); fi
     for pid in $(pgrep -f '^/opt/ros/humble/lib/[c]ontroller_manager/ros2_control_node( |$)'); do
         domain=$(arm_controller_domain "$pid") || return 1
         [[ "${domain:-0}" == "${ROS_DOMAIN_ID:-0}" ]] || continue
@@ -171,7 +227,21 @@ arm_stop_controller() {
             echo "Refusing to stop controller $pid without fault-free DISABLE acknowledgement." >&2
             return 1
         fi
-        [[ "$(arm_owner_identity "$pid")" == "$identity" ]] || return 1
+        profile=$(arm_controller_profile "$pid") || {
+            echo "Unverified controller launch for PID $pid; preserving manager." >&2
+            return 1
+        }
+        if [[ "$profile" != legacy ]]; then
+            arm_progress cleanup "核验关闭回执并卸载 $profile 控制器"
+            [[ "$(arm_owner_identity "$pid")" == "$identity" ]] || return 1
+            timeout 30 python3 "$arm_tools/trajectory_shutdown.py" --manager-pid "$pid" "${recovery_args[@]}" || {
+                echo "Controller drain not confirmed; preserving manager and supervisor." >&2
+                return 1
+            }
+            arm_status || return 1
+            [[ "$arm_mode" == 3 && "$arm_fault" == 0 ]] || return 1
+        fi
+        [[ "$(arm_owner_identity "$pid")" == "$identity" && "$(arm_controller_profile "$pid")" == "$profile" ]] || return 1
         domain=$(arm_controller_domain "$pid") || return 1
         [[ "${domain:-0}" == "${ROS_DOMAIN_ID:-0}" ]] || return 1
         # The script can exit while its separately grouped controller survives.
@@ -235,6 +305,11 @@ wait_arm_ready() {
             arm_progress startup "$stage"
             previous_stage="$stage"
         fi
+        if [[ "${4:-}" == managed ]] && grep -Eq 'Motion inhibited:|(^| )(MIT|POS_VEL) startup stopped:' "$log"; then
+            grep -Em1 'Motion inhibited:|(^| )(MIT|POS_VEL) startup stopped:' "$log" >&2
+            echo "Managed activation failed; preserve ownership until remote exit is confirmed." >&2
+            return 1
+        fi
         if grep -Fq "$marker" "$log"; then
             arm_progress startup "启动脚本自检通过，核验下位机命令回执"
             arm_status || return 1
@@ -277,7 +352,7 @@ owns_ros2() {
 # Check only arm command owners in this ROS domain. Unknown/unreadable owners
 # block startup; do not force-kill arbitrary ROS processes to claim cleanliness.
 arm_owner_pattern='^((/usr/bin/python3( -u)? )?(/opt/ros/humble/lib/[c]ontroller_manager/ros2_control_node|/[^ ]*/joint_state_relay/(relay_node|leader_driver)|/[^ ]*/[r]obo_driver/driver)|bash [^ ]*/scripts/start_arm_teleop.sh|/usr/bin/python3 /opt/ros/humble/bin/ros2 launch (microros_stm32h723_bridge (stm32h723_arm|trajectory_mit|trajectory_pos_vel)[.]launch[.]py|joint_state_relay relay_to_microros_arm.launch.py))( |$)'
-arm_launch_child_pattern='^(/opt/ros/humble/lib/[r]obot_state_publisher/robot_state_publisher|((/usr/bin/)?python3 )?/[^ ]*/microros_stm32h723_bridge/stm32_state_republisher[.]py|(/usr/bin/python3 )?/opt/ros/humble/lib/[c]ontroller_manager/spawner (joint_state_broadcaster|gravity_compensation_controller|joint4_calibration_controller|arm_trajectory_controller|arm_teleop_controller|gripper_teleop_controller|gripper_trajectory_controller|vla_position_controller))( |$)'
+arm_launch_child_pattern='^(/opt/ros/humble/lib/[r]obot_state_publisher/robot_state_publisher|((/usr/bin/)?python3 )?/[^ ]*/microros_stm32h723_bridge/(stm32_state_republisher|activate_pos_vel)[.]py|(/usr/bin/python3 )?/opt/ros/humble/lib/[c]ontroller_manager/spawner (joint_state_broadcaster|gravity_compensation_controller|joint4_calibration_controller|arm_trajectory_controller|arm_teleop_controller|gripper_teleop_controller|gripper_trajectory_controller|vla_position_controller))( |$)'
 
 arm_owner_identity() {
     local command owner started
@@ -312,6 +387,10 @@ arm_stop_launch_children() {
         # ros2_control is stopped separately first. Reap only this launcher's
         # RSP, arm spawners and recognized arm command nodes, never arbitrary descendants.
         command=$(tail -n 1 <<<"$identity")
+        if [[ "$command " == *"/controller_manager/ros2_control_node "* || "$command " == *"/activate_pos_vel.py "* ]]; then
+            echo "Controller appeared during cleanup; refusing to bypass drain." >&2
+            return 1
+        fi
         if [[ ! "$command" =~ $arm_launch_child_pattern && ! "$command" =~ $arm_owner_pattern ]]; then
             echo "Unknown live child $child of arm launch $parent; refusing cleanup." >&2
             return 1
@@ -350,6 +429,10 @@ arm_stop_orphans() {
             echo "Cannot verify orphan arm owner $pid; refusing cleanup." >&2
             return 1
         }
+        if [[ "$identity " == *'/controller_manager/ros2_control_node '* ]]; then
+            echo "Controller appeared during cleanup; refusing to bypass drain." >&2
+            return 1
+        fi
         if [[ "$identity" == *'/opt/ros/humble/bin/ros2 launch '* ]]; then
             arm_stop_launch_children "$pid" "$identity" || return 1
         fi
@@ -416,7 +499,11 @@ arm_clean_environment() {
     echo "[mode] safe stop and confirm DISABLE"
     arm_safe_stop "$service" || return 1
     arm_progress cleanup "清理旧控制器进程"
-    arm_stop_controller || return 1
+    if [[ "$service" == disable && "${2:-}" == recover-reset ]]; then
+        arm_stop_controller recover-reset || return 1
+    else
+        arm_stop_controller || return 1
+    fi
     echo "[mode] cleaning previous arm supervisors"
     stop_pg "$teleop_pid_file" "start_arm_teleop" || return 1
     stop_pg "$traj_pid_file" "start_arm_teleop" || return 1

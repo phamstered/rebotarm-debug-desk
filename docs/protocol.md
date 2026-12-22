@@ -987,6 +987,10 @@ plugin 状态查询和独立 MCU 回读都必须晚于该会话首次保持请�
 旧非受管直接轨迹的 `output_disabled` 终态保持兼容。显式用户 DISABLE 可将受管任务转为输出关闭核验，独立读回与旧轨迹消费/停稳检查通过后返回 `output_disabled`；取消与租约过期不能触发此转换。
 
 
+桌面原生 `start_arm_mode` 的 `mode="stop"` 要求 `supportConfirmed=true`。用户逐次确认回零路径与支撑。受管 POS_VEL 调用 Jetson 上的 `trajectory_home.py --support-confirmed --manager-pid <PID>`，仅对当前手臂 JTC 提交目标。MIT 保留原有 RETURN。预设切换与显式回零使用不同入口。两种受管预设在收到关闭证明后均由 `trajectory_shutdown.py --manager-pid <PID>` 复核会话并有序卸载。未确认不会自动重复提交。该流程沿用原有 Bridge 和 MCU 消息。
+
+只有已确认支撑的 `mode="force-exit"` 允许传入 `trajectory_shutdown.py --recover-reset`。该选项仅用于新固件已连续证明全局关闭、旧非零启动标识不同且插件已禁止运动并报告未就绪的恢复。在线切换的写服务在 HOLD 和 DISABLE 前都要复核进程启动时间、受管 launch、域和节点唯一性。缺失验证脚本将拒绝在线切换。
+
 桌面原生 `start_arm_mode` 在 `mode="trajectory"` 时接受可选
 `trajectoryDrive:{mode:"MIT"|"POS_VEL",speedLimit:number}`，并要求 `supportConfirmed=true`。
 未知字段、非有限/非正速度、其他模式携带此选项会被拒绝。省略选项保持旧调用兼容；页面新入口发送显式选项。

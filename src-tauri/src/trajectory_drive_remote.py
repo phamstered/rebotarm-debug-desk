@@ -7,6 +7,9 @@ import argparse
 import importlib.util
 import json
 import math
+import os
+from pathlib import Path
+from types import SimpleNamespace
 import subprocess
 import sys
 import time
@@ -88,6 +91,17 @@ def transition(io, phase, drive, mask, speed):
         io.guard('preflight', drive, mask, speed)
         return None
     original = check_current(io, status)
+    if phase == 'prepare':
+        # Establish both clients before reading the identity that authorizes
+        # the mutation. Discovery can outlast the validity of a status sample.
+        io.prepare_services(original)
+        status = io.status()
+        target_capability(status, drive, mask, speed)
+        if status.mode == 3:
+            raise RuntimeError('drive stopped during discovery; no mutation submitted')
+        current = check_current(io, status)
+        if any(current.get(key) != original.get(key) for key in (*IDENTITY, 'manager_pid')):
+            raise RuntimeError('drive identity changed during discovery; no command sent')
     if phase == 'preflight':
         return None
     if phase != 'prepare':
@@ -95,7 +109,7 @@ def transition(io, phase, drive, mask, speed):
     io.trigger('hold_for_switch')
     io.guard('stationary', original['drive_mode'], original['joint_mask'], original['motor_speed_limit'])
     current = check_current(io, io.status())
-    if any(current[key] != original[key] for key in IDENTITY) or current.get('hold_for_switch') is not True:
+    if any(current.get(key) != original.get(key) for key in (*IDENTITY, 'manager_pid')) or current.get('hold_for_switch') is not True:
         raise RuntimeError('drive identity changed while stopping; output state preserved')
     # This is the sole output-off action, authorized by explicit mode-switch
     # confirmation and independent stationary proof. No exception handler retries it.
@@ -106,24 +120,24 @@ def transition(io, phase, drive, mask, speed):
 
 
 class RosIO:
-    def __init__(self):
+    def __init__(self, *, services_only=False):
         import rclpy
-        from rclpy.qos import QoSProfile, ReliabilityPolicy
         from std_srvs.srv import Trigger
-        from microros_stm32h723_bridge.msg import MotorControlStatus
-        from ament_index_python.packages import get_package_prefix
-        from pathlib import Path
         self.ros = rclpy
         self.trigger_type = Trigger
-        self.node = rclpy.create_node('robot_console_trajectory_transition')
+        self.node = rclpy.create_node('robot_console_trajectory_transition', start_parameter_services=False)
+        self.clients = {}
+        if services_only:
+            return
+        from rclpy.qos import QoSProfile, ReliabilityPolicy
+        from microros_stm32h723_bridge.msg import MotorControlStatus
+        from ament_index_python.packages import get_package_prefix
         self.sample = None
         self.sample_at = 0
         self.sample_stamp = 0
         self.received = 0
         path = Path(get_package_prefix('microros_stm32h723_bridge')) / 'lib/microros_stm32h723_bridge/trajectory_drive_guard.py'
-        spec = importlib.util.spec_from_file_location('trajectory_drive_guard', path)
-        self.guard_module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.guard_module)
+        self.guard_module = load_module(path)
         self.status_error = self.guard_module.status_error
         self.runtime_matches = self.guard_module.runtime_matches
         self.node.create_subscription(MotorControlStatus, '/stm32/motor_control_status', self.receive,
@@ -146,11 +160,42 @@ class RosIO:
                 return self.sample
         raise RuntimeError('fresh firmware status unavailable')
 
+    def prepare_services(self, runtime):
+        directory = (Path(os.environ.get('LEADER_FOLLOWER_WS', '')) /
+                     'install/microros_stm32h723_bridge/lib/microros_stm32h723_bridge')
+        if not directory.is_absolute() or not (directory / 'trajectory_shutdown.py').is_file():
+            raise RuntimeError('需先更新 ROS 控制栈以验证运行中的控制器，未发送命令')
+        self.ownership = load_module(directory / 'trajectory_shutdown.py')
+        self.pid = runtime.get('manager_pid')
+        if type(self.pid) is not int or self.pid <= 1:
+            raise RuntimeError('invalid manager PID, no command sent')
+        self.process = self.ownership.manager_identity(self.pid)
+        if self.process[0] != runtime['drive_mode']:
+            raise RuntimeError('managed launch does not match active drive')
+        for name in ('hold_for_switch', 'disable'):
+            self.clients[name] = self.node.create_client(self.trigger_type, '/microros_stm32h723_hardware/' + name)
+        end = time.monotonic() + 5
+        for name, client in self.clients.items():
+            if not client.wait_for_service(timeout_sec=max(0., end - time.monotonic())):
+                raise RuntimeError(name + ' service unavailable before HOLD; no command sent')
+
+        while not self.ownership.check_graph(self.node.get_node_names_and_namespaces(), discovering=True):
+            if not self.ros.ok() or time.monotonic() >= end:
+                raise RuntimeError('managed nodes missing before HOLD; no command sent')
+            self.ros.spin_once(self.node, timeout_sec=.03)
+
+    def verify_owner(self):
+        if self.ownership.manager_identity(self.pid) != self.process:
+            raise RuntimeError('managed process changed; preserving command state')
+        self.ownership.check_graph(self.node.get_node_names_and_namespaces())
+
     def call(self, name):
-        client = self.node.create_client(self.trigger_type, '/microros_stm32h723_hardware/' + name)
+        client = self.clients.get(name) or self.node.create_client(self.trigger_type, '/microros_stm32h723_hardware/' + name)
         try:
-            if not client.wait_for_service(timeout_sec=2):
+            if not (client.service_is_ready() if name in self.clients else client.wait_for_service(timeout_sec=2)):
                 raise RuntimeError(name + ' service unavailable')
+            if name in ('hold_for_switch', 'disable'):
+                self.verify_owner()
             sent = time.monotonic()
             future = client.call_async(self.trigger_type.Request())
             self.ros.spin_until_future_complete(self.node, future, timeout_sec=.5)
@@ -161,7 +206,8 @@ class RosIO:
                 raise RuntimeError(name + ' rejected: ' + reply.message)
             return reply.message
         finally:
-            self.node.destroy_client(client)
+            if name not in self.clients:
+                self.node.destroy_client(client)
 
     def trigger(self, name):
         if name not in ('hold_for_switch', 'disable'):
@@ -191,6 +237,59 @@ class RosIO:
             raise RuntimeError(f'Trajectory {phase} 检查失败：{detail[-3000:]}') from None
 
 
+def load_module(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class SessionIO:
+    """Reuse the Jetson observer across SSH calls. No mutations cross its socket."""
+
+    def __init__(self, directory):
+        self.request = load_module(directory / 'trajectory_session.py').request
+        guard = load_module(directory / 'trajectory_drive_guard.py')
+        self.status_error = guard.status_error
+        self.runtime_matches = guard.runtime_matches
+        self.writer = None
+
+    def status(self):
+        print('Trajectory preflight: reading fresh firmware status', file=sys.stderr, flush=True)
+        return SimpleNamespace(**self.request('motor', 5))
+
+    def runtime(self):
+        value = self.request('runtime', 4)
+        if not isinstance(value, dict):
+            raise RuntimeError('invalid plugin runtime')
+        return value
+
+    def guard(self, phase, drive, mask, speed):
+        started = time.monotonic()
+        try:
+            result = self.request([phase, drive, mask, speed])
+        except Exception as error:
+            raise RuntimeError(f'Trajectory {phase} 检查失败：{error}') from None
+        print(f'{result} elapsed_ms={(time.monotonic()-started)*1000:.0f}', file=sys.stderr, flush=True)
+
+    def prepare_services(self, runtime):
+        if self.writer is None:
+            import rclpy
+            rclpy.init()
+            self.writer = RosIO(services_only=True)
+            self.writer.prepare_services(runtime)
+
+    def trigger(self, name):
+        if self.writer is None:
+            raise RuntimeError('transition services not prepared')
+        self.writer.trigger(name)
+
+    def close(self):
+        if self.writer is not None:
+            self.writer.node.destroy_node()
+            self.writer.ros.shutdown()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('phase', choices=('preflight', 'prepare', 'ready'))
@@ -199,18 +298,30 @@ def main():
     parser.add_argument('--speed', type=float, required=True)
     args = parser.parse_args()
     validate_request(args.drive, args.mask, args.speed)
-    import rclpy
-    rclpy.init()
-    io = None
-    try:
+    # No linear algebra here. Do not start a BLAS pool alongside the 100 Hz writer.
+    os.environ['OPENBLAS_NUM_THREADS'] = '1'
+    directory = (Path(os.environ.get('LEADER_FOLLOWER_WS', '')) /
+                 'install/microros_stm32h723_bridge/lib/microros_stm32h723_bridge')
+    observer = directory.is_absolute() and (directory / 'trajectory_session.py').is_file()
+    if observer:
+        io = SessionIO(directory)
+    else:
+        # Older overlays lack the observer. Never fall back on an RPC failure.
+        import rclpy
+        rclpy.init()
         io = RosIO()
+    started = time.monotonic()
+    try:
         receipt = transition(io, args.phase, args.drive, args.mask, args.speed)
         if receipt:
             print('ROBOT_CONSOLE_TRAJECTORY_RECEIPT=' + json.dumps(receipt, separators=(',', ':')), flush=True)
     finally:
-        if io is not None:
+        print(f'Trajectory {args.phase} elapsed_ms={(time.monotonic()-started)*1000:.0f}', file=sys.stderr, flush=True)
+        if observer:
+            io.close()
+        else:
             io.node.destroy_node()
-        rclpy.shutdown()
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

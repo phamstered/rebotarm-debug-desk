@@ -216,9 +216,10 @@ export function StatusPage({
   const selectTab = (id: StatusZoneId) => { setSelectedTab(id); onClearHighlight?.(); };
   const [confirmTeaching, setConfirmTeaching] = useState(false);
   const [forceExit, setForceExit] = useState(false);
+  const [confirmHome, setConfirmHome] = useState(false);
   const [confirmDisable, setConfirmDisable] = useState(false);
   const [supported, setSupported] = useState(false);
-  useEffect(() => { setConfirmTeaching(false); setConfirmDisable(false); setForceExit(false); setSupported(false); }, [stage, profile.host, profile.rosDomainId, profile.rosSetupScript]);
+  useEffect(() => { setConfirmHome(false); setConfirmTeaching(false); setConfirmDisable(false); setForceExit(false); setSupported(false); }, [stage, profile.host, profile.rosDomainId, profile.rosSetupScript]);
   const controlStopped = Boolean(workflow && workflow.stage === "ready" && !workflow.failed && !workflow.running &&
     hardwareStatus?.mode === 3 && hardwareStatus.fault_code === 0 &&
     (workflow.mode === "stop" || (isExplicitDisable(workflow.mode) && (hardwareStatus.last_command_sequence ?? 0) > 0)));
@@ -393,7 +394,7 @@ export function StatusPage({
                       onClick={() => { setForceExit(true); setSupported(false); setConfirmDisable(true); }}>强制退出并恢复初始状态</ActionButton>
                       <p>用于启动失败后的恢复；关闭输出并清理旧控制环境，不自动回零或重新使能。</p></div>
                     <div><ActionButton type="button" className="status-quick-action stop" disabled={quickActions.find((a) => a.id === "stop")?.disabled}
-                      onClick={() => { if (activeMode === "teaching" || armMode?.teachingRunning) { setForceExit(false); setSupported(false); setConfirmDisable(true); } else onQuickAction?.("stop"); }}>{activeMode === "teaching" || armMode?.teachingRunning ? "支撑并退出示教" : "回零并退出控制"}</ActionButton>
+                      onClick={() => { if (activeMode === "teaching" || armMode?.teachingRunning) { setForceExit(false); setSupported(false); setConfirmDisable(true); } else { setSupported(false); setConfirmHome(true); } }}>{activeMode === "teaching" || armMode?.teachingRunning ? "支撑并退出示教" : "回零并退出控制"}</ActionButton>
                       <p>{activeMode === "teaching" || armMode?.teachingRunning ? "先现场支撑，关闭输出后退出。" : "回零后关闭输出并退出。"}</p></div>
                     <details open={Boolean(sharedTask.task && ["stopping", "uncertain"].includes(sharedTask.task.phase))}><summary>直接关闭输出…</summary>
                       <p>不回零，机械臂与夹爪会失去电机输出；先在现场支撑。</p>
@@ -454,6 +455,20 @@ export function StatusPage({
           <label className="safety-check"><input type="checkbox" checked={supported} onChange={(e) => setSupported(e.target.checked)} />已支撑机械臂与物体，运动区域安全，允许切换为柔顺模式</label></div>
         <footer className="toolbar-modal-actions"><ActionButton onClick={() => setConfirmTeaching(false)}>取消</ActionButton><ActionButton disabled={!supported || Boolean(startReason) || targetAction.disabled} onClick={() => { setConfirmTeaching(false); onQuickAction?.("teaching"); }}>确认进入拖动示教</ActionButton></footer>
       </section></div>}
+      {confirmHome && <div className="modal-backdrop">
+        <section className="toolbar-modal" role="dialog" aria-modal="true" aria-label="确认回零并退出">
+          <header className="toolbar-modal-title"><strong>回零并退出控制</strong></header>
+          <div className="toolbar-modal-content">
+            <p>按当前驱动回零。POS_VEL 只移动六轴，MIT 使用固件回零。关闭输出后夹爪可能松开。</p>
+            <label className="safety-check"><input type="checkbox" checked={supported} onChange={e => setSupported(e.target.checked)} />已支撑机械臂，夹爪可释放，回零路径安全</label>
+          </div>
+          <footer className="toolbar-modal-actions">
+            <ActionButton type="button" onClick={() => { setSupported(false); setConfirmHome(false); }}>取消</ActionButton>
+            <ActionButton type="button" disabled={!supported || stage !== "connected" || Boolean(actionBusy) || teachingRunning || quickActions.find(a => a.id === "stop")?.disabled}
+              onClick={() => { setConfirmHome(false); setSupported(false); onQuickAction?.("stop"); }}>确认回零并退出</ActionButton>
+          </footer>
+        </section>
+      </div>}
       {confirmDisable && <div className="modal-backdrop">
         <section className="toolbar-modal" role="dialog" aria-modal="true" aria-label="解除电机输出确认">
           <header className="toolbar-modal-title"><strong>{forceExit ? "强制退出并恢复初始状态" : "解除电机输出并停止"}</strong></header>

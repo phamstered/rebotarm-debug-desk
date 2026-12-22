@@ -1108,7 +1108,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       if (actionGeneration !== connectionGenerationRef.current) return;
       if (!alsoStopArm && !controllerStatusFresh(latestControllers)) throw new Error(latestControllers?.message || "Controller 状态未确认，无法判断 VLA 是否运行");
       if (alsoStopArm) {
-        const stopResult = await armWorkflow.run(forceExit ? "force-exit" : disable ? "disable-stop" : "stop", disable);
+        const stopResult = await armWorkflow.run(forceExit ? "force-exit" : disable ? "disable-stop" : "stop", true);
         if (actionGeneration !== connectionGenerationRef.current) return;
         if (!stopResult.ok) throw new Error(`${stopResult.message}：${stopResult.detail || stopResult.exitCode}`);
         // Explicit shutdown already reports the native verification result in ArmModeWorkflow.

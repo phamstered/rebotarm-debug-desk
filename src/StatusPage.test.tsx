@@ -564,6 +564,11 @@ it.each(["MIT", "POS_VEL"])("requires normal Teleop exit before applying the sel
   expect(screen.getByRole("button", {name: "启动 / 重建 Trajectory…"})).toBeDisabled();
   expect(action).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", {name: "回零并退出控制"}));
+  const dialog = within(screen.getByRole("dialog", {name:"确认回零并退出"}));
+  expect(dialog.getByRole("button", {name:"确认回零并退出"})).toBeDisabled();
+  expect(action).not.toHaveBeenCalled();
+  await user.click(dialog.getByRole("checkbox"));
+  await user.click(dialog.getByRole("button", {name:"确认回零并退出"}));
   expect(action).toHaveBeenCalledExactlyOnceWith("stop");
 
   view.rerender(<StatusPage {...props} armMode={baseProps.armMode}
