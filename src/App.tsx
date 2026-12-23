@@ -2085,6 +2085,11 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   const aiJog = aiView && positionMotion.state.jog && positionMotionBusy(positionMotion.state.phase);
   const aiSettling = aiView && positionMotion.armSettling;
   const motionProgress = aiJog ? "点动进行中" : aiSettling ? "等待停稳" : "";
+  const cancelOwnedMotion = positionMotionBusy(positionMotion.state.phase) && positionMotion.state.commandId
+    ? <ActionButton type="button" className="toolbar-action danger motion-cancel-action"
+        title={`${positionMotion.state.label || "运动任务"} · ${positionMotion.state.phase} · ${positionMotion.state.message}`}
+        onClick={() => void positionMotion.cancel()}>取消运动</ActionButton>
+    : null;
   const motionWarning = typeof faultCode === "number" && faultCode !== 0 ? `硬件故障 ${faultCode}` : agentError || (!rosReady ? "ROS 反馈未就绪" : "") ||
     (!controllerStatusFresh(rosControl) ? "Controller 状态待确认" : "") ||
     (aiJog && positionMotion.state.phase === "stop_failed" ? "停止未确认" : "") ||
@@ -2109,16 +2114,10 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       />}
       {!hostedPage && appPage !== "motion" && !navExpanded && <button className="nav-reopen" aria-label="展开主工具栏" onClick={() => setNavExpanded(true)}>›</button>}
       <div className="app-main-column">
-      {!hostedPage && (nativeMain || appPage !== "motion") && <header className="connected-topbar" role="banner" aria-label="已连接工具条">{connectionPanel}</header>}
+      {!hostedPage && (nativeMain || appPage !== "motion") && <header className="connected-topbar" role="banner" aria-label="已连接工具条">{connectionPanel}{cancelOwnedMotion}</header>}
       {workspace.error && <div className="native-workspace-error" role="alert">{workspace.error}<IconButton icon="close" label="关闭提示" onClick={workspace.dismissError} /></div>}
       {monitorEditor.error && <div className="native-workspace-error" role="alert">{monitorEditor.error}</div>}
       {hostedPage && stage !== "connected" && error && <div className="native-workspace-error" role="status">{error}</div>}
-      {/* Current motion actions stay available; diagnostic task history lives in Terminal. */}
-      {positionMotion.busy && <div className="global-motion-status" role="status" aria-label="当前运动任务">
-        <span>{positionMotionBusy(positionMotion.state.phase) && positionMotion.state.commandId ? `${positionMotion.state.label || "运动任务"} · ${positionMotion.state.phase} · ${positionMotion.state.message}` : "已有其他会话的运动任务正在执行"}</span>
-        <ActionButton type="button" onClick={() => { if (positionMotion.state.group) setMotionTab("groups"); setAppPage("motion"); }}>返回 Motion</ActionButton>
-        {positionMotionBusy(positionMotion.state.phase) && positionMotion.state.commandId && <ActionButton type="button" onClick={() => void positionMotion.cancel()}>取消运动</ActionButton>}
-      </div>}
       <div className="app-page-content">
       {nativeMain ? <NativeWorkspaceHost page={appPage} snapshot={workspace.snapshot}
         covered={connectionDialogOpen || settingsDialogOpen || versionDialogOpen || Boolean(poseToSave)} onError={setError} /> : <>
@@ -2341,7 +2340,12 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         robotMode={robotMode} onRobotModeChange={setRobotMode}
         onToggleFocus={() => motionTab === "robot" ? setRobotMode("normal") : setOtherMotionFocus(v => !v)} connection={connectionPanel}
         connectionLabel={<span className={motionWarning ? "motion-health-warning" : motionProgress ? undefined : "motion-health-ready"}>● {profile.name || profile.host} · {motionWarning || motionProgress || "就绪"}</span>}
-        tools={workspaceTools} indicators={<>{!liveUpdates && <span className="motion-active-indicator">显示已暂停</span>}{rosbagStatus?.recording && <ActionButton className="motion-recording-indicator" disabled={!!toolbarBusy} onClick={() => void toggleRosbagRecording()}>● 录制中 · 停止</ActionButton>}{toolbarNotice && <TerminalLink source="System">查看操作结果</TerminalLink>}</>}
+        tools={workspaceTools} indicators={<>
+          {appPage === "motion" && cancelOwnedMotion}
+          {!liveUpdates && <span className="motion-active-indicator">显示已暂停</span>}
+          {rosbagStatus?.recording && <ActionButton className="motion-recording-indicator" disabled={!!toolbarBusy} onClick={() => void toggleRosbagRecording()}>● 录制中 · 停止</ActionButton>}
+          {toolbarNotice && <TerminalLink source="System">查看操作结果</TerminalLink>}
+        </>}
         resetVersion={motionLayoutReset} visible={appPage === "motion"} active={appPage === "motion" && windowVisible} tab={motionTab} onTabChange={setMotionTab}
         controllersOpen={motionControllersOpen} onToggleControllers={() => setMotionControllersOpen((current) => !current)}
         controllers={<MotionControllersPanel active={appPage === "motion" && motionControllersOpen} status={rosControl} refreshing={rosControlRefreshing} onRefresh={() => void refreshRosControllers()}
