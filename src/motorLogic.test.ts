@@ -91,9 +91,12 @@ describe("motor command input", () => {
 });
 
 describe("STM32 fault catalog", () => {
-  it("documents every firmware fault 0 through 11", () => {
-    expect(Object.keys(motorFaults).map(Number)).toEqual([...Array(12).keys()]);
+  it("documents every firmware fault 0 through 13 including reserved CONTROL_MODE", () => {
+    expect(Object.keys(motorFaults).map(Number)).toEqual([...Array(14).keys()]);
     expect(faultInfo(3)).toMatchObject({ name: "COMMAND_LIMIT" });
+    expect(faultInfo(8)).toMatchObject({ name: "CAN_TX", description: expect.stringContaining("FDCAN") });
+    expect(faultInfo(12).name).toBe("ZERO_POSITION_BUSY");
+    expect(faultInfo(13).name).toBe("CONTROL_MODE");
     expect(faultInfo(11).description).toContain("需先安全回零/托住，再重启 STM32");
     expect(faultInfo(11).description).toContain("无软恢复");
     expect(faultInfo(99).name).toBe("UNKNOWN");

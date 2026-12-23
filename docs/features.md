@@ -245,7 +245,7 @@ Motor 页面通过 Bridge 发布 MIT 命令。页面在同一表格中展示七�
 - 至少使能一个电机才会进入连续发送。
 - DISABLE 将控制字段清零并发布 3 帧，各帧使用连续递增的 sequence，避免 `STALE_SEQUENCE`。
 - MIT 指令流超时后不会保留旧前馈。指令丢失超过 500 ms 可锁存 fault 11，HOLD 不能作为输出已关闭的证明。
-- 界面显示 STM32 fault code 0–11 的英文名称与中文原因；未知编号显示 UNKNOWN。
+- 界面和 Motor 故障日志显示 STM32 故障码 0–13 的英文名称与中文原因，包含保留码 13。未知编号显示 UNKNOWN 并保留原值。Terminal 按收到的状态帧记录故障变化与清零。
 - TRACK 目标须落在页面允许范围内，固件仍会校验整帧。见 [Motor 目标与限位](./basic-features#_6-mit-电机控制)。
 
 > 电机、Controller、标定和轨迹功能有物理后果。不要为通过测试删除或弱化确认、反馈新鲜度、subscriber、Controller active、关节限位和故障显示等安全门。真实电机动作须先满足现场安全确认。

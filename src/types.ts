@@ -502,6 +502,7 @@ export type BridgeEnvelope = {
 
 
 export type HardwareStatus = {
+  header?: { stamp?: { sec: number; nanosec: number } };
   last_command_sequence?: number;
   mode?: number;
   mode_name?: string;

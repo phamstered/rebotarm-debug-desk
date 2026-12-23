@@ -61,7 +61,8 @@ import { useArmModeWorkflow } from "./armModeWorkflowLogic";
 import type { BridgeHelloInfo, StatusCardAction, StatusCardModel } from "./statusLogic";
 import { D435I_RGB_TOPIC } from "./imageTopicLogic";
 import { formatHardwareMode, isFault11Latched } from "./statusLogic";
-import { createCommandPayload } from "./motorLogic";
+import { createCommandPayload, motorFaultText } from "./motorLogic";
+import { hardwareFaultEvent } from "./motorModeLogLogic";
 import { TopicInspector } from "./TopicInspector";
 import { addFieldsToSeries } from "./dataGraphLogic";
 import type { AgentServiceStatus, ArmModeStatus, BridgeEnvelope, ConnectionProfile, HardwareStatus, RemoteActionResult, RosbagPlayStatus, RosbagStatus, TopicInfo, UsbProbeStatus } from "./types";
@@ -177,7 +178,7 @@ function ConnectStatusStrip({
   const versionTone = bridgeVersionBadgeTone(versionCheck);
   const showFault = typeof faultCode === "number" && Number.isFinite(faultCode) && faultCode !== 0;
   const faultTitle = showFault
-    ? `fault_code=${faultCode}${faultMode != null && faultMode !== "" ? ` · mode=${faultMode}` : ""} · 点击查看 Status Hardware`
+    ? `fault_code=${motorFaultText(faultCode)}${faultMode != null && faultMode !== "" ? ` · mode=${faultMode}` : ""} · 点击查看 Status Hardware`
     : "";
   return (
     <div className={`connect-status-strip ${compact ? "compact" : ""}`} role="group" aria-label="连接状态灯">
@@ -441,6 +442,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   const [rgbdColorMode, setRgbdColorMode] = useState<RgbdColorMode>("rgb");
 
   const [hardwareStatus, setHardwareStatus] = useState<HardwareStatus | null>(null);
+  const previousFault = useRef<number | undefined>(undefined);
   const hardwareStatusRef = useRef<HardwareStatus | null>(null);
   useEffect(() => { hardwareStatusRef.current = hardwareStatus; }, [hardwareStatus]);
   const [bridgeHello, setBridgeHello] = useState<BridgeHelloInfo | null>(null);
@@ -898,7 +900,18 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
             ? message.data as { name?: string[]; position?: number[]; velocity?: number[] } : null);
         }
         if (message.topic === profile.statusTopic && message.data && typeof message.data === "object") {
-          setHardwareStatus(message.data as HardwareStatus);
+          const status = message.data as HardwareStatus;
+          // Record transitions before React can batch a transient fault with its clear.
+          if (!hostedPage && stage === "connected") {
+            const event = hardwareFaultEvent(previousFault.current, status);
+            if (event || status.fault_code === 0) previousFault.current = status.fault_code;
+            if (event?.notify) {
+              reportOperationFailure("Motor", event.message, { title: "Motor · 新硬件故障", summary: event.summary });
+            } else if (event) {
+              terminalPublish({ source: "Motor", level: status.fault_code === 0 ? "info" : "error", message: event.message });
+            }
+          }
+          setHardwareStatus(status);
         }
       }
       if (message.op === "hello") {
@@ -921,7 +934,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         setStage("failed");
       }
     });
-  }, [bridge, profile.jointStateTopic, profile.statusTopic, profile.urdfTopic, monitorOwner, nativeMonitor]);
+  }, [bridge, profile.jointStateTopic, profile.statusTopic, profile.urdfTopic, monitorOwner, nativeMonitor, hostedPage, stage]);
 
   useEffect(() => {
     if (stage !== "connected" || nativeDesktop()) return;
@@ -1300,6 +1313,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     setUrdf("");
     setJointState(null);
     setHardwareStatus(null);
+    previousFault.current = undefined;
     setBridgeHello(null);
     setBridgeVersionCheck(null);
     setVersionDialogOpen(false);
@@ -1809,13 +1823,6 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   const connectBusy = mainRecovery.pending || Boolean(mainRecovery.error) || openingOffline || ["ssh", "tunnel", "bridge", "upgrading"].includes(stage);
   const historyLine = formatConnectHistoryLine(connectHistory);
   const faultCode = hardwareStatus?.fault_code;
-  const previousFault = useRef<number | undefined>(undefined);
-  useEffect(()=>{
-    if(hostedPage || stage !== "connected") {previousFault.current=undefined;return;}
-    if(faultCode !== undefined && faultCode !== previousFault.current && faultCode !== 0 && previousFault.current !== undefined)
-      reportOperationFailure("Motor",`硬件出现故障，fault_code=${faultCode}`,{title:"Motor · 新硬件故障"});
-    previousFault.current=faultCode;
-  },[faultCode,stage,hostedPage]);
   const faultModeLabel = hardwareStatus ? formatHardwareMode(hardwareStatus) : "";
   const faultMode = faultModeLabel && faultModeLabel !== "—" ? faultModeLabel : null;
 

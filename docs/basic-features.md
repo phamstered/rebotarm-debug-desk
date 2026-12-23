@@ -337,7 +337,7 @@ Motion → Robot View 右上角有三个模式。初始为普通模式，重置 
 | URDF | transient-local 晚加入 QoS、symlink-install package URI 与目录穿越防护、相对纹理、Base64、JointState 映射、内联/命名材质颜色、异步网格挂载后着色、错误/轨迹提示非重叠布局 | `bridge/easy_debug_bridge/test/test_bridge_core.cpp`、`src/urdfLogic.test.ts`、`src/ViewerHeadsUp.test.tsx`、`src/resourceCacheLogic.test.ts`、`src/urdfAssetLogic.test.ts`、`src/UrdfViewer.test.tsx`、`bridge/easy_debug_bridge/test/test_viewer_transport.py` |
 | 电机输入 | 默认 TRACK/Kp/Kd、多电机使能掩码、目标草稿、小数输入、Effort 限制、切换时归零、主动 HOLD 确认与续发 | `src/motorLogic.test.ts`、`src/MotorControl.test.tsx` |
 | 电机交互 | 独立导航页、7 个默认关节、安全确认、URDF 滑块范围及夹爪单位换算、模型/连接更新、每关节选择、使用当前位置、20 Hz 流、TRACK 草稿与连续更新、更新/STOP 竞争、切页 DISABLE | `src/App.test.tsx`、`src/MotorControl.test.tsx`、`src/motorRangeLogic.test.ts` |
-| Fault | 固件 0–11 映射及未知 fault | `src/motorLogic.test.ts`、`src/MotorControl.test.tsx` |
+| Fault | 固件 0–13 映射、未知码、瞬时故障和恢复日志 | `src/motorLogic.test.ts`、`src/MotorControl.test.tsx`、`src/motorModeLogLogic.test.ts`、`src/App.test.tsx` |
 | Bridge 命令 | mode、ARMED、有限值、Effort、关节掩码解析/校验及 sequence 分配 | `bridge/easy_debug_bridge/test/test_bridge_core.cpp` |
 | Joint4 历史兼容 | 旧布局迁移、入口移除、原生任务恢复与停止核验 | `src/App.test.tsx`、`src-tauri/src/session/layout.rs`、`src-tauri/src/session/leased_recovery.rs` |
 | 运动学 | URDF 关节链/限位解析、TCP link 解析、正运动学、位置/姿态逆解收敛与限位钳制、四元数/RPY 转换、拖拽坐标换算与射线求交 | `src/kinematicsLogic.test.ts` |
@@ -779,6 +779,10 @@ Status / Motion 的整栈启动、模式切换、相机重启、MoveIt 启动及
 - 逐页数据路径、回归测试及实际验证范围见[Terminal 全页面检查表](./terminal-output-audit)。
 
 ### 顶部错误通知
+
+主窗口在底部 Terminal 的 `Motor` 来源记录硬件故障变化。每条故障日志保留 `fault_code`、固件名称和中文原因，并按实际收到的同一帧附上 `mode`、`last_command_sequence`、`active_joint_mask` 和源时间戳 `stamp`。Terminal 时间是接收端记录时间。连续同码只记一次，故障码变为 0 时另记一条信息。首帧已有的故障只写日志，后续新故障才弹出通知。未知码保留原值并标为 `UNKNOWN`。
+
+例如 `fault_code=8 · CAN_TX` 表示 STM32 的 FDCAN 帧发送失败，或关闭输出时发送队列未按时排空。`active_joint_mask` 是固件的有效轴范围，无法用它判断哪根轴发送失败。`last_command_sequence` 是最近接受的指令序号，不能直接定位到失败的 CAN 帧。模式事务里的 `error=8` 与 `reject=8` 表示指令序号过期。故障码回到 0 也不能代替输出关闭确认。
 
 - 新发生的操作失败以顶部非模态浮层提示，显示后 3 秒自动关闭；可手动关闭或「查看日志」。同一事务只提示一次，连续相同错误轮询不延长计时；重新操作使用新的通知标识。同窗最多 3 条，超出时较早提示退出，历史仍在 Terminal。
 - 错误先写入 Terminal，浮层引用同一记录。查看日志会展开本窗口 Terminal，清除旧搜索/清屏条件，切换至该记录的会话和任务上下文，并展开原始记录；不会重新写一份错误日志。读取历史、页面初始错误状态和普通原始日志不弹窗。
