@@ -97,7 +97,8 @@ arm_confirm_disabled() {
     done
 }
 
-# Read the running launch, never the requested profile or a stale PID file.
+# The launch is immutable process provenance. A resident Manager can change
+# drive, so this value alone must not select the RETURN implementation.
 arm_controller_profile() {
     local pid="$1" parent identity domain
     # This script is part of bash -lc's command line. Do not put the
@@ -114,6 +115,32 @@ arm_controller_profile() {
         *"$launch_prefix stm32h723_arm.launch.py "*) echo legacy ;;
         *) return 1 ;;
     esac
+}
+
+arm_running_profile() {
+    local launch snapshot
+    launch=$(arm_controller_profile "$1") || return 1
+    if [[ "$launch" == legacy || ! -f "$arm_tools/trajectory_session.py" ]]; then
+        [[ "$launch" == legacy || ! -f "$arm_tools/trajectory_switch.py" ]] || return 1
+        echo "$launch"
+        return
+    fi
+    snapshot=$(timeout 6 python3 "$arm_tools/trajectory_session.py" runtime) || return 1
+    python3 -c '
+import json, sys
+r = json.load(sys.stdin)
+drive = r.get("drive_mode")
+if (drive not in ("MIT", "POS_VEL") or r.get("manager_pid") != int(sys.argv[1])
+        or r.get("managed") is not True or r.get("active") is not True
+        or r.get("motion_inhibited") is not False or r.get("ready") is not True):
+    sys.exit("Current managed drive is not verified")
+if r.get("resident_switch") is True:
+    if r.get("prepared") is not False or r.get("launch_drive_mode") != sys.argv[2]:
+        sys.exit("Resident launch identity is not verified")
+elif drive != sys.argv[2]:
+    sys.exit("Running drive conflicts with launch")
+print(drive)
+' "$1" "$launch" <<<"$snapshot"
 }
 
 arm_has_controller() {
@@ -151,7 +178,7 @@ arm_safe_stop() {
         fi
         if [[ "$service" == safe_stop ]]; then
             local profile
-            profile=$(arm_controller_profile "$arm_manager_pid") || {
+            profile=$(arm_running_profile "$arm_manager_pid") || {
                 echo "Cannot verify controller launch for PID $arm_manager_pid; refusing RETURN." >&2
                 return 1
             }
@@ -256,7 +283,7 @@ arm_stop_controller() {
             return 1
         }
         if [[ "$profile" != legacy ]]; then
-            arm_progress cleanup "核验关闭回执并卸载 $profile 控制器"
+            arm_progress cleanup "核验关闭回执并卸载受管轨迹控制器"
             [[ "$(arm_owner_identity "$pid")" == "$identity" ]] || return 1
             timeout 30 python3 "$arm_tools/trajectory_shutdown.py" --manager-pid "$pid" "${recovery_args[@]}" || {
                 echo "Controller drain not confirmed; preserving manager and supervisor." >&2
@@ -530,6 +557,63 @@ arm_verify_clean() {
         echo "Previous arm owner $pid still exists in ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}; refusing dirty mode startup." >&2
         return 1
     done
+}
+
+# Check the same three desktop-owned processes before and after stopping
+# MoveIt. The ROS helper independently checks the live Manager and both
+# firmware streams before it submits a lifecycle mutation.
+arm_resident_owner() {
+    local manager="$1" ticks="$2" launch="$3" launch_ticks="$4" supervisor="$5"
+    local candidate candidates identity domain
+    arm_has_controller && [[ "$arm_manager_pid" == "$manager" ]] || return 1
+    [[ "$(cat "$traj_pid_file")" == "$supervisor" ]] || return 1
+    [[ "$(ps -p "$manager" -o ppid= | tr -d ' ')" == "$launch" &&
+       "$(ps -p "$launch" -o ppid= | tr -d ' ')" == "$supervisor" ]] || return 1
+    identity=$(arm_owner_identity "$manager") || return 1
+    [[ "$(head -n 1 <<<"$identity")" == "$ticks" ]] || return 1
+    identity=$(arm_owner_identity "$launch") || return 1
+    [[ "$(head -n 1 <<<"$identity")" == "$launch_ticks" ]] || return 1
+    case "$(arm_controller_profile "$manager")" in MIT|POS_VEL) ;; *) return 1 ;; esac
+    identity=$(arm_owner_identity "$supervisor") || return 1
+    [[ "$(tail -n 1 <<<"$identity") " == "bash $ws/scripts/start_arm_teleop.sh --profile=trajectory_"* ]] || return 1
+    domain=$(arm_controller_domain "$supervisor") || return 1
+    [[ "${domain:-0}" == "${ROS_DOMAIN_ID:-0}" ]] || return 1
+    candidates=$(pgrep -f "$arm_owner_pattern") || return 1
+    for candidate in $candidates; do
+        case "$candidate" in "$manager"|"$launch"|"$supervisor") continue ;; esac
+        domain=$(arm_controller_domain "$candidate") || return 1
+        [[ "${domain:-0}" != "${ROS_DOMAIN_ID:-0}" ]] && continue
+        [[ "$(ps -p "$candidate" -o stat=)" == Z* ]] || return 1
+    done
+}
+
+arm_switch_resident() {
+    local route="$1" drive="$2" speed="$3"
+    local kind manager ticks launch launch_ticks boot epoch sequence supervisor
+    [[ "$route" =~ ^resident(\ [1-9][0-9]*){7}$ ]] || {
+        echo "Invalid trajectory handoff, refusing automatic restart." >&2
+        return 1
+    }
+    read -r kind manager ticks launch launch_ticks boot epoch sequence <<<"$route"
+    supervisor=$(cat "$traj_pid_file") || return 1
+    [[ "$supervisor" =~ ^[1-9][0-9]+$ ]] || return 1
+    arm_resident_owner "$manager" "$ticks" "$launch" "$launch_ticks" "$supervisor" || {
+        echo "Cannot prove exclusive ownership of the resident trajectory session." >&2
+        return 1
+    }
+    arm_progress cleanup "保留 Manager ${manager}，停止旧规划器"
+    moveit_manage stop || return 1
+    arm_resident_owner "$manager" "$ticks" "$launch" "$launch_ticks" "$supervisor" || return 1
+    arm_progress startup "复用 Manager ${manager}，切换到 $drive 并核验新会话"
+    timeout 75 python3 "$arm_tools/trajectory_switch.py" --manager-pid "$manager" \
+        --drive "$drive" --speed "$speed" --gripper "$arm_gripper" \
+        --boot-id "$boot" --control-epoch "$epoch" --disable-sequence "$sequence" \
+        --support-confirmed || {
+        echo "Resident switch unconfirmed. No retry or cold restart." >&2
+        return 1
+    }
+    arm_resident_owner "$manager" "$ticks" "$launch" "$launch_ticks" "$supervisor" || return 1
+    pid="$supervisor"
 }
 
 arm_clean_environment() {

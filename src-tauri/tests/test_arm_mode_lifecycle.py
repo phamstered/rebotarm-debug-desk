@@ -1,6 +1,7 @@
 """Exercise the shipped lifecycle shell with simulated ROS and process responses."""
 from pathlib import Path
 import os
+import json
 import subprocess
 import tempfile
 import unittest
@@ -9,6 +10,131 @@ HELPER = Path(__file__).resolve().parents[1] / "src/arm_mode_lifecycle.sh"
 
 
 class LifecycleTests(unittest.TestCase):
+    def test_trajectory_fastdds_is_scoped_to_the_background_supervisor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fallback = root / 'easy_debug_bridge/install/easy_debug_bridge/share/easy_debug_bridge/config/fastdds_udp.xml'
+            ws = root / 'stack'
+            profile = ws / 'install/microros_stm32h723_bridge/share/microros_stm32h723_bridge/config/fastdds_trajectory.xml'
+            fallback.parent.mkdir(parents=True)
+            profile.parent.mkdir(parents=True)
+            launch = root / 'setsid'
+            launch.write_text('''#!/bin/bash
+echo "$$|$FASTRTPS_DEFAULT_PROFILES_FILE|$FASTDDS_DEFAULT_PROFILES_FILE|$*"
+''')
+            launch.chmod(0o755)
+            script = r'''
+                source "$SRC/trajectory_transport.sh"
+                source "$SRC/ros_transport.sh"
+                if [[ -n "$WORKSPACE_PROFILE" ]]; then export FASTRTPS_DEFAULT_PROFILES_FILE="$WORKSPACE_PROFILE"; fi
+                arm_trajectory_supervisor --profile=trajectory_pos_vel --gripper=true > "$HOME/output" &
+                supervisor=$!
+                wait "$supervisor" || exit 1
+                echo "$supervisor|$FASTRTPS_DEFAULT_PROFILES_FILE|$FASTDDS_DEFAULT_PROFILES_FILE"
+                cat "$HOME/output"
+            '''
+            def check(expected, parent, *, legacy='', modern='', workspace='', rmw=''):
+                env = dict(os.environ, HOME=str(root), SRC=str(HELPER.parent), ws=str(ws),
+                           FASTRTPS_DEFAULT_PROFILES_FILE=str(legacy), FASTDDS_DEFAULT_PROFILES_FILE=modern,
+                           WORKSPACE_PROFILE=workspace, RMW_IMPLEMENTATION=rmw,
+                           PATH=str(root) + os.pathsep + os.environ['PATH'])
+                result = subprocess.run(['bash', '-c', script], env=env, text=True, capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                outer, child = result.stdout.strip().splitlines()
+                pid = outer.split('|')[0]
+                self.assertEqual(outer, f'{pid}|{parent}|{modern}')
+                self.assertEqual(child, f'{pid}|{expected}|{modern}|nohup bash {ws}/scripts/start_arm_teleop.sh '
+                                        '--profile=trajectory_pos_vel --gripper=true')
+            check('', '')
+            profile.write_text('trajectory')
+            check(profile, '')
+            fallback.write_text('udp')
+            check(profile, fallback)
+            check(profile, fallback, rmw='rmw_fastrtps_cpp')
+            check(fallback, fallback, rmw='rmw_cyclonedds_cpp')
+            check(fallback, fallback, legacy=fallback)
+            check('/custom.xml', '/custom.xml', legacy='/custom.xml')
+            check('', '', modern='/modern.xml')
+            check('/overlay.xml', '/overlay.xml', workspace='/overlay.xml')
+            profile.unlink()
+            check(fallback, fallback)
+
+    def test_resident_home_uses_live_drive_and_requires_matching_launch_pid(self):
+        fixture = dict(manager_pid=123, managed=True, active=True, ready=True,
+                       motion_inhibited=False, launch_drive_mode='MIT', drive_mode='POS_VEL',
+                       prepared=False, resident_switch=True)
+        for change, expected in [
+            ({}, 'POS_VEL'), (dict(launch_drive_mode='POS_VEL', drive_mode='MIT'), 'MIT'),
+            (dict(manager_pid=999), ''), (dict(ready=False), ''), (dict(prepared=True), ''),
+            (dict(resident_switch=False), ''), (dict(motion_inhibited=True), ''),
+            (dict(launch_drive_mode='legacy'), ''), (dict(drive_mode='other'), ''),
+        ]:
+            data = {**fixture, **change}
+            launch = 'POS_VEL' if data['launch_drive_mode'] == 'POS_VEL' else 'MIT'
+            result, events, _ = self.run_shell(f'''
+                arm_controller_profile() {{ echo {launch}; }}
+                mkdir -p "$arm_tools"
+                touch "$arm_tools/trajectory_session.py"
+                timeout() {{ echo '{json.dumps(data)}'; }}
+                arm_running_profile 123
+            ''')
+            self.assertEqual(result.returncode == 0, bool(expected), change)
+            self.assertEqual(result.stdout.strip(), expected, change)
+            self.assertEqual(events, '')
+
+    def test_resident_switch_binds_process_tree_and_never_replays_writes(self):
+        mock = r'''
+            ws="$ROOT/stack"
+            arm_gripper=true
+            traj_pid_file="$ROOT/pid"
+            echo 678 > "$traj_pid_file"
+            arm_controller_profile() { echo MIT; }
+            arm_owner_identity() {
+                case "$1" in
+                  123) printf '100\nmanager\n' ;;
+                  456) printf '200\nlauncher\n' ;;
+                  678) printf '300\nbash %s/scripts/start_arm_teleop.sh --profile=trajectory_mit\n' "$ws" ;;
+                  *) return 1 ;;
+                esac
+            }
+            ps() { case "$2" in 123) echo 456 ;; 456) echo 678 ;; *) return 1 ;; esac; }
+            pgrep() {
+                echo 123
+                if [[ "$2" == "$arm_owner_pattern" ]]; then
+                    echo 456; echo 678
+                    [[ $OTHER == yes ]] && echo 910
+                fi
+                return 0
+            }
+            moveit_manage() { echo "planner:$1" >> "$EVENTS"; if [[ "$CHANGE" == yes ]]; then echo 999 > "$traj_pid_file"; fi; }
+            python3() { echo "switch:$*" >> "$EVENTS"; return "$CODE"; }
+        '''
+        route = 'resident 123 100 456 200 13350690083652274697 23 8114'
+        for handoff, code, change, other, invoked in [
+            (route, 0, 'no', 'no', True), (route, 124, 'no', 'no', True),
+            (route, 1, 'no', 'no', True), (route, 0, 'yes', 'no', False),
+            (route, 0, 'no', 'yes', False), (route + ' junk', 0, 'no', 'no', False),
+            (route.replace(' 100 ', ' 101 '), 0, 'no', 'no', False),
+            ('', 0, 'no', 'no', False),
+        ]:
+            result, events, _ = self.run_shell(mock + f'''
+                CODE={code}; CHANGE={change}; OTHER={other}
+                arm_switch_resident '{handoff}' POS_VEL 0.2 || exit 1
+                echo "supervisor=$pid"
+            ''', controller=1)
+            self.assertEqual(result.returncode == 0, invoked and code == 0, result.stderr)
+            self.assertEqual(events.count('switch:'), int(invoked))
+            if invoked:
+                self.assertTrue(events.startswith('planner:stop\n'))
+                self.assertIn('trajectory_switch.py --manager-pid 123 --drive POS_VEL --speed 0.2 '
+                              '--gripper true --boot-id 13350690083652274697 --control-epoch 23 '
+                              '--disable-sequence 8114 --support-confirmed', events)
+            if invoked and not code:
+                self.assertIn('supervisor=678', result.stdout)
+                self.assertIn('复用 Manager 123，切换到 POS_VEL', result.stdout)
+            self.assertNotIn('signal:', events)
+            self.assertNotIn('service:', events)
+
     def test_managed_home_requires_explicit_confirmation_and_live_pos_vel_parent(self):
         mock = r'''
             arm_controller_profile() { echo POS_VEL; }

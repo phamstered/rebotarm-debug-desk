@@ -1,6 +1,8 @@
 import copy
 import importlib.util
+import os
 from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -45,7 +47,8 @@ class IO:
         if phase == 'stationary' and self.changed:
             self.current['control_epoch'] += 1
 
-    def prepare_services(self, runtime):
+    def prepare_services(self, runtime, *, resident):
+        self.resident = resident
         if self.fail == 'discovery':
             raise RuntimeError('discovery timeout')
 
@@ -60,13 +63,54 @@ class IO:
 
 
 class Tests(unittest.TestCase):
+    def resident(self, mode='MIT', launch='MIT'):
+        io = IO(mode)
+        io.current.update(manager_pid=123, resident_switch=True, prepared=False, launch_drive_mode=launch)
+        io.writer = SimpleNamespace(process=(launch, 55, 100, 39), verify_owner=lambda: None)
+        trigger = io.trigger
+        def send(name):
+            trigger(name)
+            if name == 'disable':
+                io.firmware.enabled_joint_mask = io.firmware.lease_id = 0
+                io.firmware.disabled_verified = True
+                io.firmware.last_command_sequence += 1
+        io.trigger = send
+        return io
+
+    def test_resident_handoff_is_only_for_changed_drive_and_matching_group(self):
+        for source, target in [('MIT', 'POS_VEL'), ('POS_VEL', 'MIT')]:
+            io = self.resident(source)
+            self.assertEqual(remote.launch_drive(io.current), 'MIT')
+            self.assertEqual(remote.transition(io, 'prepare', target, 127, .2),
+                             (123, 55, 100, 39, 99, 3, 11))
+            self.assertTrue(io.resident)
+            self.assertEqual(io.events, ['hold_for_switch', 'stationary', 'disable', 'disabled', 'preflight'])
+        for target, mask in [('MIT', 127), ('POS_VEL', 63)]:
+            io = self.resident()
+            self.assertIsNone(remote.transition(io, 'prepare', target, mask, .2))
+            self.assertFalse(io.resident)
+        self.assertIsNone(remote.transition(IO(), 'prepare', 'POS_VEL', 127, .2))
+        for change in [dict(prepared=True), dict(launch_drive_mode=None)]:
+            with self.assertRaises(RuntimeError):
+                remote.launch_drive({**self.resident().current, **change})
+
+    def test_no_resident_handoff_for_stale_or_mismatched_shutdown(self):
+        for key, value in [('last_command_sequence', 10), ('last_command_sequence', 9),
+                           ('boot_id', 100), ('control_epoch', 4), ('lease_id', 1),
+                           ('enabled_joint_mask', 63), ('disabled_verified', False)]:
+            io = self.resident()
+            io.writer.verify_owner = lambda: setattr(io.firmware, key, value)
+            with self.assertRaises(RuntimeError, msg=key):
+                remote.transition(io, 'prepare', 'POS_VEL', 127, .2)
+            self.assertEqual(io.events.count('disable'), 1)
+
     def test_discovery_failure_or_shutdown_during_discovery_prevents_hold(self):
         for fail in (True, False):
             io = IO()
             if fail:
                 io.fail = 'discovery'
             else:
-                io.prepare_services = lambda runtime: setattr(io.firmware, 'mode', 3)
+                io.prepare_services = lambda runtime, **kwargs: setattr(io.firmware, 'mode', 3)
             with self.assertRaisesRegex(RuntimeError, 'discovery'):
                 remote.transition(io, 'prepare', 'MIT', 127, .2)
             self.assertEqual(io.events, [])
@@ -76,6 +120,7 @@ class Tests(unittest.TestCase):
             for changed in ('pid', 'graph'):
                 io = remote.RosIO.__new__(remote.RosIO)
                 io.pid = 123
+                io.supervisor = None
                 io.process = ('MIT', 1, 2, 3)
                 calls = []
                 def check_graph(names):
@@ -88,6 +133,83 @@ class Tests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, 'process changed' if changed == 'pid' else 'duplicate'):
                     io.trigger(name)
                 self.assertEqual(calls, [])
+
+    def test_desktop_supervisor_requires_live_pid_parent_workspace_profile_and_domain(self):
+        def proc_stat(pid, parent, ticks):
+            return f'{pid} (a ) command) S {parent} ' + '0 ' * 17 + str(ticks)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp,
+                ROS_DOMAIN_ID='42', LEADER_FOLLOWER_WS='/ws'):
+            root = Path(tmp)
+            proc = root / 'proc'
+            pid = root / '.cache/robot-console/arm-trajectory.pid'
+            launch = proc / '100/stat'
+            parent = proc / '50'
+            cmd = parent / 'cmdline'
+            domain = parent / 'environ'
+            originals = {
+                pid: b'50\n', launch: proc_stat(100, 50, 39).encode(),
+                parent / 'stat': proc_stat(50, 1, 30).encode(), domain: b'ROS_DOMAIN_ID=42\0',
+                cmd: b'bash\0/ws/scripts/start_arm_teleop.sh\0--profile=trajectory_mit\0--clean=false\0',
+            }
+            for path, value in originals.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(value)
+            identity = ('MIT', 55, 100, 39)
+            self.assertEqual(remote.desktop_supervisor(identity, proc), (50, 30))
+            for path, value in [
+                (pid, b'51'), (pid, b'050'), (launch, proc_stat(100, 50, 40).encode()),
+                (parent / 'stat', proc_stat(50, 1, 50).encode()), (domain, b'ROS_DOMAIN_ID=0\0'),
+                (cmd, originals[cmd].replace(b'/ws/', b'/other/')),
+                (cmd, originals[cmd].replace(b'_mit', b'_pos_vel')),
+                (cmd, originals[cmd].replace(b'bash\0', b'bash\0-c\0')),
+            ]:
+                path.write_bytes(value)
+                with self.assertRaisesRegex(RuntimeError, 'supervisor'):
+                    remote.desktop_supervisor(identity, proc)
+                path.write_bytes(originals[path])
+            pid.unlink()
+            with self.assertRaisesRegex(RuntimeError, 'supervisor'):
+                remote.desktop_supervisor(identity, proc)
+
+    def test_prepare_matches_both_services_and_graph_on_one_deadline_before_hold(self):
+        for delay in (.016, 5.1):
+            now = [0.]
+            waits, calls = [], []
+            def spin(node, timeout_sec):
+                waits.append(timeout_sec)
+                now[0] += timeout_sec
+            def client(kind, name):
+                available = .01 if name.endswith('hold_for_switch') else delay
+                return SimpleNamespace(service_is_ready=lambda: now[0] >= available, call_async=calls.append)
+            writer = remote.RosIO.__new__(remote.RosIO)
+            writer.clients = {}
+            writer.trigger_type = object
+            writer.ros = SimpleNamespace(ok=lambda: True, spin_once=spin)
+            writer.node = SimpleNamespace(create_client=client, get_node_names_and_namespaces=lambda: [])
+            owner = SimpleNamespace(manager_identity=lambda pid: ('MIT', 55, 100, 39),
+                                    check_graph=lambda names, **kwargs: now[0] >= .03)
+            run = self.resident()
+            run.prepare_services = writer.prepare_services
+            with patch.dict(os.environ, LEADER_FOLLOWER_WS='/ws'), patch.object(remote.Path, 'is_file', return_value=True), \
+                    patch.object(remote, 'load_module', return_value=owner), \
+                    patch.object(remote.time, 'monotonic', side_effect=lambda: now[0]), \
+                    patch.object(remote, 'desktop_supervisor', side_effect=[RuntimeError('wrong supervisor'), (50, 30), (50, 31)]):
+                with self.assertRaisesRegex(RuntimeError, 'wrong supervisor'):
+                    remote.transition(run, 'prepare', 'POS_VEL', 127, .2)
+                self.assertEqual(run.events, [])
+                self.assertFalse(writer.clients)
+                if delay > 5:
+                    with self.assertRaisesRegex(RuntimeError, 'disable unavailable before HOLD'):
+                        remote.transition(run, 'prepare', 'POS_VEL', 127, .2)
+                    self.assertAlmostEqual(now[0], 5.)
+                else:
+                    writer.prepare_services(run.current, resident=True)
+                    self.assertAlmostEqual(now[0], .03)
+                    with self.assertRaisesRegex(RuntimeError, 'supervisor changed'):
+                        writer.trigger('hold_for_switch')
+                self.assertLessEqual(max(waits), .01)
+                self.assertEqual(calls, [])
+                self.assertEqual(run.events, [])
 
     def test_session_observer_has_no_mutation_path_or_fallback(self):
         io = remote.SessionIO.__new__(remote.SessionIO)
