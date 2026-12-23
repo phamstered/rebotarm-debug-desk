@@ -72,14 +72,15 @@ vi.mock("./bridge", () => ({
   },
 }));
 vi.mock("./UrdfViewer", () => ({
-  UrdfViewer: ({ xml, trajectoryController, onSendTrajectory, onSavePose, savePoseDisabledReason }: {
+  UrdfViewer: ({ xml, trajectoryController, onSendTrajectory, onSavePose, savePoseDisabledReason, jointMotion }: {
+    jointMotion?: { busy: boolean };
     onSavePose?(): void;
     savePoseDisabledReason?: string;
     xml: string;
     trajectoryController: { name: string; topic: string } | null;
     onSendTrajectory(request: { jointNames: string[]; points: { positions: number[]; time_from_start: number }[] }): Promise<void>;
   }) => (
-    <div data-testid="urdf">
+    <div data-testid="urdf" data-motion-busy={jointMotion?.busy}>
       <button type="button" onClick={onSavePose} disabled={Boolean(savePoseDisabledReason)}>保存当前姿态</button>
       <span>{xml || "empty"}</span>
       <span data-testid="trajectory-controller">{trajectoryController ? `${trajectoryController.name}@${trajectoryController.topic}` : "none"}</span>
@@ -1995,6 +1996,24 @@ describe("App workflow", () => {
     expect(doubles.connect).not.toHaveBeenCalled();
   });
 
+  it("keeps another session's motion lock without a global banner or owner actions", async () => {
+    doubles.request.mockImplementation(async (message) => message.op === "position_motion_info"
+      ? { op: message.op, available: true, busy: true }
+      : { op: `${message.op}_ack`, accepted: true });
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "连接 Jetson" }));
+    await user.click(await screen.findByRole("button", { name: "Motion" }));
+    await user.click(screen.getByRole("button", { name: "AI 模式" }));
+    await waitFor(() => expect(screen.getByTestId("urdf")).toHaveAttribute("data-motion-busy", "true"));
+    for (const page of ["Motion", "Topics"]) {
+      if (page === "Topics") await user.click(screen.getByRole("button", { name: "Topics" }));
+      expect(screen.queryByRole("status", { name: "当前运动任务" })).not.toBeInTheDocument();
+      expect(screen.queryByText("已有其他会话的运动任务正在执行")).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: /返回 Motion|取消运动/ })).not.toBeInTheDocument();
+    }
+  });
+
   it("runs a stored action group and retains its owner/stop controls across navigation", async () => {
     localStorage.setItem("easy-debug-profile", JSON.stringify({ host: "group-robot", username: "operator", sshPort: 22 }));
     const group: MotionGroup = { id: "group-1", name: "装配动作", note: "", preparationDuration: 2, createdAt: 0, updatedAt: 0,
@@ -2024,12 +2043,13 @@ describe("App workflow", () => {
       expect(request).toMatchObject({ group_id: "group-1", preparation_duration_s: 2, steps: [{ motion_duration_s: 0 }, { motion_duration_s: 5 }] });
       act(() => doubles.listener?.({ op: "position_motion", command_id: request.command_id, label: group.name, motion_phase: "waiting", group_id: group.id, group_index: 1, group_count: 2, group_phase: "holding", group_elapsed_s: 5.5 }));
       await user.click(screen.getByRole("button", { name: "Topics" }));
-      const task = screen.getByRole("status", { name: "当前运动任务" }); expect(task).toHaveTextContent(group.name);
-      await user.click(within(task).getByRole("button", { name: "返回 Motion" }));
+      expect(screen.queryByRole("status", { name: "当前运动任务" })).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "取消运动" }).title).toContain(group.name);
+      await user.click(screen.getByRole("button", { name: "Motion" }));
       expect(screen.getByRole("tab", { name: "动作组" })).toHaveAttribute("aria-selected", "true");
       await user.click(screen.getByRole("button",{name:"专注模式"}));
-      expect(screen.getByRole("status",{name:"当前运动任务"})).toBeVisible();
-      expect(within(screen.getByRole("status",{name:"当前运动任务"})).getByRole("button",{name:"取消运动"})).toBeVisible();
+      expect(screen.queryByRole("button", { name: "返回 Motion" })).not.toBeInTheDocument();
+      expect(within(screen.getByRole("main", { name: "Motion" })).getByRole("button", { name: "取消运动" })).toBeVisible();
       expect(screen.getByRole("button",{name:"退出专注"})).toBeVisible();
       await user.click(screen.getByRole("button", { name: "停止动作组" }));
       expect(doubles.request).toHaveBeenCalledWith({ op: "position_cancel", command_id: request.command_id }, 5000);
@@ -2075,10 +2095,10 @@ describe("App workflow", () => {
       expect(doubles.request.mock.calls.some(([m]) => m.op === "trajectory_command")).toBe(false);
       const moveRequest = doubles.request.mock.calls.find(([m]) => m.op === "position_move")![0];
       await user.click(screen.getByRole("button", { name: "Topics" }));
-      const task = screen.getByRole("status", {name:"当前运动任务"});
-      expect(task).toHaveTextContent("姿态 1");
+      const cancel = within(screen.getByRole("banner", { name: "已连接工具条" })).getByRole("button", {name:"取消运动"});
+      expect(cancel.title).toContain("姿态 1");
       expect(screen.getByRole("main", {name:"Topics"})).toBeVisible();
-      await user.click(within(task).getByRole("button", {name:"取消运动"}));
+      await user.click(cancel);
       expect(doubles.request).toHaveBeenCalledWith({op:"position_cancel",command_id:moveRequest.command_id},5000);
     } finally { doubles.request.mockResolvedValue({ op: "joint_command_ack", sequence: 1 }); }
   });

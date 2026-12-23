@@ -455,6 +455,10 @@
   .motion-workspace-tools .workspace-popover-toggle {
     max-width: 185px;
   }
+  /* Fit the owner's cancel button in the same row as the connection summary. */
+  .motion-workspace-tools:has(> .motion-cancel-action) .workspace-popover-toggle {
+    max-width: 110px;
+  }
   .motion-toolbar-feedback {
     display: none;
   }

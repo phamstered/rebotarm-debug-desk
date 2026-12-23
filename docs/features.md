@@ -139,7 +139,7 @@ Navigation → **Motion** 集中运动相关操作：中心切换 **Robot View /
 - Robot View 用于 TCP、关节和夹爪预览，点击确认后经 MoveIt 执行；姿态库 Tab 管理和执行保存点位。
 - Controllers 默认收起，可通过「面板」展开。
 - Status 继续负责 Teleop / Trajectory / VLA 的整栈启动、模式切换、安全停止和解除输出。
-- 运动过程中切到其他页，全局任务条仍显示阶段，可返回 Motion 或取消本会话的运动；切页本身不视为任务完成。
+- 切页不会结束运动。可在底部 Terminal 查看任务详情，持有指令的窗口可通过工具栏取消运动。其他会话占用时仍禁止重复下发，顶部不再显示运动提示条。
 - Motion Tab 与侧栏展开偏好独立记忆，默认 Robot View。导航记忆兼容旧 Topics `dashboard` 标识。
 - RGBD 仅在可见的 Motion → Robot View 且实时显示开启时订阅，切到姿态库或其他页会释放当前客户端兴趣并清空点云。
 
