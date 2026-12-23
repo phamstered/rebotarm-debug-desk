@@ -589,7 +589,7 @@ fn arm_mode_preflight_remote_command(
 
 fn trajectory_drive_helper(request: trajectory_drive::Request) -> String {
     let script = include_str!("trajectory_drive_remote.py").replace('\'', "'\"'\"'");
-    format!("trajectory_drive_manage() {{ timeout 45 python3 -c '{script}' \"$1\" --drive {} --mask \"$arm_drive_mask\" --speed {}; }};\n", request.mode.name(), request.speed_limit)
+    format!("trajectory_drive_manage() {{ arm_session_timeout 45 python3 -c '{script}' \"$1\" --drive {} --mask \"$arm_drive_mask\" --speed {}; }};\n", request.mode.name(), request.speed_limit)
 }
 
 // One HardwareStatus probe (5s), the managed helper (45s), and ROS setup.
@@ -603,7 +603,8 @@ fn arm_mode_preflight_remote_command_with_drive(profile: &ConnectionProfile, mod
     let setup = arm_mode_setup(profile)?;
     let lifecycle = include_str!("arm_mode_lifecycle.sh");
     let helper = trajectory_drive_helper(request);
-    let body = format!("{setup}{lifecycle}\n{helper}\narm_trajectory_gripper trajectory || exit 1; arm_drive_mask=63; [[ \"$arm_gripper\" != true ]] || arm_drive_mask=127; trajectory_drive_manage preflight");
+    let transport = include_str!("trajectory_transport.sh");
+    let body = format!("{transport}\n{setup}{lifecycle}\n{helper}\narm_trajectory_gripper trajectory || exit 1; arm_drive_mask=63; [[ \"$arm_gripper\" != true ]] || arm_drive_mask=127; trajectory_drive_manage preflight");
     Ok(Some(format!("timeout --kill-after=2 {TRAJECTORY_PREFLIGHT_REMOTE_SECONDS} bash -lc '{}'", body.replace('\'', "'\\''"))))
 }
 
@@ -666,9 +667,9 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
         "trajectory" if drive.is_some() => {
             let request = drive.unwrap();
             let trajectory_profile = if request.mode == trajectory_drive::Mode::MIT { "trajectory_mit" } else { "trajectory_pos_vel" };
-            let supervisor = include_str!("trajectory_transport.sh");
+            let transport = include_str!("trajectory_transport.sh");
             format!(
-                "{supervisor}\n{setup}{paths}{alive_fn}{stop_fn}{drive_helpers}\
+                "{transport}\n{setup}{paths}{alive_fn}{stop_fn}{drive_helpers}\
                  arm_refuse_teaching_transition || exit 1; \
                  arm_trajectory_gripper trajectory || exit 1; \
                  arm_drive_mask=63; [[ \"$arm_gripper\" != true ]] || arm_drive_mask=127; \
@@ -1737,6 +1738,9 @@ mod tests {
             let command = arm_mode_remote_command_with_drive(&profile(""), "trajectory", Some(request)).unwrap();
             assert!(command.find("arm_explicit_dds=").unwrap() < command.find("export FASTRTPS_DEFAULT_PROFILES_FILE=\"$HOME/").unwrap());
             assert!(command.contains("arm_trajectory_supervisor --profile=trajectory_"));
+            assert!(command.contains("trajectory_drive_manage() { arm_session_timeout 45 python3"));
+            assert!(command.contains("arm_session_timeout 75 python3"));
+            assert!(command.contains("arm_session_timeout 6 python3"));
             assert!(command.contains(if mode == trajectory_drive::Mode::MIT { "--profile=trajectory_mit " } else { "--profile=trajectory_pos_vel " }));
             assert!(command.contains("--pos-vel-speed=0.2 --support-confirmed=true"));
             assert!(!command.contains("--gravity="));
@@ -1761,7 +1765,11 @@ mod tests {
         assert!(command.ends_with("trajectory_drive_manage preflight'"));
         assert!(!command.starts_with("timeout --foreground"));
         assert!(!command.contains("trajectory_drive_manage prepare"));
-        assert!(!command.contains("fastdds_trajectory.xml"));
+        assert!(command.contains("fastdds_trajectory.xml"));
+        assert!(command.find("arm_explicit_dds=").unwrap() < command.find("export FASTRTPS_DEFAULT_PROFILES_FILE=\"$HOME/").unwrap());
+        assert!(command.contains("arm_session_timeout 5 python3"));
+        assert!(command.contains("trajectory_drive_manage() { arm_session_timeout 45 python3"));
+        assert!(!command.contains("arm_trajectory_supervisor --profile="));
     }
 
     #[test]

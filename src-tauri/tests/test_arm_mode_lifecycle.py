@@ -10,7 +10,7 @@ HELPER = Path(__file__).resolve().parents[1] / "src/arm_mode_lifecycle.sh"
 
 
 class LifecycleTests(unittest.TestCase):
-    def test_trajectory_fastdds_is_scoped_to_the_background_supervisor(self):
+    def test_trajectory_fastdds_shared_by_supervisor_and_session_clients_only(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             fallback = root / 'easy_debug_bridge/install/easy_debug_bridge/share/easy_debug_bridge/config/fastdds_udp.xml'
@@ -27,6 +27,12 @@ echo "$$|$FASTRTPS_DEFAULT_PROFILES_FILE|$FASTDDS_DEFAULT_PROFILES_FILE|$*"
                 source "$SRC/trajectory_transport.sh"
                 source "$SRC/ros_transport.sh"
                 if [[ -n "$WORKSPACE_PROFILE" ]]; then export FASTRTPS_DEFAULT_PROFILES_FILE="$WORKSPACE_PROFILE"; fi
+                export LEADER_FOLLOWER_WS="$ws"
+                source "$SRC/arm_mode_lifecycle.sh"
+                mkdir -p "$arm_tools" && touch "$arm_tools/trajectory_session.py"
+                timeout() { echo "$FASTRTPS_DEFAULT_PROFILES_FILE|$FASTDDS_DEFAULT_PROFILES_FILE|$*"; }
+                arm_read_hardware
+                arm_session_timeout 45 python3 -c check preflight
                 arm_trajectory_supervisor --profile=trajectory_pos_vel --gripper=true > "$HOME/output" &
                 supervisor=$!
                 wait "$supervisor" || exit 1
@@ -40,17 +46,23 @@ echo "$$|$FASTRTPS_DEFAULT_PROFILES_FILE|$FASTDDS_DEFAULT_PROFILES_FILE|$*"
                            PATH=str(root) + os.pathsep + os.environ['PATH'])
                 result = subprocess.run(['bash', '-c', script], env=env, text=True, capture_output=True, timeout=5)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                outer, child = result.stdout.strip().splitlines()
+                hardware, preflight, outer, child = result.stdout.strip().splitlines()
+                tools = ws / 'install/microros_stm32h723_bridge/lib/microros_stm32h723_bridge'
+                self.assertEqual(hardware, f'{expected}|{modern}|5 python3 {tools}/trajectory_session.py hardware')
+                self.assertEqual(preflight, f'{expected}|{modern}|45 python3 -c check preflight')
                 pid = outer.split('|')[0]
                 self.assertEqual(outer, f'{pid}|{parent}|{modern}')
                 self.assertEqual(child, f'{pid}|{expected}|{modern}|nohup bash {ws}/scripts/start_arm_teleop.sh '
                                         '--profile=trajectory_pos_vel --gripper=true')
+            check('', '')
+            profile.touch()
             check('', '')
             profile.write_text('trajectory')
             check(profile, '')
             fallback.write_text('udp')
             check(profile, fallback)
             check(profile, fallback, rmw='rmw_fastrtps_cpp')
+            check(profile, fallback, rmw='rmw_fastrtps_dynamic_cpp')
             check(fallback, fallback, rmw='rmw_cyclonedds_cpp')
             check(fallback, fallback, legacy=fallback)
             check('/custom.xml', '/custom.xml', legacy='/custom.xml')

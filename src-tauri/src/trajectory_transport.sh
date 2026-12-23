@@ -1,7 +1,7 @@
 # Capture the deployment environment before ros_transport.sh may supply the
 # Bridge default. Never replace a deployment or workspace-specific profile.
 arm_explicit_dds="${FASTRTPS_DEFAULT_PROFILES_FILE:-}${FASTDDS_DEFAULT_PROFILES_FILE:-}"
-arm_trajectory_supervisor() {
+arm_trajectory_dds() {
     local profile="$ws/install/microros_stm32h723_bridge/share/microros_stm32h723_bridge/config/fastdds_trajectory.xml"
     local fallback="$HOME/easy_debug_bridge/install/easy_debug_bridge/share/easy_debug_bridge/config/fastdds_udp.xml"
     case "${RMW_IMPLEMENTATION:-}" in
@@ -13,7 +13,10 @@ arm_trajectory_supervisor() {
             fi
             ;;
     esac
-    # Called in the background. Keep $! bound to the original supervisor
-    # and leave the observer, planner and other SSH commands unchanged.
+}
+
+arm_trajectory_supervisor() {
+    # Run in the background and preserve the supervisor PID across exec.
+    arm_trajectory_dds
     exec setsid nohup bash "$ws/scripts/start_arm_teleop.sh" "$@"
 }
