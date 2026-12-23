@@ -207,6 +207,8 @@ Topic Graph 的「显示调试 Bridge」只控制本控制台节点，不会隐�
 Bridge 部署构建对所选包使用 `--cmake-clean-first`，避免 rsync 保留的源文件时间早于旧远端对象时漏编；不清理其他包。重启 Topic 可用 `--joint-state-topic` / `--command-topic` / `--status-topic` 配置，应用内升级自动使用连接 Profile 的值。
 
 
+在配套 ROS 栈上，由桌面启动且关节组不变的 MIT 与 POS_VEL 轨迹预设可共用同一个 Controller Manager。每次切换仍须现场确认，停稳并明确关闭输出后才切换驱动。旧版插件沿用退出再启动流程。新建受管轨迹会话时，配套 ROS 栈可使用独立的 Fast DDS 发现配置。显式指定的 DDS 配置优先，Bridge 配置保持不变。
+
 「回零并退出控制」需要逐次确认支撑和路径安全。受管 MIT 使用固件 RETURN，POS_VEL 调用六轴 JTC。两种预设均在核验关闭回执后有序卸载。请同步更新 Jetson 的 ROS 控制栈，详见[回零退出](docs/basic-features.md#受管-pos-vel-回零退出)。
 
 Status 控制模式支持「拖动示教」：六轴重力补偿/阻尼下手动拖动，夹爪可用手拨动，可保存姿态后切回 Trajectory 回放。需要配套 ROS 栈 `--mode=teaching` 支持；进入与退出需现场支撑确认，退出不会主动回零。见 [拖动示教说明](docs/basic-features.md#拖动示教六轴柔顺-手动夹爪)。

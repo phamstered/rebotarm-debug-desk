@@ -116,6 +116,8 @@ Status has four health-summary tabs. The control tab reads allowlisted Jetson te
 
 The installed Bridge package includes `config/fastdds_udp.xml`. Native SSH commands and the deployment restart script select this UDPv4-only Fast DDS participant default when neither `FASTRTPS_DEFAULT_PROFILES_FILE` nor `FASTDDS_DEFAULT_PROFILES_FILE` is explicitly set. The profile is scoped to the launched process and inherited children; SSH/WebSocket boundaries and ROS domain selection stay the same. No active SHM files are unlinked and no system daemon/service configuration is rewritten. The ROS stack Teleop entry owns its corresponding default and leader shutdown adapter.
 
+For a managed MIT or POS_VEL cold start, the native command records whether the deployment has supplied a DDS profile before applying the Bridge default. The background supervisor alone may switch to the readable, nonempty `microros_stm32h723_bridge/config/fastdds_trajectory.xml` from the installed ROS workspace. This UDPv4 profile uses a 350 ms participant announcement period. The supervisor replaces its own process with the launcher to preserve the PID and command identity. Its ROS launch children inherit the profile. Existing Managers keep their original transport across resident switches. Explicit deployment profiles, custom overlay profiles and other RMW implementations retain the existing setup. MoveIt, observers, Bridge and other control modes keep their current defaults.
+
 This handles environments where long-lived participants retain deleted SHM lock inodes and no longer share the same discovered graph as new processes. Explicit deployment profiles take precedence. UDP can have different CPU/bandwidth characteristics for large camera images; deployments with repaired SHM can select their own profile. XML transport configuration follows the [Fast DDS 2.6 UDP transport documentation](https://fast-dds.docs.eprosima.com/en/v2.6.11/fastdds/transport/udp/udp.html).
 
 Graph filtering is a presentation preference: only the desktop diagnostic Bridge is hidden by default. Hardware/ROS bridge nodes and their endpoint relations remain visible.
@@ -440,6 +442,8 @@ Gemini 状态/启动由原生 `gemini_camera_action` 通过已校验 Profile 的
 
 ## 受管轨迹控制的进程边界
 
+支持常驻切换的受管轨迹插件允许桌面在关节组不变时切换 MIT 与 POS_VEL。进程树中的 launch 只标识启动来源。在线切换与回零须核验运行时的实际驱动。切换前先将桌面 PID 文件与 launch 的父进程、启动脚本路径、初始预设、用户、ROS 域和进程启动时刻绑定，提交 HOLD 和 DISABLE 前分别重查。两个写服务与节点发现共用 5 秒期限，每次等待最多 10 ms。切换前后再次检查同一工作区的启动脚本、PID 文件、父子关系、Manager 及 launch 启动时刻、同域唯一性。保留启动脚本、launch 和 Manager，停止旧 MoveIt，调用一次 Jetson 的 `trajectory_switch.py` 完成控制器卸载、硬件生命周期切换和新预设激活。成功后重新启动 MoveIt，仍须通过驱动和控制器终态校验。未声明支持的旧插件、已关闭的启动、同预设重建和关节组改变沿用冷启动。常驻路径失败不会自动转入冷启动。
+
 Jetson 上的固定工作区脚本 trajectory_session.py 为同用户、同 ROS 域及传输配置的 SSH 请求复用只读 ROS 节点和查询客户端，空闲 180 秒退出。Unix 套接字限制在本用户目录并校验对端 UID。它只接受枚举检查项，没有动态服务调用或电机控制入口。两路常驻状态订阅使用 best effort、volatile、队列深度 1，丢弃请求起点积压的首帧，核对后续源时间。临时命令订阅在检查结束时销毁。此节点独立于普通页面的 Controller 只读 worker。旧栈没有该文件时保留原只读路径，已提交的检查不会因超时而回退重发。
 
-只有经过现场确认且持有任务的切换进程才会建立写客户端。它在 HOLD 前完成服务发现并重查身份，HOLD 后核实持续静止和同一会话，再请求 DISABLE。清理时再次核验，不补发第二次关闭。进程识别将实际命令和受管 launch 匹配，嵌入 SSH 的检查脚本自身不计入控制进程。受管模式先严格停用、逐一卸载、核对空列表，最后复核 PID、launch 父进程、ROS 域与输出状态再发退出信号。若 launch 的标准输出与本次桌面轨迹日志为同一文件，脚本打开该文件并记下信号前的长度。仅接受此后对应 Manager PID 的正常退出行，崩溃或未确认会阻止继续启动。外部启动缺少同源日志时只检查进程退出并提示无法取得退出码。硬件或进程发生变化时停止流程。启动新模式时先加载 inactive 控制器，确认写循环及首帧回执后再按预设同时激活，最后核验实际驱动与控制器集合。
+只有经过现场确认且持有任务的切换进程才会建立写客户端。它在 HOLD 前完成服务发现并重查身份，HOLD 后核实持续静止和同一会话，再请求 DISABLE。清理时再次核验，不补发第二次关闭。进程识别将实际命令和受管 launch 匹配，嵌入 SSH 的检查脚本自身不计入控制进程。需要退出 Manager 时，受管模式先严格停用、逐一卸载、核对空列表，最后复核 PID、launch 父进程、ROS 域与输出状态再发退出信号。若 launch 的标准输出与本次桌面轨迹日志为同一文件，脚本打开该文件并记下信号前的长度。仅接受此后对应 Manager PID 的正常退出行，崩溃或未确认会阻止继续启动。外部启动缺少同源日志时只检查进程退出并提示无法取得退出码。硬件或进程发生变化时停止流程。启动新模式时先加载 inactive 控制器，确认写循环及首帧回执后再按预设同时激活，最后核验实际驱动与控制器集合。

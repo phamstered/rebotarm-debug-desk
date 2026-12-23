@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import stat
 from types import SimpleNamespace
 import subprocess
 import sys
@@ -74,6 +75,67 @@ def require_disabled_readback(status):
             '本次预检不会自动发送 DISABLE。')
 
 
+def launch_drive(runtime):
+    drive = runtime['drive_mode']
+    if runtime.get('resident_switch') is True:
+        launch = runtime.get('launch_drive_mode')
+        if launch not in ('MIT', 'POS_VEL') or runtime.get('prepared') is not False:
+            raise RuntimeError('resident launch identity or active drive not confirmed')
+        return launch
+    return drive
+
+
+def desktop_supervisor(process, proc=Path('/proc')):
+    """Require the desktop-owned launch tree before touching a resident drive."""
+    launch_mode, _, launch_pid, launch_ticks = process
+    ws = os.environ['LEADER_FOLLOWER_WS']
+    record = Path.home() / '.cache/robot-console/arm-trajectory.pid'
+    try:
+        info = record.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+            raise ValueError('unexpected PID file type or owner')
+        value = record.read_text().rstrip('\n')
+        pid = int(value)
+        if pid < 10 or str(pid) != value:
+            raise ValueError('invalid supervisor PID')
+        launch = (proc / str(launch_pid) / 'stat').read_text().rsplit(')', 1)[1].split()
+        if int(launch[1]) != pid or int(launch[19]) != launch_ticks or launch[0] == 'Z':
+            raise ValueError('launch parent or start time changed')
+        parent = proc / str(pid)
+        fields = (parent / 'stat').read_text().rsplit(')', 1)[1].split()
+        ticks = int(fields[19])
+        if fields[0] == 'Z' or not 0 < ticks <= launch_ticks or parent.stat().st_uid != os.geteuid():
+            raise ValueError('invalid supervisor owner or start time')
+        command = (parent / 'cmdline').read_bytes().split(b'\0')
+        expected = [b'bash', os.fsencode(ws + '/scripts/start_arm_teleop.sh'),
+                    b'--profile=trajectory_' + launch_mode.lower().encode()]
+        if command[:3] != expected:
+            raise ValueError('supervisor workspace, script or original profile mismatch')
+        env = (parent / 'environ').read_bytes().split(b'\0')
+        domains = [v.split(b'=', 1)[1] for v in env if v.startswith(b'ROS_DOMAIN_ID=')]
+        if (domains or [b'0']) != [os.environ.get('ROS_DOMAIN_ID', '0').encode()]:
+            raise ValueError('supervisor ROS domain mismatch')
+        return pid, ticks
+    except (OSError, ValueError, IndexError) as error:
+        raise RuntimeError(f'Cannot verify desktop trajectory supervisor: {error}') from None
+
+
+def resident_handoff(io, original, before):
+    # Reuse is bound to this exact stop and process tree. A later query cannot
+    # authorize an older prepare after a reboot, newer command or PID reuse.
+    writer = getattr(io, 'writer', io)
+    writer.verify_owner()
+    status = io.status()
+    require_disabled_readback(status)
+    if (str(status.boot_id) != original['boot_id'] or status.control_epoch != original['control_epoch']
+            or not 0 < ((status.last_command_sequence - before) & 0xffffffff) < 0x80000000
+            or status.fault_code or status.switching or status.operation_state == 1):
+        raise RuntimeError('resident DISABLE identity changed or did not advance')
+    _, start, launch, launch_start = writer.process
+    return (original['manager_pid'], start, launch, launch_start, status.boot_id,
+            status.control_epoch, status.last_command_sequence)
+
+
 def transition(io, phase, drive, mask, speed):
     validate_request(drive, mask, speed)
     status = io.status()
@@ -91,16 +153,19 @@ def transition(io, phase, drive, mask, speed):
         io.guard('preflight', drive, mask, speed)
         return None
     original = check_current(io, status)
+    resident = (original.get('resident_switch') is True and original['drive_mode'] != drive
+                and original['joint_mask'] == mask)
     if phase == 'prepare':
         # Establish both clients before reading the identity that authorizes
         # the mutation. Discovery can outlast the validity of a status sample.
-        io.prepare_services(original)
+        io.prepare_services(original, resident=resident)
         status = io.status()
         target_capability(status, drive, mask, speed)
         if status.mode == 3:
             raise RuntimeError('drive stopped during discovery; no mutation submitted')
         current = check_current(io, status)
-        if any(current.get(key) != original.get(key) for key in (*IDENTITY, 'manager_pid')):
+        if any(current.get(key) != original.get(key) for key in
+               (*IDENTITY, 'manager_pid', 'resident_switch', 'launch_drive_mode', 'prepared')):
             raise RuntimeError('drive identity changed during discovery; no command sent')
     if phase == 'preflight':
         return None
@@ -108,14 +173,19 @@ def transition(io, phase, drive, mask, speed):
         raise ValueError('unknown transition phase')
     io.trigger('hold_for_switch')
     io.guard('stationary', original['drive_mode'], original['joint_mask'], original['motor_speed_limit'])
-    current = check_current(io, io.status())
-    if any(current.get(key) != original.get(key) for key in (*IDENTITY, 'manager_pid')) or current.get('hold_for_switch') is not True:
+    stationary = io.status()
+    current = check_current(io, stationary)
+    if (any(current.get(key) != original.get(key) for key in
+            (*IDENTITY, 'manager_pid', 'resident_switch', 'launch_drive_mode', 'prepared'))
+            or current.get('hold_for_switch') is not True):
         raise RuntimeError('drive identity changed while stopping; output state preserved')
     # This is the sole output-off action, authorized by explicit mode-switch
     # confirmation and independent stationary proof. No exception handler retries it.
     io.trigger('disable')
     io.guard('disabled', drive, mask, speed)
     io.guard('preflight', drive, mask, speed)
+    if resident:
+        return resident_handoff(io, original, stationary.last_command_sequence)
     return None
 
 
@@ -160,7 +230,7 @@ class RosIO:
                 return self.sample
         raise RuntimeError('fresh firmware status unavailable')
 
-    def prepare_services(self, runtime):
+    def prepare_services(self, runtime, *, resident):
         directory = (Path(os.environ.get('LEADER_FOLLOWER_WS', '')) /
                      'install/microros_stm32h723_bridge/lib/microros_stm32h723_bridge')
         if not directory.is_absolute() or not (directory / 'trajectory_shutdown.py').is_file():
@@ -170,23 +240,30 @@ class RosIO:
         if type(self.pid) is not int or self.pid <= 1:
             raise RuntimeError('invalid manager PID, no command sent')
         self.process = self.ownership.manager_identity(self.pid)
-        if self.process[0] != runtime['drive_mode']:
+        if self.process[0] != launch_drive(runtime):
             raise RuntimeError('managed launch does not match active drive')
+        if runtime.get('resident_switch') is True and not (directory / 'trajectory_switch.py').is_file():
+            raise RuntimeError('resident switch helper missing, no command sent')
+        self.supervisor = desktop_supervisor(self.process) if resident else None
         for name in ('hold_for_switch', 'disable'):
             self.clients[name] = self.node.create_client(self.trigger_type, '/microros_stm32h723_hardware/' + name)
         end = time.monotonic() + 5
-        for name, client in self.clients.items():
-            if not client.wait_for_service(timeout_sec=max(0., end - time.monotonic())):
-                raise RuntimeError(name + ' service unavailable before HOLD; no command sent')
-
-        while not self.ownership.check_graph(self.node.get_node_names_and_namespaces(), discovering=True):
-            if not self.ros.ok() or time.monotonic() >= end:
-                raise RuntimeError('managed nodes missing before HOLD; no command sent')
-            self.ros.spin_once(self.node, timeout_sec=.03)
+        while True:
+            missing = [name for name, client in self.clients.items() if not client.service_is_ready()]
+            graph = self.ownership.check_graph(self.node.get_node_names_and_namespaces(), discovering=True)
+            left = end - time.monotonic()
+            if not self.ros.ok() or left <= 0:
+                detail = ', '.join(missing) or 'managed nodes'
+                raise RuntimeError(detail + ' unavailable before HOLD; no command sent')
+            if not missing and graph:
+                return
+            self.ros.spin_once(self.node, timeout_sec=min(.01, left))
 
     def verify_owner(self):
         if self.ownership.manager_identity(self.pid) != self.process:
             raise RuntimeError('managed process changed; preserving command state')
+        if self.supervisor is not None and desktop_supervisor(self.process) != self.supervisor:
+            raise RuntimeError('desktop supervisor changed; preserving command state')
         self.ownership.check_graph(self.node.get_node_names_and_namespaces())
 
     def call(self, name):
@@ -272,12 +349,12 @@ class SessionIO:
             raise RuntimeError(f'Trajectory {phase} 检查失败：{error}') from None
         print(f'{result} elapsed_ms={(time.monotonic()-started)*1000:.0f}', file=sys.stderr, flush=True)
 
-    def prepare_services(self, runtime):
+    def prepare_services(self, runtime, *, resident):
         if self.writer is None:
             import rclpy
             rclpy.init()
             self.writer = RosIO(services_only=True)
-            self.writer.prepare_services(runtime)
+            self.writer.prepare_services(runtime, resident=resident)
 
     def trigger(self, name):
         if self.writer is None:
@@ -313,7 +390,12 @@ def main():
     started = time.monotonic()
     try:
         receipt = transition(io, args.phase, args.drive, args.mask, args.speed)
-        if receipt:
+        if args.phase == 'prepare':
+            if receipt is None:
+                print('cold', flush=True)
+            else:
+                print('resident', *receipt, flush=True)
+        elif receipt:
             print('ROBOT_CONSOLE_TRAJECTORY_RECEIPT=' + json.dumps(receipt, separators=(',', ':')), flush=True)
     finally:
         print(f'Trajectory {args.phase} elapsed_ms={(time.monotonic()-started)*1000:.0f}', file=sys.stderr, flush=True)

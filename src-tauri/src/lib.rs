@@ -666,22 +666,25 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
         "trajectory" if drive.is_some() => {
             let request = drive.unwrap();
             let trajectory_profile = if request.mode == trajectory_drive::Mode::MIT { "trajectory_mit" } else { "trajectory_pos_vel" };
+            let supervisor = include_str!("trajectory_transport.sh");
             format!(
-                "{setup}{paths}{alive_fn}{stop_fn}{drive_helpers}\
+                "{supervisor}\n{setup}{paths}{alive_fn}{stop_fn}{drive_helpers}\
                  arm_refuse_teaching_transition || exit 1; \
                  arm_trajectory_gripper trajectory || exit 1; \
                  arm_drive_mask=63; [[ \"$arm_gripper\" != true ]] || arm_drive_mask=127; \
                  trajectory_drive_manage preflight || exit 1; \
                  arm_progress safe-stop \"保持当前位置，核验静止后执行已确认的模式切换\"; \
-                 trajectory_drive_manage prepare || exit 1; \
+                 route=$(trajectory_drive_manage prepare || exit 1) || exit 1; \
+                 if [[ \"$route\" == cold ]]; then \
                  arm_prepared=1 arm_clean_environment disable || exit 1; \
                  moveit_manage stop || exit 1; \
                  arm_progress startup \"启动受管 Trajectory {drive_name}\"; \
                  arm_rotate_log \"$HOME/.cache/robot-console/arm-trajectory.log\" || exit 1; \
-                 setsid nohup bash \"$ws/scripts/start_arm_teleop.sh\" --profile={trajectory_profile} --pos-vel-speed={speed} --support-confirmed=true --gripper=\"$arm_gripper\" --clean=false \
+                 arm_trajectory_supervisor --profile={trajectory_profile} --pos-vel-speed={speed} --support-confirmed=true --gripper=\"$arm_gripper\" --clean=false \
                    >\"$HOME/.cache/robot-console/arm-trajectory.log\" 2>&1 </dev/null 9>&- & pid=$!; \
                  printf \"%s\\n\" \"$pid\" >\"$traj_pid_file\"; \
                  wait_arm_ready \"$pid\" \"$HOME/.cache/robot-console/arm-trajectory.log\" \"Controller self-check passed:\" managed || exit $?; \
+                 else arm_switch_resident \"$route\" {drive_name} {speed} || exit 1; fi; \
                  arm_progress planner \"启动 MoveIt 并核验规划服务\"; \
                  arm_start_planner || exit 1; \
                  trajectory_drive_manage ready || exit 1; \
@@ -1732,10 +1735,14 @@ mod tests {
         for mode in [trajectory_drive::Mode::MIT, trajectory_drive::Mode::PosVel] {
             let request = trajectory_drive::Request { mode, speed_limit: 0.2 };
             let command = arm_mode_remote_command_with_drive(&profile(""), "trajectory", Some(request)).unwrap();
+            assert!(command.find("arm_explicit_dds=").unwrap() < command.find("export FASTRTPS_DEFAULT_PROFILES_FILE=\"$HOME/").unwrap());
+            assert!(command.contains("arm_trajectory_supervisor --profile=trajectory_"));
             assert!(command.contains(if mode == trajectory_drive::Mode::MIT { "--profile=trajectory_mit " } else { "--profile=trajectory_pos_vel " }));
             assert!(command.contains("--pos-vel-speed=0.2 --support-confirmed=true"));
             assert!(!command.contains("--gravity="));
             assert!(command.find("trajectory_drive_manage prepare ||").unwrap() < command.find("arm_clean_environment disable ||").unwrap());
+            assert!(command.contains("if [[ \"$route\" == cold ]]; then"));
+            assert!(command.contains(&format!("else arm_switch_resident \"$route\" {} 0.2 || exit 1; fi;", mode.name())));
             assert!(command.find("arm_start_planner ||").unwrap() < command.find("trajectory_drive_manage ready ||").unwrap());
             assert!(session::controller_journal::Job::new(session::controller_journal::new_arm_id().unwrap(), command.clone()).is_ok());
             let check = format!("bash() {{ command bash -n -c \"$2\"; }}\n{command}");
@@ -1754,6 +1761,7 @@ mod tests {
         assert!(command.ends_with("trajectory_drive_manage preflight'"));
         assert!(!command.starts_with("timeout --foreground"));
         assert!(!command.contains("trajectory_drive_manage prepare"));
+        assert!(!command.contains("fastdds_trajectory.xml"));
     }
 
     #[test]
@@ -1945,8 +1953,11 @@ mod tests {
             controller_switch_command(&profile(""), "arm_controller", "activate").unwrap(),
             controllers_switch_command(&profile(""), &["arm_controller".into()], &[]).unwrap(),
             arm_mode_remote_command(&profile(""), "status").unwrap(),
+            arm_mode_remote_command(&profile(""), "trajectory").unwrap(),
+            arm_mode_remote_command(&profile(""), "teleop").unwrap(),
         ] {
             assert!(command.contains("FASTRTPS_DEFAULT_PROFILES_FILE"));
+            assert!(!command.contains("fastdds_trajectory.xml"));
             assert!(std::process::Command::new("bash").args(["-n", "-c", &command]).status().unwrap().success());
         }
     }

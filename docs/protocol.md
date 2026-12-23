@@ -998,6 +998,10 @@ plugin 状态查询和独立 MCU 回读都必须晚于该会话首次保持请�
 及上述模式身份字段；回执只表示远端步骤完成，原生还要核对同一连接中新鲜驱动读回和 active Controller 集合。
 该回执纳入原有任务编号与命令摘要绑定，重连/恢复仅查询，不重新执行切换。
 
+支持常驻切换的插件在 `trajectory_drive_status` 运行时快照中追加 `resident_switch=true`、`launch_drive_mode` 和布尔值 `prepared`。`launch_drive_mode` 对应进程启动时的预设，`drive_mode` 对应当前驱动配置。准备完成但尚未激活时 `prepared=true`，不得授权运动。旧版插件省略新增字段，要求启动与运行模式一致。
+
+桌面固定 SSH 任务中，`prepare` 只在受管会话更换预设且关节组相同时传递常驻切换凭据。准备时先验证 `~/.cache/robot-console/arm-trajectory.pid` 对应 launch 的直接父进程及本工作区原始启动命令。写服务发现不提交指令，HOLD 和 DISABLE 仍分别只请求一次。它将 Manager 和 launch 的 PID、启动时刻绑定到本次停稳后前进的 DISABLE 序号以及同一 STM32 启动标识与控制代次。通过进程核验后，任务以 `--manager-pid`、`--drive`、`--speed`、`--gripper`、`--boot-id`、`--control-epoch`、`--disable-sequence` 和 `--support-confirmed` 调用一次 `trajectory_switch.py`，限时 75 秒。凭据缺失、脚本不匹配、执行异常或超时均不自动重发。此路径不新增 WebView、Bridge 或 STM32 消息。
+
 ### Controller 接口读回与桌面刷新
 
 `controllers_info.controllers[]` 包含 `claimed_interfaces: string[]`，直接来自同一份 ListControllers 快照；空数组表示该 Controller 当前未占用命令接口，字段缺失表示旧版本未知。POS_VEL 桌面核验不将缺失字段视为空数组，任何 active effort 接口仍拒绝就绪。
