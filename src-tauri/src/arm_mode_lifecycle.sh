@@ -26,9 +26,18 @@ arm_rotate_log() {
 }
 
 arm_tools="${LEADER_FOLLOWER_WS:-}/install/microros_stm32h723_bridge/lib/microros_stm32h723_bridge"
+# Only managed trajectory commands load trajectory_transport.sh. Scope its
+# exports to the client so the planner and unrelated tools keep their profile.
+arm_session_timeout() (
+    if declare -F arm_trajectory_dds >/dev/null; then
+        arm_trajectory_dds
+    fi
+    timeout "$@"
+)
+
 arm_read_hardware() {
     if [[ -f "$arm_tools/trajectory_session.py" ]]; then
-        timeout 5 python3 "$arm_tools/trajectory_session.py" hardware
+        arm_session_timeout 5 python3 "$arm_tools/trajectory_session.py" hardware
     else
         timeout 5 ros2 topic echo /stm32/status microros_stm32h723_bridge/msg/HardwareStatus --once --no-daemon --qos-reliability best_effort --qos-durability volatile
     fi
@@ -125,7 +134,7 @@ arm_running_profile() {
         echo "$launch"
         return
     fi
-    snapshot=$(timeout 6 python3 "$arm_tools/trajectory_session.py" runtime) || return 1
+    snapshot=$(arm_session_timeout 6 python3 "$arm_tools/trajectory_session.py" runtime) || return 1
     python3 -c '
 import json, sys
 r = json.load(sys.stdin)
@@ -605,7 +614,7 @@ arm_switch_resident() {
     moveit_manage stop || return 1
     arm_resident_owner "$manager" "$ticks" "$launch" "$launch_ticks" "$supervisor" || return 1
     arm_progress startup "复用 Manager ${manager}，切换到 $drive 并核验新会话"
-    timeout 75 python3 "$arm_tools/trajectory_switch.py" --manager-pid "$manager" \
+    arm_session_timeout 75 python3 "$arm_tools/trajectory_switch.py" --manager-pid "$manager" \
         --drive "$drive" --speed "$speed" --gripper "$arm_gripper" \
         --boot-id "$boot" --control-epoch "$epoch" --disable-sequence "$sequence" \
         --support-confirmed || {
