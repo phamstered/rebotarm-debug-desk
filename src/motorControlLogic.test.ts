@@ -1,6 +1,7 @@
 import { isLeaseExpiryHold, currentPositionDraft } from "./motorControlLogic";
 import { describe, expect, it } from "vitest";
 import { createDefaultMotors } from "./motorLogic";
+import { motorModeEvidence } from "./motorModeLogLogic";
 import { actualDriveMode, acceptMotorEvidence, delayedMotorQuery, controlGate, createPosVelPayload, hasStopProof, parsePosVelValues } from "./motorControlLogic";
 import type { MotorControlCapabilities } from "./types";
 const caps: MotorControlCapabilities = { supported: true, fresh: true, reason: "", age_ms: 0, protocol_version: 2, boot_id: "9007199254740993", control_epoch: 2, source_id: "5", owner_source_id: "5", lease_id: 9, selected_joint_mask: 1, enabled_joint_mask: 0, verified_joint_mask: 127, pos_vel_supported_mask: 63, control_modes: Array(7).fill("POS_VEL"), velocity_limit_max: Array(7).fill(2), position_min: Array(7).fill(-3), position_max: Array(7).fill(3), switching: false, disabled_verified: true, operation_id: 1, operation_state: 2, last_command_sequence: 40, mode: 3, fault_code: 0, error_code: 0, rejected_sequence: 0, reject_code: 0, stamp_ns: "1000000000" };
@@ -81,4 +82,13 @@ it("recognizes only a fresh matching lease-expiry HOLD, never mere zero lease", 
     expect(isLeaseExpiryHold({ ...held, ...patch }, payload), JSON.stringify(patch)).toBe(false);
   }
   expect(isLeaseExpiryHold(held, { ...payload, lease_id: 0 })).toBe(false);
+});
+it("keeps a CAN hardware fault distinct from sequence errors with the same numeric value", () => {
+  const line = motorModeEvidence({ ...caps, fault_code: 8, error_code: 8, reject_code: 8 });
+  expect(line).toContain("fault=8 · CAN_TX");
+  expect(line).toContain("FDCAN");
+  expect(line).toContain("error=8（指令序号过期）");
+  expect(line).toContain("reject=8（指令序号过期）");
+  expect(motorModeEvidence({ ...caps, fault_code: 65535 })).toContain("fault=65535 · UNKNOWN");
+  expect(motorModeEvidence(caps)).toContain("fault=0 · reject=");
 });

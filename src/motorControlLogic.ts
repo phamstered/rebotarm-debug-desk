@@ -1,5 +1,5 @@
 import type { BridgeEnvelope, MotorControlCapabilities, MotorDriveMode } from "./types";
-import { buildActiveJointMask, type MotorRowInput } from "./motorLogic";
+import { buildActiveJointMask, motorFaultText, type MotorRowInput } from "./motorLogic";
 
 export const POS_VEL_JOINT_COUNT = 7;
 export type PosVelValues = { position: number[]; velocityLimit: number[]; mask: number };
@@ -52,7 +52,7 @@ export function controlGate(capabilities: MotorControlCapabilities | null, seenV
   if (!capabilities.fresh) return capabilities.reason || "驱动状态反馈过期，请等待新鲜读回";
   if (capabilities.switching) return "驱动模式切换中";
   if (capabilities.operation_state === 3 || capabilities.operation_state === 4) return "上次模式事务未成功，请停止后重新应用驱动模式";
-  if (capabilities.fault_code !== 0) return `固件故障 ${capabilities.fault_code}，禁止开始控制`;
+  if (capabilities.fault_code !== 0) return `固件故障 ${motorFaultText(capabilities.fault_code)}，禁止开始控制`;
   if (drive === "MIT" && (capabilities.verified_joint_mask !== 0x7f || capabilities.control_modes.length !== 7
     || capabilities.control_modes.some(mode => mode !== "MIT") || capabilities.owner_source_id !== "0")) return "请恢复整组 7 轴 MIT 并释放 V2 占用";
   if (!mask) return "请至少选择一个关节";

@@ -1863,6 +1863,33 @@ describe("App workflow", () => {
     await user.click(screen.getByRole("button", { name: "跳过" }));
   });
 
+  it("records a transient motor fault and its clear from the received frames, even in one render batch", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+    await user.click(screen.getByRole("button", { name: "连接 Jetson" }));
+    await screen.findByRole("banner", { name: "已连接工具条" });
+    const status = (data: object) => doubles.listener?.({ op: "topic_message", topic: "/stm32/status", data });
+    act(() => {
+      status({ fault_code: 0 });
+      status({ fault_code: 8, mode: 0, active_joint_mask: 127, last_command_sequence: 42,
+        header: { stamp: { sec: 1798041216, nanosec: 1234 } } });
+      status({ fault_code: 8, mode: 3, last_command_sequence: 43 });
+      status({ fault_code: 0, mode: 1, last_command_sequence: 44 });
+      status({ fault_code: 0, mode: 1, last_command_sequence: 45 });
+    });
+    const rows = (await readTerminal(logAfter)).entries.filter(row => row.source === "Motor");
+    expect(rows.map(row => row.level)).toEqual(["error", "info"]);
+    expect(rows[0].message).toMatch(/fault_code=8 · CAN_TX .*FDCAN.*发送失败/);
+    expect(rows[0].message).toContain("mode=HOLD");
+    expect(rows[0].message).toContain("active_joint_mask=0x7f");
+    expect(rows[0].message).toContain("last_command_sequence=42");
+    expect(rows[0].message).toContain("stamp=1798041216.000001234");
+    expect(rows[0].message).not.toContain("joint7");
+    expect(rows[1].message).toMatch(/fault_code=0.*CAN_TX.*last_command_sequence=44/);
+    act(() => { status({ fault_code: 8 }); });
+    expect((await logText()).match(/fault_code=8/g)).toHaveLength(2);
+  });
+
   it("jumps from fault chip to Status Hardware card", async () => {
     const user = userEvent.setup();
     render(<App />);

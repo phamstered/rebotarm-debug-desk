@@ -9,7 +9,7 @@ import { ActionButton } from "./ActionButton";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BridgeClient } from "./bridge";
 import type { BridgeEnvelope, HardwareStatus, MotorControlCapabilities } from "./types";
-import { createCommandPayload, createDefaultMotors, DEFAULT_JOINT_COUNT, DEFAULT_KD, DEFAULT_KP, DEFAULT_MODE, faultInfo, jointLabel, modes, normalizeDecimal, parseCommandValues, resizeMotors } from "./motorLogic";
+import { createCommandPayload, createDefaultMotors, DEFAULT_JOINT_COUNT, DEFAULT_KD, DEFAULT_KP, DEFAULT_MODE, faultInfo, motorFaultText, jointLabel, modes, normalizeDecimal, parseCommandValues, resizeMotors } from "./motorLogic";
 import { motorPositionDraft, motorTargetRange, targetLimitError } from "./motorLimitLogic";
 import { motorRangeFor, parseMotorUrdfRanges } from "./motorRangeLogic";
 import type { CommandMode, MotorRowInput } from "./motorLogic";
@@ -139,7 +139,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
   }
   function logStop(reason: string) {
     const current = capsRef.current, stream = streamRef.current;
-    terminalPublish({source: "Motor", level: "warn", message: `请求 DISABLE · 原因：${reason}；active=${active}；locked=${controlLocked}；visibility=${document.visibilityState}；fresh=${current?.fresh ?? "unknown"}；反馈龄=${Date.now() - capsReceivedAtRef.current} ms；stamp=${current?.stamp_ns ?? "unknown"}；boot=${current?.boot_id ?? "unknown"}/${stream?.boot ?? "none"}；epoch=${current?.control_epoch ?? "unknown"}/${stream?.epoch ?? "none"}；lease=${current?.lease_id ?? "unknown"}/${stream?.payload.lease_id ?? "none"}；owner=${current?.owner_source_id ?? "unknown"}；source=${current?.source_id ?? "unknown"}；fault=${current?.fault_code ?? "unknown"}；reject=${current?.reject_code ?? "unknown"}；反馈说明=${current?.reason || "无"}`});
+    terminalPublish({source: "Motor", level: "warn", message: `请求 DISABLE · 原因：${reason}；active=${active}；locked=${controlLocked}；visibility=${document.visibilityState}；fresh=${current?.fresh ?? "unknown"}；反馈龄=${Date.now() - capsReceivedAtRef.current} ms；stamp=${current?.stamp_ns ?? "unknown"}；boot=${current?.boot_id ?? "unknown"}/${stream?.boot ?? "none"}；epoch=${current?.control_epoch ?? "unknown"}/${stream?.epoch ?? "none"}；lease=${current?.lease_id ?? "unknown"}/${stream?.payload.lease_id ?? "none"}；owner=${current?.owner_source_id ?? "unknown"}；source=${current?.source_id ?? "unknown"}；fault=${motorFaultText(current?.fault_code)}；reject=${current?.reject_code ?? "unknown"}；反馈说明=${current?.reason || "无"}`});
   }
   async function disable(reason: string, explicit = false) {
     if (leaseHoldRef.current && !explicit) return;

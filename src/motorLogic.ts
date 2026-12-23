@@ -41,10 +41,12 @@ export const motorFaults: Record<number, FaultInfo> = {
   5: { name: "INACTIVE_JOINT_COMMAND", description: "未激活关节的命令字段不为零" },
   6: { name: "FEEDBACK_TIMEOUT", description: "电机反馈超时" },
   7: { name: "DRIVE", description: "电机驱动器报告故障" },
-  8: { name: "CAN_TX", description: "FDCAN 指令发送失败" },
+  8: { name: "CAN_TX", description: "STM32 的 FDCAN 帧发送失败，或关闭输出时发送队列未按时排空" },
   9: { name: "INIT", description: "电机初始化或 MIT 模式切换失败" },
   10: { name: "ENABLE_TIMEOUT", description: "电机使能超时" },
   11: { name: "COMMAND_LOSS_LATCHED", description: "控制指令中断已锁存，需先安全回零/托住，再重启 STM32（无软恢复）" },
+  12: { name: "ZERO_POSITION_BUSY", description: "固件正在处理零点维护，暂不接受运动指令" },
+  13: { name: "CONTROL_MODE", description: "指令与固件当前的驱动模式或控制协议不匹配" },
 };
 
 export function normalizeDecimal(value: string): string | null {
@@ -153,5 +155,13 @@ export function createCommandPayload(mode: CommandMode, values?: CommandValues) 
 
 export function faultInfo(code: number): FaultInfo {
   return motorFaults[code] ?? { name: "UNKNOWN", description: "未知 STM32 故障，请检查固件日志和 fault code 定义" };
+}
+
+/** HardwareStatus.fault_code and MotorControlStatus.fault_code only, never error_code/reject_code. */
+export function motorFaultText(code: number | undefined): string {
+  if (code == null || !Number.isInteger(code)) return "unknown";
+  if (code === 0) return "0";
+  const { name, description } = faultInfo(code);
+  return `${code} · ${name} · ${description}`;
 }
 
