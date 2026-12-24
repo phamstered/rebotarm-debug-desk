@@ -67,6 +67,22 @@ struct Core {
     monitor: super::monitor::History,
 }
 
+// Only for local failures before request_guarded. Once handed to the
+// transport, a missing reply cannot prove that the command was not sent.
+fn reject_before_dispatch(message: &Value, reason: String) -> Result<WireFrame, String> {
+    let Some(op @ ("position_move" | "position_group_start")) = message["op"].as_str() else {
+        return Err(reason);
+    };
+    let Some(id) = message["command_id"].as_str().filter(|id| !id.is_empty() && id.len() <= 128) else {
+        return Err(reason);
+    };
+    let reply = json!({
+        "op": format!("{op}_ack"), "command_id": id, "accepted": false,
+        "message": format!("本次运动未下发，桌面端拦截原因：{reason}。请确认条件满足后手动重试"),
+    });
+    WireFrame::parse(serde_json::to_vec(&reply).map_err(|e| e.to_string())?.into(), false)
+}
+
 fn annotate_motor_error(tasks: &Tasks, ticket: Option<u64>, result: Result<WireFrame,String>) -> Result<WireFrame,String> {
     result.map_err(|error| {
         if let Some(task)=tasks.snapshot().filter(|t|Some(t.id)==ticket && t.kind==super::tasks::Kind::Motor && t.phase==super::tasks::Phase::Stopping) {
@@ -1151,7 +1167,7 @@ impl Runtime {
         };
         let op = message["op"].as_str().ok_or("请求缺少 op")?;
         if transport.hello.metadata["runtime_gateway"] == true && super::tasks::actuation(op, &message) {
-            return Err("Jetson Runtime 已接管，禁止从旧入口提交运动".into());
+            return reject_before_dispatch(&message, "Jetson Runtime 已接管，禁止从旧入口提交运动".into());
         }
         if op == "runtime_task" {
             if transport.hello.metadata["runtime_gateway"] != true {
@@ -1204,7 +1220,7 @@ impl Runtime {
             "position_move" | "position_group_start" | "visual_pick_start"
         ) && transport.hello.metadata["motion_observation_supported"] != true
         {
-            return Err("请更新 Bridge：多窗口执行需要只读运动观察与任务终态查询".into());
+            return reject_before_dispatch(&message, "请更新 Bridge：多窗口执行需要只读运动观察与任务终态查询".into());
         }
         if matches!(op, "position_motion_info" | "visual_pick_status") {
             let source = if op == "position_motion_info" {
@@ -1351,7 +1367,10 @@ impl Runtime {
             let core = self.core.lock().unwrap();
             core.validate(native_label, attachment)?;
             self.tasks.touch(&attachment.owner(), Instant::now());
-            let admission = self.tasks.admit(attachment.owner(), &message, Instant::now())?;
+            let admission = match self.tasks.admit(attachment.owner(), &message, Instant::now()) {
+                Ok(admission) => admission,
+                Err(reason) => return reject_before_dispatch(&message, reason),
+            };
             if super::motor_command::disable(&message) { self.motor_stream.clear(); }
             if super::motor_stream::command(&message) {
               if let Some(ticket)=admission.ticket {
@@ -1378,7 +1397,7 @@ impl Runtime {
         }
         if let Err(error) = self.prepare_leased_record(admission.ticket, profile).await {
             self.tasks.reply(admission.ticket, attachment.epoch, &message, Err(&error));
-            return Err(error);
+            return reject_before_dispatch(&message, error);
         }
         let existing_stream = {
             let core = self.core.lock().unwrap();
@@ -1626,6 +1645,55 @@ mod tests {
             "rgbdRgbTopic":"/fixture/rgb", "rgbdMaxFps":30})
     }
 
+    fn assert_not_submitted(reply: WireFrame, op: &str, command: &str) {
+        assert_eq!(reply.op(), format!("{op}_ack"));
+        assert_eq!(reply.metadata["command_id"], command);
+        assert_eq!(reply.metadata["accepted"], false);
+        assert!(reply.metadata["message"].as_str().unwrap().contains("未下发"));
+    }
+
+    #[tokio::test]
+    async fn position_rejected_while_previous_terminal_is_on_disk_never_reaches_bridge() {
+        let (port, events, seen, server) = fake_bridge().await;
+        let hub = Runtime::default();
+        let path = std::env::temp_dir().join(super::super::controller_journal::new_id().unwrap()).join("leased.json");
+        hub.leased_recovery.restore(&hub.tasks, Ok(path.clone()));
+        hub.connect_profile(port, offline_profile("fixture.invalid")).await.unwrap();
+        seed_idle_activity(&hub).await;
+        let (page, _) = hub.attach("page-motion").unwrap();
+        let timeout = Duration::from_secs(2);
+        let submit = |op: &str, id: &str| hub.request("page-motion", &page, "test",
+            json!({"op":op,"command_id":id}), timeout);
+        let terminal = |id: &str| json!({"op":"position_motion","command_id":id,"motion_phase":"succeeded"});
+        assert_eq!(submit("position_move", "first").await.unwrap().metadata["accepted"], true);
+        events.send(terminal("first")).unwrap();
+        tokio::time::timeout(timeout, async {
+            while hub.tasks.leased_terminal().is_none() { tokio::task::yield_now().await; }
+        }).await.unwrap();
+        let original = hub.tasks.snapshot().unwrap();
+        assert_eq!(original.command_id, "first");
+        let record = std::fs::read(&path).unwrap();
+        for (op, id) in [("position_move", "second"), ("position_group_start", "group")] {
+            let reply = submit(op, id).await.unwrap();
+            assert!(reply.metadata["message"].as_str().unwrap().contains("first"));
+            assert_not_submitted(reply, op, id);
+            assert_eq!(hub.tasks.snapshot().as_ref(), Some(&original));
+            assert_eq!(std::fs::read(&path).unwrap(), record);
+        }
+        assert!(hub.leased_recovery.cleanup(&hub.tasks).unwrap());
+        assert!(hub.tasks.snapshot().is_none());
+        assert_eq!(submit("position_move", "manual-retry").await.unwrap().metadata["accepted"], true);
+        let sent: Vec<_> = seen.lock().unwrap().iter()
+            .filter(|m| matches!(m["op"].as_str(), Some("position_move" | "position_group_start" | "position_cancel")))
+            .map(|m| m["command_id"].clone()).collect();
+        assert_eq!(sent, vec![json!("first"), json!("manual-retry")]);
+        hub.tasks.observe(page.epoch, &terminal("manual-retry"));
+        assert!(hub.leased_recovery.cleanup(&hub.tasks).unwrap());
+        hub.close();
+        server.abort();
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
     #[tokio::test]
     async fn external_playback_blocks_loopback_publication_and_migration_without_a_local_bag_task() {
         use super::super::{activity::tests::{active, idle_value}, observations::Source};
@@ -1635,8 +1703,9 @@ mod tests {
         let (motion,_)=hub.attach("page-motion").unwrap();
         let request=json!({"op":"position_move","command_id":"external-conflict"});
         let timeout=Duration::from_secs(1);
-        assert!(hub.request("page-motion",&motion,"test",request.clone(),timeout).await.is_err(),
-            "a new connection needs actual idle evidence before motion");
+        // A new connection needs actual idle evidence before motion.
+        assert_not_submitted(hub.request("page-motion",&motion,"test",request.clone(),timeout).await.unwrap(),
+            "position_move", "external-conflict");
         let playing=Arc::new(AtomicBool::new(true)); let remote=playing.clone();
         hub.observations.start(motion.epoch,Arc::new(move |source,_| {
             let value=if source==Source::BagPlay && remote.load(Ordering::Acquire) {active(source)} else {idle_value(source)};
@@ -1644,7 +1713,8 @@ mod tests {
         }));
         hub.observations.read(motion.epoch,Source::BagPlay).await.unwrap();
         assert!(hub.bag_operations.snapshot().is_empty(),"this activity was not launched here");
-        assert!(hub.request("page-motion",&motion,"test",request.clone(),timeout).await.is_err());
+        assert_not_submitted(hub.request("page-motion",&motion,"test",request.clone(),timeout).await.unwrap(),
+            "position_move", "external-conflict");
         assert!(hub.tasks.migration("page-monitor").is_err());
         assert!(seen.lock().unwrap().iter().all(|m|m["op"]!="position_move"));
         hub.request("page-motion",&motion,"test",json!({"op":"joint_command","mode":3}),timeout).await.unwrap();
@@ -2055,7 +2125,8 @@ mod tests {
         let (new, _) = hub.attach_page("page-motion").await.unwrap();
         assert!(new.window.incarnation > old.window.incarnation);
         assert!(hub.tasks.migration("page-motion").is_err());
-        assert!(hub.request("page-motion", &new, "test", json!({"op":"position_move","command_id":"must-not-restart"}), Duration::from_secs(1)).await.is_err());
+        assert_not_submitted(hub.request("page-motion", &new, "test", json!({"op":"position_move","command_id":"must-not-restart"}), Duration::from_secs(1)).await.unwrap(),
+            "position_move", "must-not-restart");
         tokio::time::timeout(Duration::from_secs(2), async {
             while !seen.lock().unwrap().iter().any(|m| m["op"] == "position_cancel" && m["command_id"] == "reload-motion") {
                 tokio::task::yield_now().await;
@@ -2265,7 +2336,8 @@ mod tests {
         assert_eq!(job.run(&hub).await.unwrap()["success"],true);assert!(hub.tasks.snapshot().is_some());
         let saved_record=std::fs::read(&path).unwrap();
         assert!(String::from_utf8_lossy(&saved_record).contains(command.as_str().unwrap()));
-        assert!(hub.request("page-motion",&motion,"conflict",json!({"op":"position_move","command_id":"other"}),Duration::from_secs(1)).await.is_err());
+        assert_not_submitted(hub.request("page-motion",&motion,"conflict",json!({"op":"position_move","command_id":"other"}),Duration::from_secs(1)).await.unwrap(),
+            "position_move", "other");
         let Prepared::Job(job)=hub.prepare_joint4("page-calibration",&request,"capture_pose",Some("HANDS_CLEAR")).unwrap() else {panic!()};
         assert_eq!(job.run(&hub).await.unwrap()["message"],"sample 1");
         assert_eq!(std::fs::read(&path).unwrap(),saved_record, "capture does not replace the pose task record");
@@ -2343,7 +2415,8 @@ mod tests {
         assert!(hub.tasks.migration("page-motion").is_err());
         assert!(hub.request("page-monitor",&monitor,"renew",json!({"op":"trajectory_heartbeat","command_id":"direct-loopback"}),timeout).await.is_err());
         assert!(hub.request("page-motion",&motion,"cancel",json!({"op":"trajectory_cancel","command_id":"direct-loopback"}),timeout).await.is_err());
-        assert!(hub.request("page-motion",&motion,"position",json!({"op":"position_move","command_id":"conflict"}),timeout).await.is_err());
+        assert_not_submitted(hub.request("page-motion",&motion,"position",json!({"op":"position_move","command_id":"conflict"}),timeout).await.unwrap(),
+            "position_move", "conflict");
         hub.detach("page-monitor",&monitor).await.unwrap();hub.detach("page-motion",&motion).await.unwrap();
         tokio::time::timeout(timeout,async {
             while !seen.lock().unwrap().iter().any(|m|m["op"]=="trajectory_cancel" && m["command_id"]=="direct-loopback") {tokio::task::yield_now().await;}
@@ -2450,7 +2523,7 @@ mod tests {
         assert!(!seen.lock().unwrap().iter().any(|m|m["op"] == "position_move"));
         hub.detach("page-motion", &motor).await.unwrap();
         release.send(()).unwrap(); disk.join().unwrap();
-        assert!(starting.await.unwrap().is_err());
+        assert_not_submitted(starting.await.unwrap().unwrap(), "position_move", "blocked-position");
         assert!(hub.leased_recovery.cleanup(&hub.tasks).unwrap());
         assert!(!seen.lock().unwrap().iter().any(|m|m["op"] == "position_move"));
         hub.close(); server.await.unwrap();
@@ -2644,16 +2717,11 @@ mod tests {
         .unwrap();
         assert!(std::fs::read_to_string(&path).unwrap().contains("motor-"));
         assert!(hub.tasks.migration("page-motor").is_err());
-        assert!(hub
-            .request(
-                "main",
-                &main,
-                "control",
-                json!({"op":"position_move","command_id":"conflict"}),
-                timeout
-            )
-            .await
-            .is_err());
+        assert_not_submitted(
+            hub.request("main", &main, "control", json!({"op":"position_move","command_id":"conflict"}), timeout)
+                .await.unwrap(),
+            "position_move", "conflict",
+        );
         assert!(!seen
             .lock()
             .unwrap()
@@ -2746,7 +2814,8 @@ mod tests {
         let timeout = Duration::from_secs(3);
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert!(!seen.lock().unwrap().iter().any(|m|m["op"]=="joint_command" || m["op"]=="position_move"));
-        assert!(hub.request("page-motion",&motion,"test",json!({"op":"position_move","command_id":"conflict"}),timeout).await.is_err());
+        assert_not_submitted(hub.request("page-motion",&motion,"test",json!({"op":"position_move","command_id":"conflict"}),timeout).await.unwrap(),
+            "position_move", "conflict");
         hub.tasks.controller_remote_completed(id); // Simulated bound remote completion proof.
         assert!(hub.tasks.poll(motion.epoch, Instant::now()).is_none());
         hub.request("page-motion",&motion,"test",json!({"op":"joint_command","mode":3}),timeout).await.unwrap();

@@ -80,8 +80,11 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
   const activeGroup = useRef<MotionGroup | null>(null);
   const groupAction = useRef(false);
   const [groupActionBusy, setGroupActionBusy] = useState(false);
-  const context = useRef({ connected, profileKey, localBlock, armed, info });
-  context.current = { connected, profileKey, localBlock, armed, info };
+  // Bridge completion can precede durable release in the desktop session.
+  // Only gate new starts here. The owner can still cancel or resume a group.
+  const startBusy = info.busy || shared.task?.kind === "position";
+  const context = useRef({ connected, profileKey, localBlock, armed, info, startBusy });
+  context.current = { connected, profileKey, localBlock, armed, info, startBusy };
 
   useEffect(() => {
     const current = ++generation.current;
@@ -266,7 +269,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
 
   async function execute(position: CustomPosition | "home" | { kind: "joint"; jointName: string; position: number } | { kind: "joints"; jog?: JogStep; targets: Record<string, number>; duration: number } | { kind: "tcp"; jog?: JogStep; pose: TcpPose; duration?: number; gripperPosition?: number } | { kind: "group"; group: MotionGroup }) {
     const value = context.current;
-    if (locked.current || value.info.busy) { recordLog("rejected", "已有运动任务，未重复下发", "warn"); return; }
+    if (locked.current || value.startBusy) { recordLog("rejected", "已有运动任务，未重复下发", "warn"); return; }
     const groupInput = typeof position === "object" && "kind" in position && position.kind === "group" ? position.group : undefined;
     if (typeof position === "object" && "kind" in position && position.kind === "group") {
       const why = validateMotionGroup(groupInput);
@@ -348,6 +351,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
       if (generation.current !== current || active.current !== id) return;
       const ack = group ? "position_group_start_ack" : "position_move_ack";
       if (reply.op === ack && reply.accepted === false) {
+        if (reply.command_id !== id) throw new Error("运动拒绝回执编号不匹配");
         locked.current = false;
         active.current = ""; activeGroup.current = null;
         recordLog("rejected", reply.message || "未通过执行校验", "error", id);
@@ -402,7 +406,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
   }
   return {
     trajectoryDrive: info.trajectoryDrive, logs, recordLog, state, homePositions: info.home, gripper: info.gripper, armed, setArmed,
-    busy: positionMotionBusy(state.phase) || info.busy,
+    busy: positionMotionBusy(state.phase) || startBusy,
     armSettling: connected && !localBlock && info.armSettling,
     reason: !connected ? "请先连接 Jetson" : localBlock || (!info.available ? info.message : ""),
     jointRotationReason: !connected ? "请先连接 Jetson" : localBlock || (!info.available ? info.message : "") ||
