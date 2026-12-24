@@ -195,6 +195,67 @@ describe("saved MoveIt motion", () => {
     expect(request.mock.calls.filter(([m]) => m.op === "position_motion_info")).toHaveLength(2);
     unmount();
   });
+  it("holds the start gate through native cleanup after a successful jog, even for a stale handler", async () => {
+    native.enabled = true;
+    const { result, request, emit, rerender } = setup({ tcp_pose_supported: true, jog_supported: true });
+    await waitFor(() => expect(result.current.tcpPoseReason).toBe(""));
+    act(() => result.current.setArmed(true));
+    const jog = result.current.executeJog!;
+    const step = { axis: "y", frame: "base", delta: -.04, planning_time_s: 5 } as const;
+    const pose = { frame_id: "base_link", tcp_link: "gripper_link", position: [.4, 0, .2] as [number, number, number],
+      orientation: [0, 0, 0, 1] as [number, number, number, number] };
+    const moves = () => request.mock.calls.filter(([m]) => m.op === "position_move");
+    await act(() => jog(step, 2, pose));
+    const id = result.current.state.commandId;
+    shared.task = { kind: "position", phase: "stopping" };
+    await act(async () => emit({ op: "position_motion", command_id: id, motion_phase: "succeeded" }));
+    expect(result.current.busy).toBe(true);
+    await act(() => jog(step, 2, pose));
+    await act(() => result.current.cancel());
+    expect(result.current.state).toMatchObject({ commandId: id, phase: "succeeded" });
+    expect(result.current.armed).toBe(true);
+    expect(request.mock.calls.some(([m]) => m.op === "position_cancel")).toBe(false);
+    shared.task = null;
+    rerender({ connected: true, profile: "jetson", block: "" });
+    expect(result.current.busy).toBe(false);
+    expect(moves()).toHaveLength(1);
+    await act(() => result.current.executeJog!(step, 2, pose));
+    expect(moves()).toHaveLength(2);
+    expect(result.current.state.commandId).not.toBe(id);
+  });
+
+  it("ends only the unsent attempt on a matching rejection, with no cancel or automatic retry", async () => {
+    native.enabled = true;
+    const { result, request } = setup();
+    await waitFor(() => expect(result.current.reason).toBe(""));
+    act(() => result.current.setArmed(true));
+    request.mockImplementationOnce(async m => ({
+      op: "position_move_ack", command_id: m.command_id, accepted: false, message: "未下发，上一任务仍在收尾",
+    }));
+    await act(() => result.current.execute(point));
+    const id = result.current.state.commandId;
+    expect(result.current.state).toMatchObject({ phase: "failed", message: "未下发，上一任务仍在收尾" });
+    expect(result.current.busy).toBe(false);
+    await act(() => result.current.cancel());
+    expect(request.mock.calls.filter(([m]) => m.op !== "position_motion_info")).toHaveLength(1);
+    await act(() => result.current.execute(point));
+    expect(result.current.state.commandId).not.toBe(id);
+    expect(result.current.busy).toBe(true);
+  });
+
+  it.each(["other-command", undefined])("does not release a native command on rejection for %s", async command_id => {
+    native.enabled = true;
+    const { result, request } = setup();
+    await waitFor(() => expect(result.current.reason).toBe(""));
+    act(() => result.current.setArmed(true));
+    request.mockResolvedValueOnce({ op: "position_move_ack", command_id, accepted: false });
+    await act(() => result.current.execute(point));
+    expect(result.current.state.phase).toBe("stop_failed");
+    expect(result.current.busy).toBe(true);
+    await act(() => result.current.execute(point));
+    expect(request.mock.calls.filter(([m]) => m.op === "position_move")).toHaveLength(1);
+  });
+
   it("native cached idle cannot unlock an uncertain accepted command", async () => {
     native.enabled = true;
     const { result, request, emit, unmount } = setup();
@@ -372,7 +433,7 @@ describe("saved MoveIt motion", () => {
     const { result, request } = setup();
     await waitFor(() => expect(result.current.reason).toBe(""));
     act(() => result.current.setArmed(true));
-    request.mockImplementation(async (m) => m.op === "position_move" ? { op: "position_move_ack", accepted: false, message: "硬件故障" } : { op: m.op, available: true });
+    request.mockImplementation(async (m) => m.op === "position_move" ? { op: "position_move_ack", accepted: false, command_id: m.command_id, message: "硬件故障" } : { op: m.op, available: true });
     await act(async () => result.current.execute(point));
     expect(result.current.state).toMatchObject({ phase: "failed", message: "硬件故障" });
     expect(result.current.busy).toBe(false);

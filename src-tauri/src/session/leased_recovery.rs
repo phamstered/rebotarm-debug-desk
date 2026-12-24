@@ -176,8 +176,18 @@ pub fn initialize(app: &AppHandle) {
             .map_err(|e| e.to_string()),
     );
     let handle = app.clone();
+    let wake = hub.tasks.leased_cleanup_wake();
     tauri::async_runtime::spawn(async move {
         loop {
+            // Wake on verified completion. Keep the retry interval for disk
+            // errors, and avoid scheduling blocking work while idle.
+            if tokio::time::timeout(Duration::from_millis(500), wake.notified())
+                .await
+                .is_err()
+                && handle.state::<Runtime>().tasks.leased_terminal().is_none()
+            {
+                continue;
+            }
             let handle_worker = handle.clone();
             // A disk wait must not occupy the async transport executor.
             let result = tauri::async_runtime::spawn_blocking(move || {
@@ -201,7 +211,6 @@ pub fn initialize(app: &AppHandle) {
                 Err(error) => eprintln!("运动恢复清理任务失败：{error}"),
                 _ => {}
             }
-            tokio::time::sleep(Duration::from_millis(500)).await;
         }
     });
 }
@@ -303,6 +312,49 @@ mod tests {
             (Kind::Joint4, Some("reset")),
         ]
     }
+    #[test]
+    fn position_terminal_wakes_cleanup_once_and_disk_failure_keeps_the_next_move_blocked() {
+        use futures_util::FutureExt;
+
+        let path = path();
+        let tasks = Arc::new(Tasks::default());
+        let recovery = Recovery::default();
+        recovery.restore(&tasks, Ok(path.clone()));
+        let wake = tasks.leased_cleanup_wake();
+        let (admission, request, owner) = begin(&tasks, Kind::Position, None);
+        let id = admission.ticket.unwrap();
+        recovery.prepare(&tasks, id, profile()).unwrap();
+        assert!(admission.permit.unwrap()());
+        tasks.reply(
+            Some(id),
+            1,
+            &request,
+            Ok(&json!({"op":"position_move_ack","command_id":"durable-test","accepted":true})),
+        );
+        let terminal =
+            json!({"op":"position_motion","command_id":"durable-test","motion_phase":"succeeded"});
+        tasks.observe(2, &terminal);
+        assert!(wake.notified().now_or_never().is_none());
+        assert!(!recovery.cleanup(&tasks).unwrap());
+
+        // Simulate a worker that only starts waiting after the event arrived.
+        tasks.observe(1, &terminal);
+        assert!(wake.notified().now_or_never().is_some());
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(recovery.cleanup(&tasks).is_err());
+        tasks.observe(1, &terminal);
+        assert!(wake.notified().now_or_never().is_none());
+        let next = json!({"op":"position_move","command_id":"next"});
+        assert!(tasks.admit(owner.clone(), &next, Instant::now()).is_err());
+        assert_eq!(tasks.leased_terminal().unwrap().id, id);
+
+        fs::remove_dir(&path).unwrap();
+        assert!(recovery.cleanup(&tasks).unwrap());
+        assert!(tasks.admit(owner, &next, Instant::now()).is_ok());
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn all_leased_kinds_restart_query_only_and_retain_reservation_until_durable_cleanup() {
         use std::os::unix::fs::PermissionsExt;

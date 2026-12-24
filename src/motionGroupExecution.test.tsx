@@ -21,7 +21,7 @@ describe("Bridge-owned motion groups", () => {
     const h = setup(); await waitFor(() => expect(h.result.current.groupReason).toBe("")); act(() => h.result.current.setArmed(true));
     const original = h.request.getMockImplementation()!;
     h.request.mockImplementation(async message => message.op === "position_group_start"
-      ? { op: "position_group_start_ack", accepted: false, message: "控制器反馈已过期" } : original(message));
+      ? { op: "position_group_start_ack", accepted: false, command_id: message.command_id, message: "控制器反馈已过期" } : original(message));
     await act(async () => h.result.current.executeGroup!(group()));
     expect(h.result.current.state).toMatchObject({ phase: "failed", label: "取放", message: "控制器反馈已过期", group: { id: "g1", index: 0, stepLabel: "姿态0", phase: "preparing" } });
     expect(h.result.current.state.commandId).not.toBe(""); expect(h.result.current.busy).toBe(false);

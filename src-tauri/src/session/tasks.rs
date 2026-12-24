@@ -83,6 +83,7 @@ struct Inner {
     finite_recovery_enabled: bool,
     motor_recovery_enabled: bool,
     leased_recovery_enabled: bool,
+    leased_cleanup_wake: Arc<tokio::sync::Notify>,
     task: Option<Task>,
     automation: Option<Owner>,
     migrations: BTreeSet<String>,
@@ -244,6 +245,9 @@ fn leased_complete(inner: &mut Inner) {
         task.leased_terminal = true;
         task.snapshot.phase = Phase::Stopping;
         task.snapshot.message = "原任务终态已核验，等待恢复记录清理".into();
+        // The single worker may still be completing the previous cleanup.
+        // notify_one retains a permit even when no waiter is registered yet.
+        inner.leased_cleanup_wake.notify_one();
     } else { inner.task = None; }
 }
 
@@ -285,6 +289,9 @@ impl Tasks {
     }
 
     pub fn enable_leased_recovery(&self) { self.inner.lock().unwrap().leased_recovery_enabled = true; }
+    pub(super) fn leased_cleanup_wake(&self) -> Arc<tokio::sync::Notify> {
+        self.inner.lock().unwrap().leased_cleanup_wake.clone()
+    }
     pub fn leased_needs_prepare(&self, id: u64) -> bool {
         self.inner.lock().unwrap().task.as_ref().is_some_and(|t|
             t.snapshot.id == id && t.leased_durable && !t.leased_prepared && !t.leased_terminal)
