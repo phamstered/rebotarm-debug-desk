@@ -133,13 +133,75 @@ fn acknowledge(proof: &mut Motor, epoch: u64, previous: u32, ack: &Value) -> Res
     Ok(())
 }
 
+// Only a running, hash-matched exit journal can request this handshake.
+// The marker carries no authority on its own: check both live streams again
+// in the transport queue, and never resend when the same progress is polled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct DrainRequest {
+    boot: u64,
+    generation: u32,
+    sequence: u32,
+    stamp: u64,
+}
+
+impl DrainRequest {
+    pub(super) fn parse(line: &str) -> Option<Self> {
+        let fields = line.strip_prefix("ARM_STAGE|cleanup|DISABLE_PROOF ")?;
+        let mut parts = fields.split(' ');
+        let boot = parts.next()?.parse().ok()?;
+        let generation = parts.next()?.parse().ok()?;
+        let sequence = parts.next()?.parse().ok()?;
+        let stamp = parts.next()?.parse().ok()?;
+        (parts.next().is_none() && boot != 0 && generation != 0 && stamp != 0)
+            .then_some(Self { boot, generation, sequence, stamp })
+    }
+
+    fn matches(self, drive: &Evidence) -> bool {
+        drive.boot.parse().ok() == Some(self.boot)
+            && drive.value["control_epoch"] == self.generation
+            && drive.value["protocol_version"] == 4
+            && drive.value["enabled_joint_mask"] == 0
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ExitCheck {
+    Final,
+    BeforeDrain(DrainRequest),
+    AfterDrain(DrainRequest),
+}
+
+impl ExitCheck {
+    fn permits(self, drive: &Evidence, sequence: u32) -> bool {
+        match self {
+            Self::Final => true,
+            // Both samples use the same firmware clock. A delayed SSH reply
+            // must not authorize a write past the observer's 10 s window.
+            Self::BeforeDrain(req) => req.matches(drive) && req.sequence == sequence
+                && drive.stamp.checked_sub(req.stamp).is_some_and(|ns| (1..5_000_000_000).contains(&ns)),
+            Self::AfterDrain(_) => false,
+        }
+    }
+}
+
 pub(super) async fn verify(
     hub: &Runtime,
     id: u64,
     epoch: u64,
     profile: &Value,
     initial_boot: Option<&str>,
+    check: ExitCheck,
 ) -> Result<(), String> {
+    let completed = !matches!(check, ExitCheck::BeforeDrain(_));
+    let request = match check {
+        ExitCheck::Final => None,
+        ExitCheck::BeforeDrain(req) | ExitCheck::AfterDrain(req) => {
+            if initial_boot.and_then(|b| b.parse().ok()) != Some(req.boot) {
+                return Err("缺少原 STM32 启动身份或启动身份已改变，不补发 DISABLE".into());
+            }
+            Some(req)
+        }
+    };
     let since = Instant::now();
     let mut boot = initial_boot.map(str::to_owned);
     let mut pending: Option<(Motor, u64)> = None;
@@ -154,7 +216,7 @@ pub(super) async fn verify(
             }
             let ctx = hub
                 .tasks
-                .arm_exit_context(id, epoch)
+                .live_exit_context(id, epoch, completed)
                 .ok_or("退出任务已变更或被中止")?;
             if let Some(current) = &ctx.control {
                 if boot.get_or_insert_with(|| current.boot.clone()) != &current.boot {
@@ -169,6 +231,18 @@ pub(super) async fn verify(
             }
             let now = Instant::now();
             if let Some((drive, seq)) = paired(&ctx, since, now) {
+                if request.is_some_and(|req| !req.matches(drive)) {
+                    return Err("关闭回执与原控制代次或七轴状态不符，保留占用".into());
+                }
+                if let Some(req) = request {
+                    if req.sequence != 0 && (seq == 0 || !sequence_covers(seq, req.sequence)) {
+                        return Err("关闭回执序列倒退，保留占用".into());
+                    }
+                    if drive.stamp <= req.stamp {
+                        tokio::time::sleep(Duration::from_millis(40)).await;
+                        continue;
+                    }
+                }
                 if seq != 0 && drive.disabled() {
                     if pending
                         .as_ref()
@@ -176,7 +250,7 @@ pub(super) async fn verify(
                     {
                         return Ok(());
                     }
-                } else if pending.is_none() {
+                } else if pending.is_none() && check.permits(drive, seq) {
                     let mut proof = Motor::start(Some(&ctx), epoch, now)?;
                     proof.stopping(Some(&ctx), epoch, now);
                     let tasks = hub.tasks.clone();
@@ -185,9 +259,10 @@ pub(super) async fn verify(
                         .as_u64()
                         .ok_or("缺少控制会话编号")?;
                     let permit = Arc::new(move || {
-                        tasks.arm_exit_context(id, epoch).is_some_and(|current| {
+                        tasks.live_exit_context(id, epoch, completed).is_some_and(|current| {
                             paired(&current, since, Instant::now()).is_some_and(|(e, s)| {
-                                e.boot == expected_boot
+                                check.permits(e, s)
+                                    && e.boot == expected_boot
                                     && e.value["control_epoch"] == expected_epoch
                                     && s == seq
                                     && (s == 0 || !e.disabled())
@@ -206,7 +281,7 @@ pub(super) async fn verify(
     result.unwrap_or_else(|_| {
         let detail = hub
             .tasks
-            .arm_exit_context(id, epoch)
+            .live_exit_context(id, epoch, completed)
             .and_then(|ctx| {
                 let status = ctx.status?;
                 let drive = ctx.control?;
@@ -230,6 +305,25 @@ pub(super) async fn verify(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn drain_marker_must_be_exact_and_newer_feedback_must_arrive_in_time() {
+        let line = "ARM_STAGE|cleanup|DISABLE_PROOF 99 7 0 100";
+        let req = DrainRequest::parse(line).unwrap();
+        assert!(DrainRequest::parse(&format!("{line} extra")).is_none());
+        assert!(DrainRequest::parse(&line.replace("cleanup", "startup")).is_none());
+        let mut drive = feedback(Instant::now()).control.unwrap();
+        drive.boot = "99".into();
+        drive.value["protocol_version"] = json!(4);
+        drive.value["control_epoch"] = json!(7);
+        drive.value["enabled_joint_mask"] = json!(0);
+        for stamp in [1, 100, 101, 5_000_000_100] {
+            drive.stamp = stamp;
+            assert_eq!(ExitCheck::BeforeDrain(req).permits(&drive, 0), stamp == 101);
+            assert!(!ExitCheck::BeforeDrain(req).permits(&drive, 1));
+            assert!(!ExitCheck::AfterDrain(req).permits(&drive, 0));
+        }
+    }
 
     fn feedback(now: Instant) -> Context {
         let mut ctx = Context::new(1, &json!({"host":"fixture","statusTopic":"/status"})).unwrap();

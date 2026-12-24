@@ -468,11 +468,16 @@ impl Tasks {
     /// Only the original live arm job may finish a supported exit. A recovered
     /// journal, a replacement job or a concurrent stop cannot inherit this grant.
     pub(super) fn arm_exit_context(&self, id: u64, epoch: u64) -> Option<super::motor_task::Context> {
+        self.live_exit_context(id, epoch, true)
+    }
+
+    pub(super) fn live_exit_context(&self, id: u64, epoch: u64, completed: bool) -> Option<super::motor_task::Context> {
         let inner = self.inner.lock().unwrap();
         inner.task.as_ref().filter(|t| {
             t.snapshot.id == id && t.snapshot.kind == Kind::ArmMode && t.snapshot.epoch == epoch
                 && t.sent && !t.finite_restored && t.finite_terminal.is_none()
-                && t.controller.as_ref().is_some_and(|c| c.completed() && !c.requested())
+                && (completed || t.snapshot.phase == Phase::Running)
+                && t.controller.as_ref().is_some_and(|c| c.completed() == completed && !c.requested())
         })?;
         inner.motor_context.as_ref().filter(|c| c.epoch == epoch).cloned()
     }

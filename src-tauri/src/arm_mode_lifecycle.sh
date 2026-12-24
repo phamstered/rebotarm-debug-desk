@@ -182,6 +182,7 @@ arm_safe_stop() {
         # MCU. Do not ask that obsolete session to RETURN and re-enable motors.
         if [[ "$arm_mode" == 3 && "$arm_fault" == 0 ]]; then
             arm_confirm_disabled || return 1
+            if [[ "$service" == disable ]]; then arm_reset_proof=1; fi
             echo "Firmware is already persistently DISABLE; cleanup will not request RETURN."
             return 0
         fi
@@ -274,6 +275,50 @@ arm_check_manager_exit() {
     return 1
 }
 
+# Only an explicitly supported force-exit may ask the live native owner for
+# DISABLE. The observer is read-only. Never publish via the obsolete Manager.
+arm_wait_reset_receipt() {
+    arm_session_timeout 16 python3 - "$arm_tools" "$arm_sequence" <<'PY'
+import sys
+import time
+sys.path.insert(0, sys.argv[1])
+from trajectory_session import request
+
+def read():
+    m = request("motor", 4)
+    if not (m["protocol_version"] == 4 and m["boot_id"] > 0 and m["control_epoch"] > 0
+            and m["mode"] == 3 and m["fault_code"] == 0 and m["lease_id"] == 0
+            and m["enabled_joint_mask"] == 0 and m["switching"] is False
+            and m["operation_state"] in (0, 2, 3, 4) and type(m["disabled_verified"]) is bool):
+        sys.exit("强制退出未取得无故障、无租约的 DISABLE 状态，保留控制器")
+    return m
+
+first = read()
+boot, epoch, seq = first["boot_id"], first["control_epoch"], first["last_command_sequence"]
+if seq != int(sys.argv[2]):
+    sys.exit("硬件与驱动序列不一致，保留控制器")
+if seq and first["disabled_verified"]:
+    sys.exit(0)
+stamp = first["header"]["stamp"]
+stamp_ns = stamp["sec"] * 10**9 + stamp["nanosec"]
+if stamp_ns <= 0 or not 0 <= stamp["nanosec"] < 10**9:
+    sys.exit("驱动反馈时间戳无效，保留控制器")
+print(f"ARM_STAGE|cleanup|DISABLE_PROOF {boot} {epoch} {seq} {stamp_ns}", flush=True)
+end = time.monotonic() + 10
+while time.monotonic() < end:
+    m = read()
+    if (m["boot_id"], m["control_epoch"]) != (boot, epoch):
+        sys.exit("等待关闭回执期间 STM32 重启或控制代次变化，保留控制器")
+    current = m["last_command_sequence"]
+    if seq and (not current or (current - seq) % (2**32) >= 2**31):
+        sys.exit("关闭回执序列倒退，保留控制器")
+    if m["disabled_verified"] and current:
+        sys.exit(0)
+    time.sleep(.1)
+sys.exit("等待本次启动的 DISABLE 关闭回执超时，保留控制器，不自动重发")
+PY
+}
+
 arm_stop_controller() {
     local pid domain deadline state identity profile parent exit_log exit_fd offset rc
     local -a recovery_args=()
@@ -292,6 +337,11 @@ arm_stop_controller() {
             return 1
         }
         if [[ "$profile" != legacy ]]; then
+            if [[ "${1:-}" == recover-reset && "${arm_reset_proof:-0}" == 1 ]]; then
+                [[ "$pid" == "$arm_manager_pid" && "$(arm_owner_identity "$pid")" == "$identity" ]] || return 1
+                arm_wait_reset_receipt || return 1
+                arm_confirm_disabled && [[ "$arm_sequence" != 0 ]] || return 1
+            fi
             arm_progress cleanup "核验关闭回执并卸载受管轨迹控制器"
             [[ "$(arm_owner_identity "$pid")" == "$identity" ]] || return 1
             timeout 30 python3 "$arm_tools/trajectory_shutdown.py" --manager-pid "$pid" "${recovery_args[@]}" || {
@@ -626,7 +676,7 @@ arm_switch_resident() {
 }
 
 arm_clean_environment() {
-    local service="${1:-safe_stop}"
+    local service="${1:-safe_stop}" arm_reset_proof=0
     if [[ "$service" == disable ]]; then
         arm_progress safe-stop "检查当前输出状态，按需请求 DISABLE"
     else

@@ -209,7 +209,7 @@ Bridge 部署构建对所选包使用 `--cmake-clean-first`，避免 rsync 保�
 
 在配套 ROS 栈上，由桌面启动且关节组不变的 MIT 与 POS_VEL 轨迹预设可共用同一个 Controller Manager。每次切换仍须现场确认，停稳并明确关闭输出后才切换驱动。旧版插件沿用退出再启动流程。受管轨迹的启动进程与会话观察节点使用配套 ROS 栈的 Fast DDS 配置，每 350 ms 发送一次发现通告。显式指定的 DDS 配置优先，旧栈没有该文件时沿用原配置。Bridge 配置保持不变。
 
-「回零并退出控制」需要逐次确认支撑和路径安全。受管 MIT 使用固件 RETURN，POS_VEL 调用六轴 JTC。两种预设均在核验关闭回执后有序卸载。请同步更新 Jetson 的 ROS 控制栈，详见[回零退出](docs/basic-features.md#受管-pos-vel-回零退出)。
+「回零并退出控制」需要逐次确认支撑和路径安全。受管 MIT 使用固件 RETURN，POS_VEL 调用六轴 JTC。两种预设均在核验关闭回执后有序卸载。请同步更新 Jetson 的 ROS 控制栈，详见[回零退出](docs/basic-features.md#受管-pos-vel-回零退出)。STM32 手动复位后若旧轨迹进程仍在，请确认现场支撑和夹爪可释放，再使用[强制退出](docs/basic-features.md#强制退出并恢复初始状态)。新版会在卸载前核验本次启动的关闭回执。
 
 Status 控制模式支持「拖动示教」：六轴重力补偿/阻尼下手动拖动，夹爪可用手拨动，可保存姿态后切回 Trajectory 回放。需要配套 ROS 栈 `--mode=teaching` 支持；进入与退出需现场支撑确认，退出不会主动回零。见 [拖动示教说明](docs/basic-features.md#拖动示教六轴柔顺-手动夹爪)。
 

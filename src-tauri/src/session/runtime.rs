@@ -3000,7 +3000,15 @@ mod tests {
         server.abort();
     }
 
+    use super::super::arm_exit::{DrainRequest, ExitCheck};
+
     async fn completed_arm_exit(port: u16) -> (Runtime, Value, u64, u64) {
+        let (hub, profile, id, epoch) = running_arm_exit(port).await;
+        hub.tasks.controller_remote_completed(id);
+        (hub, profile, id, epoch)
+    }
+
+    async fn running_arm_exit(port: u16) -> (Runtime, Value, u64, u64) {
         let hub = Runtime::default();
         let mut profile = offline_profile("isolated-exit.invalid");
         // Keep the robot identity, but make SSH readers fail before launching.
@@ -3011,7 +3019,6 @@ mod tests {
         let (page, _) = hub.attach("page-control").unwrap();
         let id = hub.tasks.begin_arm_mode(page.owner()).unwrap();
         hub.tasks.controller_sent(id).unwrap();
-        hub.tasks.controller_remote_completed(id);
         (hub, profile, id, page.epoch)
     }
 
@@ -3083,12 +3090,73 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn arm_exit_drains_only_after_one_verified_request_then_rechecks_read_only() {
+        for seq in [0, 32] {
+            let (port, events, seen, server) = fake_bridge().await;
+            let (hub, profile, id, epoch) = running_arm_exit(port).await;
+            let req = DrainRequest::parse(&format!("ARM_STAGE|cleanup|DISABLE_PROOF 99 7 {seq} 1")).unwrap();
+            let mut after_ack = 0;
+            let verify = async {
+                super::super::arm_exit::verify(&hub, id, epoch, &profile, Some("99"), ExitCheck::BeforeDrain(req)).await.unwrap();
+                assert_eq!(hub.tasks.snapshot().unwrap().id, id);
+                hub.tasks.controller_remote_completed(id);
+                super::super::arm_exit::verify(&hub, id, epoch, &profile, Some("99"), ExitCheck::AfterDrain(req)).await.unwrap();
+            };
+            tokio::select! {
+                _ = verify => (),
+                _ = exit_feedback(&events, |_| {
+                    if !seen.lock().unwrap().iter().any(|m| m["op"] == "joint_command") {
+                        return (seq, false);
+                    }
+                    after_ack += 1;
+                    (123, after_ack >= 6)
+                }) => unreachable!(),
+            }
+            assert!(after_ack > 6);
+            let sent = seen.lock().unwrap();
+            let commands: Vec<_> = sent.iter().filter(|m| m["op"] == "joint_command").collect();
+            assert_eq!(commands.len(), 1);
+            assert_eq!(commands[0]["mode"], 3);
+            drop(sent);
+            assert!(hub.tasks.controller_finish(id, true, ""));
+            hub.close();
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn arm_exit_rejects_wrong_drain_identity_and_completed_job() {
+        for case in ["boot", "generation", "enabled", "completed", "missing"] {
+            let (port, events, seen, server) = fake_bridge().await;
+            let (hub, profile, id, epoch) = running_arm_exit(port).await;
+            let req = DrainRequest::parse("ARM_STAGE|cleanup|DISABLE_PROOF 99 7 0 1").unwrap();
+            let boot = (case != "missing").then_some("99");
+            if case == "completed" { hub.tasks.controller_remote_completed(id); }
+            tokio::select! {
+                result = super::super::arm_exit::verify(&hub, id, epoch, &profile, boot, ExitCheck::BeforeDrain(req)) => assert!(result.is_err(), "{case}"),
+                _ = exit_feedback(&events, |caps| {
+                    match case {
+                        "boot" => caps["boot_id"] = json!("100"),
+                        "generation" => caps["control_epoch"] = json!(8),
+                        "enabled" => caps["enabled_joint_mask"] = json!(1),
+                        _ => {}
+                    }
+                    (0, false)
+                }) => unreachable!(),
+            }
+            assert!(!seen.lock().unwrap().iter().any(|m| m["op"] == "joint_command"), "{case}");
+            hub.close();
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
     async fn arm_exit_after_reset_waits_for_verified_disable() {
         let (port, events, seen, server) = fake_bridge().await;
         let (hub, profile, id, epoch) = completed_arm_exit(port).await;
         let mut after_ack = 0;
         let result = tokio::select! {
-            result = super::super::arm_exit::verify(&hub, id, epoch, &profile, None) => result,
+            result = super::super::arm_exit::verify(&hub, id, epoch, &profile, None, ExitCheck::Final) => result,
             _ = exit_feedback(&events, |_| {
                 if !seen.lock().unwrap().iter().any(|m| m["op"] == "joint_command") {
                     return (0, false);
@@ -3114,7 +3182,7 @@ mod tests {
         let (port, events, seen, server) = fake_bridge().await;
         let (hub, profile, id, epoch) = completed_arm_exit(port).await;
         tokio::select! {
-            result = super::super::arm_exit::verify(&hub, id, epoch, &profile, None) => result.unwrap(),
+            result = super::super::arm_exit::verify(&hub, id, epoch, &profile, None, ExitCheck::Final) => result.unwrap(),
             _ = exit_feedback(&events, |_| (42, true)) => unreachable!(),
         }
         assert!(!seen.lock().unwrap().iter().any(|m| m["op"] == "joint_command"));
@@ -3127,7 +3195,7 @@ mod tests {
         let (port, events, seen, server) = fake_bridge().await;
         let (hub, profile, id, epoch) = completed_arm_exit(port).await;
         let result = tokio::select! {
-            result = super::super::arm_exit::verify(&hub, id, epoch, &profile, None) => result,
+            result = super::super::arm_exit::verify(&hub, id, epoch, &profile, None, ExitCheck::Final) => result,
             _ = exit_feedback(&events, |_| (0, false)) => unreachable!(),
             _ = tokio::time::sleep(Duration::from_secs(6)) => panic!("unbounded stop verification"),
         };
@@ -3145,7 +3213,7 @@ mod tests {
             let (port, events, seen, server) = fake_bridge().await;
             let (hub, profile, id, epoch) = completed_arm_exit(port).await;
             let result = tokio::select! {
-                result = super::super::arm_exit::verify(&hub, id, epoch, &profile, Some("99")) => result,
+                result = super::super::arm_exit::verify(&hub, id, epoch, &profile, Some("99"), ExitCheck::Final) => result,
                 _ = exit_feedback(&events, |caps| {
                     if !seen.lock().unwrap().iter().any(|m| m["op"] == "joint_command") {
                         return (0, false);
@@ -3174,7 +3242,7 @@ mod tests {
         let (page, _) = hub.attach("page-control").unwrap();
         assert_ne!(epoch, page.epoch);
         tokio::select! {
-            result = super::super::arm_exit::verify(&hub, id, epoch, &profile, None) => assert!(result.is_err()),
+            result = super::super::arm_exit::verify(&hub, id, epoch, &profile, None, ExitCheck::Final) => assert!(result.is_err()),
             _ = exit_feedback(&events, |_| (0, false)) => unreachable!(),
         }
         for trace in [&seen, &next_seen] {
