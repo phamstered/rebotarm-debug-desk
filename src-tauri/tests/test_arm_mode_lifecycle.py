@@ -209,6 +209,57 @@ echo "$$|$FASTRTPS_DEFAULT_PROFILES_FILE|$FASTDDS_DEFAULT_PROFILES_FILE|$*"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('trajectory_shutdown.py --manager-pid 123 --recover-reset', events)
 
+    def test_force_exit_requests_proof_before_draining_a_reset_manager(self):
+        mock = r'''
+            mkdir -p "$arm_tools"
+            cat > "$arm_tools/trajectory_session.py" <<'PY'
+import os
+from pathlib import Path
+root = Path(os.environ["ROOT"])
+case = os.environ["CASE"]
+count = 0
+def request(op, timeout):
+    global count
+    assert op == 'motor'
+    count += 1
+    ready = case == "verified" or count >= 3
+    if ready:
+        (root / "ack").touch()
+    return dict(header=dict(stamp=dict(sec=count, nanosec=1)), protocol_version=4, boot_id=100 if count > 1 and case == "reboot" else 99,
+                control_epoch=7, mode=3, fault_code=0, lease_id=int(case == "lease"),
+                operation_state=0, switching=False, enabled_joint_mask=0,
+                last_command_sequence=50 if ready else 0, disabled_verified=ready)
+PY
+            arm_read_hardware() {
+                ros2 topic | sed "s/sequence: 50/sequence: $([[ -f "$ROOT/ack" || "$CASE" == verified ]] && echo 50 || echo 0)/"
+            }
+            arm_controller_profile() { echo MIT; }
+            arm_owner_identity() { echo fixture; }
+            python3() {
+                if [[ "$1" == - ]]; then command python3 "$@"; return; fi
+                echo "drain:$*" >> "$EVENTS"
+                [[ -f "$ROOT/ack" ]]
+            }
+            kill() { [[ "$1" != -0 ]] || return 1; echo "signal:$*" >> "$EVENTS"; }
+            stop_pg() { :; }
+            arm_stop_orphans() { :; }
+            arm_verify_clean() { :; }
+        '''
+        for case in ('reset', 'verified', 'reboot', 'lease', 'ordinary', 'prepare'):
+            args = {'ordinary': 'arm_clean_environment safe_stop',
+                    'prepare': 'arm_prepared=1 arm_clean_environment disable'}.get(
+                        case, 'arm_clean_environment disable recover-reset')
+            result, events, _ = self.run_shell(mock + f'export CASE={case}; {args}', controller=1)
+            self.assertEqual(result.returncode == 0, case in ('reset', 'verified'), (case, result.stderr))
+            self.assertEqual(result.stdout.count('ARM_STAGE|cleanup|DISABLE_PROOF 99 7 0 1000000001'),
+                             int(case in ('reset', 'reboot')), case)
+            self.assertNotIn('service:', events)
+            self.assertEqual('signal:-INT' in events, case in ('reset', 'verified'))
+            if case in ('reboot', 'lease'):
+                self.assertNotIn('drain:', events)
+            if case in ('reset', 'verified'):
+                self.assertIn('trajectory_shutdown.py --manager-pid 123 --recover-reset', events)
+
     def test_failed_observer_does_not_fall_back_or_duplicate_disable(self):
         body = r'''
             mkdir -p "$arm_tools"; touch "$arm_tools/trajectory_session.py"

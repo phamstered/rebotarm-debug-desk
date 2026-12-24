@@ -833,6 +833,8 @@ Controller 任务停止协调复用现有 `joint_command mode=3` 和 HardwareSta
 
 独立 `disable-stop` 和 `force-exit` 的最终核验使用原生会话的两路反馈。远端清理成功后，HardwareStatus 与 MotorControlStatus 必须同时更新，反馈龄均小于 500 ms，均报告 mode=3、故障码为零且序列号相同。驱动必须无租约、无切换或待处理事务。只有非零序列、`enabled_joint_mask=0` 和 `disabled_verified=true` 才能确认关闭。
 
+明确确认支撑的 `force-exit` 在受管 Manager 持续 DISABLE 且缺少关闭证明时，先由远端只读观察器输出 `ARM_STAGE|cleanup|DISABLE_PROOF <boot_id> <control_epoch> <last_command_sequence> <stamp_ns>`，等待同一启动和代次的新回执。原生发出请求时，驱动源时间须比该标记中的采样时间更新且相差小于 5 秒，避免延迟查询触发过期请求。该记录仅用于协调本次卸载，不代表操作成功。只有匹配版本、任务 ID 和命令摘要的运行中记录、原生当前强制退出任务与同一连接的新鲜双路反馈一致时才能请求关闭。提交前再次核验代次、序列、协议 v4 和零使能掩码。重复查询不重发，恢复记录不继承授权。收到回执后由控制栈独立验证再卸载，走过补取步骤后最终核验只读。常规回零、启动预检和驱动准备不触发此流程。
+
 满足上述反馈前提但尚未确认关闭时，Rust 最多提交一次 `joint_command mode=3`。Bridge 仍按既有协议分配并发送三帧，ACK 对应最后一帧。随后两路反馈的源时间必须推进，序列须覆盖该 ACK，且 STM32 启动编号和驱动控制代次保持一致。核验限时 4 秒，超时保留原任务供人工恢复。缺失或过期的反馈不能作为关闭证明，关闭证明本身不表示机械静止。
 
 
@@ -995,7 +997,7 @@ plugin 状态查询和独立 MCU 回读都必须晚于该会话首次保持请�
 
 桌面原生 `start_arm_mode` 的 `mode="stop"` 要求 `supportConfirmed=true`。用户逐次确认回零路径与支撑。受管 POS_VEL 调用 Jetson 上的 `trajectory_home.py --support-confirmed --manager-pid <PID>`，仅对当前手臂 JTC 提交目标。MIT 保留原有 RETURN。预设切换与显式回零使用不同入口。两种受管预设在收到关闭证明后均由 `trajectory_shutdown.py --manager-pid <PID>` 复核会话并有序卸载。未确认不会自动重复提交。该流程沿用原有 Bridge 和 MCU 消息。
 
-只有已确认支撑的 `mode="force-exit"` 允许传入 `trajectory_shutdown.py --recover-reset`。该选项仅用于新固件已连续证明全局关闭、旧非零启动标识不同且插件已禁止运动并报告未就绪的恢复。在线切换的写服务在 HOLD 和 DISABLE 前都要复核进程启动时间、受管 launch、域和节点唯一性。缺失验证脚本将拒绝在线切换。
+只有已确认支撑的 `mode="force-exit"` 允许传入 `trajectory_shutdown.py --recover-reset`。该选项仅用于新固件已连续证明全局关闭、旧非零启动标识不同且插件已禁止运动并报告未就绪的恢复。旧常驻驱动的 `hold_for_switch=true` 还要求未配置或未激活的硬件、已禁止运动的旧会话、匹配驱动类型的首次应答和稳定的非零发布序列。在线切换的写服务在 HOLD 和 DISABLE 前都要复核进程启动时间、受管 launch、域和节点唯一性。缺失验证脚本将拒绝在线切换。
 
 桌面原生 `start_arm_mode` 在 `mode="trajectory"` 时接受可选
 `trajectoryDrive:{mode:"MIT"|"POS_VEL",speedLimit:number}`，并要求 `supportConfirmed=true`。

@@ -1,6 +1,7 @@
 //! Application-owned finite arm environment transitions. One remote submission;
 //! successful completion also needs fresh state from the same robot profile.
 use super::{
+    arm_exit::{DrainRequest, ExitCheck},
     controller_journal::{Job, Proof},
     controller_stop::Outcome,
     controller_task::{rows, same_profile},
@@ -242,12 +243,14 @@ impl Guard {
 
     async fn confirm_exit(
         &mut self, epoch: u64, profile: &Value, boot: Option<&str>, progress: &Channel<Progress>,
+        drain: Option<DrainRequest>,
     ) -> Result<(), String> {
         let message = "控制进程已退出，正在核验七轴输出关闭回执";
         self.progress(message);
         let _ = progress.send(Progress { stage: "verify".into(), message: message.into(), failed: false });
         let hub = self.app.state::<Runtime>();
-        let result = super::arm_exit::verify(&hub, self.id, epoch, profile, boot).await;
+        let check = drain.map_or(ExitCheck::Final, ExitCheck::AfterDrain);
+        let result = super::arm_exit::verify(&hub, self.id, epoch, profile, boot, check).await;
         let current = hub.context();
         let detail = match result {
             Err(reason) => reason,
@@ -278,6 +281,10 @@ pub async fn start(
     drive: Option<crate::trajectory_drive::Request>,
     progress: Channel<Progress>,
 ) -> Result<RemoteActionResult, String> {
+    // Only the supported force-exit entry point grants pre-drain authority.
+    // All other stop checks use the existing disable-stop workflow.
+    let force_exit = mode == "force-exit";
+    let mode = if force_exit { "disable-stop".to_owned() } else { mode };
     let id = hub.begin_arm_mode(&label, &profile)?;
     let mut guard = Guard {
         tasks: hub.tasks.clone(),
@@ -343,6 +350,8 @@ pub async fn start(
         let explicit_exit = mode == "disable-stop";
         let exit_boot = if explicit_exit || drive.is_some() { hub.tasks.current_motor_boot(task.epoch) } else { None };
         let mut proof = job.submit(&profile).await.ok();
+        let mut drain = None;
+        let mut drain_error = None;
         let mut completed = false;
         let mut manager_receipt: Option<Value> = None;
         let mut drive_receipt = Value::Null;
@@ -405,6 +414,10 @@ pub async fn start(
                     tauri::async_runtime::spawn(async move {
                         super::finite_recovery::recover(handle, id, record).await;
                     });
+                    let detail = match drain_error {
+                        Some(reason) => format!("补取关闭回执失败：{reason}。{detail}"),
+                        None => detail,
+                    };
                     guard.finish(false, &format!("远端步骤异常，控制状态未确认：{detail}"));
                     return Err(format!("控制环境结果未确认：{detail}"));
                 }
@@ -415,7 +428,22 @@ pub async fn start(
                     );
                 }
                 Some(Proof::Progress(line)) => {
-                    if let Some(event) = execution_progress(&line) {
+                    if let Some(request) = DrainRequest::parse(&line).filter(|_| force_exit && !completed) {
+                        if drain.is_none() {
+                            drain = Some(request);
+                            let message = "检测到缺少本次启动的关闭回执，卸载前核验一次 DISABLE";
+                            guard.progress(message);
+                            let _ = progress.send(Progress {
+                                stage: "cleanup".into(), message: message.into(), failed: false,
+                            });
+                            if let Err(reason) = super::arm_exit::verify(
+                                &hub, id, task.epoch, &original, exit_boot.as_deref(), ExitCheck::BeforeDrain(request),
+                            ).await {
+                                guard.progress(&reason);
+                                drain_error = Some(reason);
+                            }
+                        }
+                    } else if let Some(event) = execution_progress(&line) {
                         guard.progress(&event.message);
                         let _ = progress.send(event);
                     }
@@ -459,7 +487,12 @@ pub async fn start(
                         && verified_drive(&hub.observations.snapshot(), &mode, drive, &drive_receipt)
                     {
                         if explicit_exit {
-                            guard.confirm_exit(task.epoch, &original, exit_boot.as_deref(), &progress).await?;
+                            if let Some(reason) = drain_error {
+                                let message = format!("卸载前关闭回执未核验，保留占用，不重发。{reason}");
+                                guard.remember_failure(&message);
+                                return Err(message);
+                            }
+                            guard.confirm_exit(task.epoch, &original, exit_boot.as_deref(), &progress, drain).await?;
                         }
                         if guard.finish(true, "") && *outcome.borrow() != Outcome::Disabled {
                             super::finite_recovery::wait_released(&guard.app, id).await;
@@ -1013,7 +1046,7 @@ pub async fn force_exit(app: AppHandle, label: String, _hub: &Runtime,
         }
         // start atomically reserves a new task and persists its cleanup ticket
         // before submitting anything. If another owner won, it refuses safely.
-        let mut result = start(app.clone(), label, &hub, profile, "disable-stop".into(), remote, None, progress).await?;
+        let mut result = start(app.clone(), label, &hub, profile, "force-exit".into(), remote, None, progress).await?;
         if result.ok { result.message = "已核验七轴输出关闭，控制环境已恢复初始状态，可手动重新启动 Controller".into(); }
         Ok(result)
     }).await
