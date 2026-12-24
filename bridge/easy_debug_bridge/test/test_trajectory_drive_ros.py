@@ -15,7 +15,9 @@ import uuid
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
+from action_msgs.msg import GoalStatus, GoalStatusArray
+from std_msgs.msg import String
 from std_srvs.srv import Trigger
 from controller_manager_msgs.msg import ControllerState
 from microros_stm32h723_bridge.msg import MotorControlStatus, JointCommand
@@ -37,8 +39,21 @@ class DriveRobot(MockRobot):
         self.omit_reference = self.stale_state = False
         self.follow = False
         self.fail_execution = False
+        self.cancel_case = None
+        self.running = threading.Event()
+        self.stop_requested = threading.Event()
+        self.stop_events = []
         self.reference_goal, self.starts, self.ends = {}, {}, {}
         super().__init__()
+        self.create_subscription(String, '/trajectory_execution_event', self.execution_event,
+                                 QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                                            durability=DurabilityPolicy.VOLATILE))
+        # Each controller owns its own action UUID, independent of ExecuteTrajectory.
+        self.jtcs = [rclpy.create_node(name + '_trajectory_controller') for name in ('arm', 'gripper')]
+        self.status_pubs = [node.create_publisher(
+            GoalStatusArray, '/' + node.get_name() + '/follow_joint_trajectory/_action/status',
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                       durability=DurabilityPolicy.TRANSIENT_LOCAL)) for node in self.jtcs]
         self.runtime = dict(schema_version=1, managed=True, active=True, ready=True,
                             motion_inhibited=False, hold_for_switch=False, drive_mode='MIT',
                             joint_mask=127, motor_speed_limit=.2, boot_id='42', control_epoch=7,
@@ -69,7 +84,9 @@ class DriveRobot(MockRobot):
                                  lambda message: DirectRobot.trajectory(self, message), 10)
 
     def publish(self):
-        if self.direct_feedback:
+        # The direct fixture publishes fresh, stationary measured and desired
+        # JTC samples with zero velocity on both controllers.
+        if self.direct_feedback or (self.cancel_case and self.stop_requested.is_set()):
             DirectRobot.publish(self)
         else:
             super().publish()
@@ -99,8 +116,21 @@ class DriveRobot(MockRobot):
         self.holds += 1
         self.runtime['hold_for_switch'] = True
         self.motor.mode = self.mode = 1 if self.runtime['drive_mode'] == 'POS_VEL' else 0
+        self.stop_requested.set()
         response.success = True
         return response
+
+    def execution_event(self, msg):
+        self.stop_events.append(msg.data)
+        if msg.data == 'stop':
+            self.stop_requested.set()
+
+    def jtc_goal(self, index, status):
+        goal = GoalStatus(status=status)
+        goal.goal_info.stamp = self.get_clock().now().to_msg()
+        goal.goal_info.goal_id.uuid = list(uuid.uuid4().bytes)
+        self.status_pubs[index].publish(GoalStatusArray(status_list=[goal]))
+        return goal
 
     def plan(self, handle):
         start = handle.request.request.start_state.joint_state
@@ -108,6 +138,30 @@ class DriveRobot(MockRobot):
         return super().plan(handle)
 
     def run(self, handle):
+        if self.cancel_case:
+            trajectory = handle.request.trajectory.joint_trajectory
+            self.executions.append(trajectory)
+            # Simulate an interrupted arm move and, if present, a gripper
+            # which already reached its own goal before the user canceled.
+            self.positions.update(zip(trajectory.joint_names, trajectory.points[1].positions))
+            self.feedback_speed = .08
+            arm = self.jtc_goal(0, GoalStatus.STATUS_EXECUTING)
+            if GRIPPER in trajectory.joint_names:
+                self.positions[GRIPPER] = trajectory.points[-1].positions[trajectory.joint_names.index(GRIPPER)]
+                self.jtc_goal(1, GoalStatus.STATUS_SUCCEEDED)
+            self.running.set()
+            # Like Humble, accepting an Action cancel alone does not stop the
+            # execution manager. Wait for its stop event or the plugin HOLD.
+            assert self.stop_requested.wait(5), 'missing stop event and fallback HOLD'
+            self.feedback_speed = 0.
+            if self.cancel_case == 'wrong_id':
+                arm.goal_info.goal_id.uuid = list(uuid.uuid4().bytes)
+            arm.status = GoalStatus.STATUS_CANCELED
+            self.status_pubs[0].publish(GoalStatusArray(status_list=[arm]))
+            result = ExecuteTrajectory.Result()
+            result.error_code.val = -4 if self.cancel_case == 'control_failed' else -7
+            handle.abort()  # MoveIt 2.5.9 reports PREEMPTED via an aborted action.
+            return result
         if not self.fail_execution:
             return super().run(handle)
         self.executions.append(handle.request.trajectory.joint_trajectory)
@@ -141,10 +195,13 @@ class DriveRobot(MockRobot):
 
 def main(binary):
     assert os.environ.get('ROS_DOMAIN_ID') == '212', 'Isolated ROS_DOMAIN_ID=212 required'
+    assert os.environ.get('ROS_LOCALHOST_ONLY') == '1'
     rclpy.init()
     robot = DriveRobot()
     executor = MultiThreadedExecutor(num_threads=6)
     executor.add_node(robot)
+    for node in robot.jtcs:
+        executor.add_node(node)
     thread = threading.Thread(target=executor.spin, daemon=True)
     thread.start()
     with socket.socket() as reserve:
@@ -317,6 +374,63 @@ def main(binary):
                 assert robot.motor.enabled_joint_mask == 127
                 assert robot.motor.lease_id == (9 if mode == 'POS_VEL' else 0)
                 robot.fail_execution = False
+
+            def interrupt(mode, case, combined=False):
+                robot.configure_mode(mode)
+                ready(mode)
+                robot.running.clear()
+                robot.stop_requested.clear()
+                robot.cancel_case = case
+                epoch = robot.runtime['control_epoch']
+                holds, events = robot.holds, len(robot.stop_events)
+                start = robot.positions['joint1']
+                targets = {'joint1': start + .02}
+                if combined:
+                    targets[GRIPPER] = robot.positions[GRIPPER] + .0005
+                command = move(targets)
+                assert robot.running.wait(5), 'execution never started'
+                assert robot.groups[-1] == ('arm_with_gripper' if combined else 'arm')
+                time.sleep(.2)  # Deliver the live JTC and ExecuteTrajectory statuses.
+                if combined:
+                    other = WebSocket(port)
+                    try:
+                        denied = other.request('position_cancel', command_id=command, user_cancel=True)
+                        assert denied['op'] == 'error', denied
+                        assert not robot.stop_requested.is_set() and info()['busy']
+                    finally:
+                        other.socket.close()
+                fields = {} if case == 'legacy' else dict(user_cancel=True)
+                ack = ws.request('position_cancel', command_id=command, **fields)
+                assert ack['op'] == 'position_cancel_ack', ack
+                result = terminal(command)
+                robot.cancel_case = None
+                assert robot.stop_events[events:] == ([] if case == 'legacy' else ['stop']), result
+                assert robot.runtime['control_epoch'] == epoch and not robot.disables
+                if case == 'ok':
+                    assert result['motion_phase'] == 'canceled' and result['code'] == -7, result
+                    assert not robot.runtime['hold_for_switch'] and robot.holds == holds
+                    midpoint = robot.positions['joint1']
+                    assert start < midpoint < targets['joint1']
+                    ready(mode)
+                    again = terminal(move({'joint1': start}))
+                    assert again['motion_phase'] == 'succeeded', again
+                    assert robot.last_plan_start['joint1'] == midpoint
+                    time.sleep(.8)  # Outwait any delayed plugin HOLD service retry.
+                    assert robot.runtime['control_epoch'] == epoch and not robot.disables
+                    assert not robot.runtime['hold_for_switch'] and robot.holds == holds
+                else:
+                    assert robot.runtime['hold_for_switch'] and robot.holds > holds, result
+                    blocked = ws.request('position_move', command_id=str(uuid.uuid4()),
+                                         confirmation='ARMED', joint_targets={'joint1': start})
+                    assert blocked.get('accepted') is False, blocked
+                print('PASS MoveIt cancel', mode, case, 'combined' if combined else 'arm', flush=True)
+
+            interrupt('MIT', 'ok')
+            interrupt('POS_VEL', 'ok', combined=True)
+            interrupt('MIT', 'wrong_id')
+            interrupt('POS_VEL', 'control_failed')
+            interrupt('MIT', 'legacy')
+
             # Direct JTC cancellation/lease loss must HOLD, never DISABLE.
             robot.configure_mode('POS_VEL')
             robot.direct_feedback = True
@@ -380,6 +494,8 @@ def main(binary):
             log.seek(0)
             print(log.read()[-14000:])
             executor.shutdown()
+            for node in robot.jtcs:
+                node.destroy_node()
             robot.destroy_node()
             rclpy.shutdown()
             thread.join(timeout=2)

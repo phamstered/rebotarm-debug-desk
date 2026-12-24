@@ -65,6 +65,7 @@ int main() {
     stopped.status.fault_code=0;stopped.status.enabled_joint_mask=0;assert(!held.holding(stopped,now));
     assert(!d.holding(f,now));
     auto frozen=d;frozen.runtime.switch_hold=true;
+    assert(frozen.error(f,now,65,true,false).find("hold_for_switch")!=std::string::npos);
     auto live=f;live.status.mode=mode==motor_v2::pos_vel?1:0;
     assert(frozen.holding(live,now));
     assert(frozen.holding(live,now,now-1ms));

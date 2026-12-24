@@ -57,6 +57,9 @@ struct Task {
     sent: bool,
     admitted: bool,
     stop_pending: bool,
+    // A normal Motion cancel remains revocable until the matching terminal.
+    // This is local to the original owner and is never restored from disk.
+    user_cancel: bool,
     seen: Instant,
     probed: Option<Instant>,
     heartbeat_at: Option<Instant>,
@@ -202,11 +205,21 @@ pub(super) fn actuation(op: &str, message: &Value) -> bool {
 fn stopped(task: &Task) -> bool {
     matches!(task.snapshot.phase, Phase::Stopping | Phase::Uncertain)
 }
+fn check_owner_timeout(task: &mut Task, now: Instant) {
+    if (!stopped(task) || task.user_cancel)
+        && now.saturating_duration_since(task.seen) >= Duration::from_secs(5)
+    {
+        stop(task, "任务所属窗口失联，已请求取消");
+    }
+}
 fn stop(task: &mut Task, reason: &str) {
     if task.motor.as_ref().is_some_and(|m| m.lease_hold) { return; }
-    if !stopped(task) {
+    // Owner loss or a protective stop supersedes even a previously sent
+    // user cancel. Fence its writer and queue one unmarked cancellation.
+    if !stopped(task) || task.user_cancel {
         task.stop_pending = true;
     }
+    task.user_cancel = false;
     task.snapshot.phase = Phase::Stopping;
     task.snapshot.message = reason.into();
 }
@@ -334,7 +347,7 @@ impl Tasks {
             snapshot:Snapshot { id, epoch:0, window:record.window.clone(),command_id:record.command_id.clone(),kind:record.kind,
                 phase:Phase::Uncertain,message:"桌面已重启，等待重连原机器人查询原任务；不重发、不恢复续租".into(),recovery_error:false },
             owner:Owner {epoch:0,window:WindowToken {label:record.window.clone(),incarnation:0}},
-            sent:true,admitted:false,stop_pending:false,seen:Instant::now(),probed:None,heartbeat_at:None,
+            sent:true,admitted:false,stop_pending:false,user_cancel:false,seen:Instant::now(),probed:None,heartbeat_at:None,
             action_next:0,inflight:None,motor:None,controller:None,
             leased_origin:super::trajectory_task::connection_identity(&record.profile),
             joint4:record.joint4_action.as_ref().map(|action|super::joint4_task::State {action:action.clone(),operation:None,capture_ready:false}),
@@ -386,7 +399,7 @@ impl Tasks {
             snapshot: Snapshot { id, epoch: 0, window: "page-motor".into(), command_id, kind: Kind::Motor,
                 phase: Phase::Uncertain, message: "桌面已重启，等待重连原机器人关闭输出并核验；不会重发运动指令".into(), recovery_error: false },
             owner: Owner { epoch: 0, window: WindowToken { label: "page-motor".into(), incarnation: 0 } },
-            sent: true, admitted: false, stop_pending: true, seen: Instant::now(), probed: None,
+            sent: true, admitted: false, stop_pending: true, user_cancel: false, seen: Instant::now(), probed: None,
             heartbeat_at: None, action_next: 0, inflight: None,
             motor: super::motor_task::Motor::for_confirmation(Some(&context), 0, Instant::now()).map(|mut m| { m.requires_control_status = v2; m }), controller: None,
             leased_origin: None, joint4: None, finite_durable: false, finite_prepared: false,
@@ -412,7 +425,7 @@ impl Tasks {
             snapshot: Snapshot { id, epoch: 0, window: window.clone(), command_id, kind,
                 phase: Phase::Uncertain, message: "桌面已重启，等待原连接查询控制结果；不重发、不恢复运动授权".into(), recovery_error: false },
             owner: Owner { epoch: 0, window: WindowToken { label: window, incarnation: 0 } },
-            sent: true, admitted: false, stop_pending: false, seen: Instant::now(), probed: None,
+            sent: true, admitted: false, stop_pending: false, user_cancel: false, seen: Instant::now(), probed: None,
             heartbeat_at: None, action_next: 0, inflight: None, motor: None, controller: Some(controller),
             leased_origin: None, joint4: None, leased_durable: false, leased_prepared: false, leased_terminal: false, motor_durable: false, motor_prepared: false, motor_terminal: false, finite_durable: true, finite_prepared: true,
             finite_restored: true, finite_terminal: None,
@@ -542,7 +555,7 @@ impl Tasks {
             snapshot: Snapshot { id, epoch: owner.epoch, window: owner.window.label.clone(),
                 command_id: if kind == Kind::ArmMode { super::controller_journal::new_arm_id()? } else { super::controller_journal::new_id()? }, kind,
                 phase: Phase::Submitting, message: "核验 Controller 切换前状态".into(), recovery_error: false },
-            owner, sent: false, admitted: false, stop_pending: false, seen: Instant::now(),
+            owner, sent: false, admitted: false, stop_pending: false, user_cancel: false, seen: Instant::now(),
             probed: None, heartbeat_at: None, action_next: 0, inflight: None, motor: None, controller: Some(controller), leased_origin: None, joint4: None,
             leased_durable: false, leased_prepared: false, leased_terminal: false, motor_durable: false, motor_prepared: false, motor_terminal: false, finite_durable: inner.finite_recovery_enabled, finite_prepared: false, finite_restored: false, finite_terminal: None,
         });
@@ -737,7 +750,8 @@ impl Tasks {
             .as_mut()
             .filter(|task| &task.owner == owner)
         {
-            if !stopped(task) {
+            if task.user_cancel { check_owner_timeout(task, now); }
+            if !stopped(task) || task.user_cancel {
                 task.seen = now;
             }
         }
@@ -776,6 +790,20 @@ impl Tasks {
     ) -> Result<Admission, String> {
         let op = message["op"].as_str().ok_or("请求缺少 op")?;
         let mut inner = self.inner.lock().unwrap();
+        // WebViews share a Bridge socket. Only the original Motion page may
+        // opt into a normal user cancel, never a recovery or watchdog stop.
+        let user_cancel = match (op, message.get("user_cancel")) {
+            ("position_cancel", Some(value)) => value.as_bool().ok_or("user_cancel 必须为布尔值")?,
+            _ => false,
+        };
+        if user_cancel && !inner.task.as_ref().is_some_and(|task| {
+            task.snapshot.kind == Kind::Position && task.owner == owner
+                && owner.window.label == "page-motion" && message["command_id"] == task.snapshot.command_id
+                && !task.leased_terminal && !stopped(task)
+                && same_connection(task, inner.connection_identity.as_ref(), owner.epoch)
+        }) {
+            return Err("手动取消需要原 Motion 页面及匹配的当前运动任务，不能覆盖已请求的停止".into());
+        }
         if op == "visual_pick_cancel" && !inner.task.as_ref().is_some_and(|task|
             task.snapshot.kind == Kind::Pick && message["command_id"] == task.snapshot.command_id) {
             return Err("取消编号不匹配当前视觉抓取任务".into());
@@ -835,6 +863,7 @@ impl Tasks {
                 if task.finite_terminal.is_none() && !task.motor_terminal && !task.leased_terminal {
                     if let Some(control)=&mut task.controller {control.request();}
                     stop(task, "已请求停止，等待 Bridge 确认任务终态");
+                    task.user_cancel = user_cancel;
                 }
                 task.stop_pending = false;
                 if let Some(motor) = &mut task.motor {
@@ -933,6 +962,7 @@ impl Tasks {
                 sent: false,
                 admitted: false,
                 stop_pending: false,
+                user_cancel: false,
                 seen: now,
                 probed: None,
                 heartbeat_at: None,
@@ -971,14 +1001,19 @@ impl Tasks {
                     let identity = inner.connection_identity.clone();
                     let motor_context = inner.motor_context.clone();
                     let Some(task) = inner.task.as_mut() else {
-                        return ticket.is_none() && !is_continuation;
+                        return ticket.is_none() && !is_continuation && !user_cancel;
                     };
                     if !is_disable && !same_connection(task, identity.as_ref(), owner.epoch) {
                         return false;
                     }
                     if !is_disable && task.motor.as_ref().is_some_and(|motor| !motor.matches(motor_context.as_ref(), owner.epoch)) { return false; }
                     if is_cancel {
-                        return expected == Some(task.snapshot.id);
+                        if expected != Some(task.snapshot.id) { return false; }
+                        if !user_cancel { return true; }
+                        if !task.user_cancel || task.leased_terminal || task.owner != owner
+                            || command["command_id"] != task.snapshot.command_id { return false; }
+                        check_owner_timeout(task, Instant::now());
+                        return task.user_cancel;
                     }
                     if is_heartbeat {
                         // On reconnection, status may prove the previous session ended;
@@ -1349,8 +1384,9 @@ impl Tasks {
             return;
         }
         if message["motion_phase"] == "stop_failed" || message["pick_phase"] == "stop_failed" {
+            if task.user_cancel { stop(task, "Bridge 未能确认停止，已请求保护性取消"); }
+            else { task.snapshot.message = "Bridge 未能确认停止，任务仍被占用".into(); }
             task.snapshot.phase = Phase::Uncertain;
-            task.snapshot.message = "Bridge 未能确认停止，任务仍被占用".into();
         } else if !stopped(task) {
             task.snapshot.phase = Phase::Running;
             task.snapshot.message = message["message"]
@@ -1459,12 +1495,9 @@ impl Tasks {
         let new_session = task.owner.epoch != epoch;
         if new_session {
             task.stop_pending = false;
-        }
-        if !new_session
-            && now.saturating_duration_since(task.seen) >= Duration::from_secs(5)
-            && !stopped(task)
-        {
-            stop(task, "任务所属窗口失联，已请求取消");
+            task.user_cancel = false;
+        } else {
+            check_owner_timeout(task, now);
         }
         let recovery = new_session || (stopped(task) && !task.stop_pending);
         if task.inflight.is_some() && !task.stop_pending {
@@ -2021,6 +2054,86 @@ mod tests {
     }
 
     #[test]
+    fn user_cancel_is_typed_bound_to_its_command_and_cannot_override_a_protective_stop() {
+        let tasks = Arc::new(Tasks::default());
+        let now = Instant::now();
+        let page = owner("page-motion");
+        let cancel = json!({"op":"position_cancel","command_id":"command-1","user_cancel":true});
+        let admission = start(&tasks, "position_group_start", now);
+        assert!(admission.permit.unwrap()());
+        let original = tasks.snapshot();
+        for invalid in [json!("true"), json!(1), Value::Null] {
+            let mut message = cancel.clone();
+            message["user_cancel"] = invalid;
+            assert!(tasks.admit(page.clone(), &message, now).is_err());
+        }
+        let mut stale = cancel.clone();
+        stale["command_id"] = json!("stale");
+        assert!(tasks.admit(page.clone(), &stale, now).is_err());
+        assert_eq!(tasks.snapshot(), original);
+        tasks.lost(Some(&page), "owner lost");
+        assert!(tasks.admit(page, &cancel, now).is_err());
+        let stop = tasks.poll(1, now).unwrap();
+        assert_eq!(stop.message, json!({"op":"position_cancel","command_id":"command-1"}));
+        assert!((stop.permit)());
+    }
+
+    #[test]
+    fn user_cancel_is_upgraded_on_owner_loss_before_write_or_after_ack() {
+        for written in [false, true] {
+            let tasks = Arc::new(Tasks::default());
+            let now = Instant::now();
+            let page = owner("page-motion");
+            assert!(start(&tasks, "position_move", now).permit.unwrap()());
+            let message = json!({"op":"position_cancel","command_id":"command-1","user_cancel":true});
+            let permit = tasks.admit(page.clone(), &message, now).unwrap().permit.unwrap();
+            if written {
+                assert!(permit());
+                tasks.observe(1, &json!({"op":"position_cancel_ack"}));
+            }
+            let query = tasks.poll(1, now).unwrap();
+            assert!(query.recovery);
+            tasks.lost(Some(&page), "owner lost");
+            assert!(!permit(), "a queued manual cancel must not survive owner loss");
+            let stop = tasks.poll(1, now).unwrap();
+            assert_eq!(stop.message, json!({"op":"position_cancel","command_id":"command-1"}));
+            assert!((stop.permit)());
+            tasks.finish_action(query.ticket, query.action);
+            tasks.lost(Some(&page), "duplicate owner loss");
+            assert!(tasks.poll(1, now).is_none());
+            tasks.finish_action(stop.ticket, stop.action);
+            assert!(tasks.poll(1, now + Duration::from_secs(1)).unwrap().recovery);
+            tasks.observe(1, &json!({"op":"position_motion","command_id":"command-1","motion_phase":"canceled"}));
+            assert!(tasks.snapshot().is_none());
+            assert!(!(stop.permit)());
+        }
+    }
+
+    #[test]
+    fn user_cancel_is_upgraded_on_owner_timeout_or_unconfirmed_stop() {
+        for timeout in [false, true] {
+            let tasks = Arc::new(Tasks::default());
+            let now = Instant::now();
+            let page = owner("page-motion");
+            assert!(start(&tasks, "position_move", now).permit.unwrap()());
+            let message = json!({"op":"position_cancel","command_id":"command-1","user_cancel":true});
+            let permit = tasks.admit(page.clone(), &message, now).unwrap().permit.unwrap();
+            assert!(permit());
+            if timeout {
+                tasks.touch(&owner("page-monitor"), now + Duration::from_secs(4));
+            } else {
+                tasks.observe(1, &json!({"op":"position_motion","command_id":"command-1","motion_phase":"stop_failed"}));
+            }
+            let at = if timeout { now + Duration::from_secs(5) } else { now };
+            let stop = tasks.poll(1, at).unwrap();
+            assert_eq!(stop.message, json!({"op":"position_cancel","command_id":"command-1"}));
+            assert!(!permit());
+            assert!((stop.permit)());
+            assert!(tasks.admit(page, &message, at).is_err());
+        }
+    }
+
+    #[test]
     fn native_heartbeats_never_count_as_owner_liveness_and_cancel_overtakes_slow_heartbeat() {
         let tasks = Arc::new(Tasks::default());
         let now = Instant::now();
@@ -2039,6 +2152,7 @@ mod tests {
         tasks.touch(&owner("page-monitor"), now + Duration::from_secs(4));
         let cancel = tasks.poll(1, now + Duration::from_secs(5)).unwrap();
         assert_eq!(cancel.message["op"], "position_cancel");
+        assert!(cancel.message.get("user_cancel").is_none());
         assert!(!cancel.heartbeat && (cancel.permit)());
         assert!(!(heartbeat.permit)());
         tasks.heartbeat_reply(heartbeat.ticket, 1,

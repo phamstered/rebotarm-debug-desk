@@ -57,8 +57,8 @@ struct TrajectoryDriveCore {
       return firmware.mit_allowed(now) ? "" : "旧轨迹栈仅允许新鲜、无 V2 占用的整组 MIT";
     }
     if (!fresh(now)) return "轨迹驱动会话状态缺失或过期";
-    if (!runtime.active || !runtime.ready || runtime.inhibited || runtime.switch_hold)
-      return "轨迹驱动未就绪、已中断或正在切换保持";
+    if (runtime.switch_hold) return "轨迹驱动已锁存保持（hold_for_switch），请在可靠支撑后退出并重建控制会话";
+    if (!runtime.active || !runtime.ready || runtime.inhibited) return "轨迹驱动未就绪或已中断";
     if ((runtime.mask & required_mask) != required_mask) return "轨迹请求包含控制会话之外的关节";
     if (!runtime.managed)
       return runtime.mode == motor_v2::mit && firmware.mit_allowed(now) ? "" : "旧硬件实例不能执行 POS_VEL 轨迹";

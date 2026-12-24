@@ -1,4 +1,5 @@
 #include "easy_debug_bridge/position_motion.hpp"
+#include "moveit_cancel.hpp"
 #include "easy_debug_bridge/trajectory_drive_registry.hpp"
 #include "easy_debug_bridge/trajectory_task_protocol.hpp"
 #include "easy_debug_bridge/direct_trajectory_validation.hpp"
@@ -141,6 +142,9 @@ struct PositionMotion::Impl {
     bool gripper{false}, plan_only{false}, tcp{false}, drive_managed{false}, execution_sent{false}; TcpPoseModel tcp_model; TcpPose tcp_target;
     GripperCalibration calibration; Send send; Handle::SharedPtr handle;
     ExecuteHandle::SharedPtr execution_handle;
+    rclcpp_action::GoalUUID execution_id{};
+    std::optional<MoveItCancel::Proof> user_stop;
+    int64_t stop_sample{};
     std::vector<size_t> held_axes;
     double duration{0}, recommended_duration{0};
     std::string validation_stage;
@@ -182,6 +186,7 @@ struct PositionMotion::Impl {
   Clock::time_point rgb_stopped_since{}, rgb_stopped_sample{};
   rclcpp_action::Client<Group>::SharedPtr action;
   rclcpp_action::Client<Execute>::SharedPtr execute_action;
+  MoveItCancel cancel_monitor;
   double start_tolerance{.01};
   std::vector<double> velocity_limits, acceleration_limits;
   std::shared_ptr<ControllerRegistry> controller_registry;
@@ -219,7 +224,9 @@ struct PositionMotion::Impl {
   std::deque<std::pair<std::string, uint64_t>> seen;
 
   Impl(rclcpp::Node &n, const std::string &joint_topic, const std::string &status_topic, std::shared_ptr<ControllerRegistry> registry, std::shared_ptr<TrajectoryDriveRegistry> drive, Disable disable)
-      : node(n), disable_output(std::move(disable)), controller_registry(std::move(registry)), drive_registry(std::move(drive)) {
+      : node(n), disable_output(std::move(disable)),
+        cancel_monitor(n, registry->callback_group(), controller, gripper_controller),
+        controller_registry(std::move(registry)), drive_registry(std::move(drive)) {
     callback_group = controller_registry->callback_group();
     arm_trajectory=node.create_publisher<trajectory_msgs::msg::JointTrajectory>("/"+controller+"/joint_trajectory",rclcpp::QoS(10));
     gripper_trajectory=node.create_publisher<trajectory_msgs::msg::JointTrajectory>("/"+gripper_controller+"/joint_trajectory",rclcpp::QoS(10));
@@ -512,6 +519,20 @@ struct PositionMotion::Impl {
     }
     return ordered_motion_values(motion_model.joint_names, joints.name, values);
   }
+  std::string motion_health(const Motion &m) {
+    auto reason = readiness(false);
+    if (reason.empty() && drive_registry->snapshot().identity() != m.drive_identity) reason = "运动期间轨迹驱动会话已改变";
+    if (reason.empty() && clock_snapshot().generation != m.clock_generation) reason = "运动期间时钟基准改变";
+    if (reason.empty() && (m.gripper || (m.group && m.group->spec.uses_gripper))) reason = gripper_readiness(false);
+    return reason;
+  }
+  void protect_stop(const std::shared_ptr<Motion> &m, const std::string &why) {
+    if (!m->user_stop) return;
+    m->user_stop.reset();
+    m->settled_at = {};
+    if (!m->explicit_disable) drive_registry->request_hold(m->drive_identity);
+    log(m->owner, m->id, "cancel_protection", why + (m->explicit_disable ? "，等待关闭输出确认" : "，转入保护性保持"), "warn");
+  }
   void request_cancel_handle(const std::shared_ptr<Motion> &m) {
     // rclcpp_action forgets completed goals. Canceling such a handle throws;
     // a terminal action can only be checked against fresh stop feedback.
@@ -520,17 +541,37 @@ struct PositionMotion::Impl {
       if (m->execution_handle) execute_action->async_cancel_goal(m->execution_handle);
       else if (m->handle) action->async_cancel_goal(m->handle);
     }
-    catch (const std::exception &e) { update(m, "stop_failed", std::string("MoveIt 取消失败，停止未确认：") + e.what()); }
+    catch (const std::exception &e) {
+      protect_stop(m, "MoveIt 取消请求失败");
+      update(m, "stop_failed", std::string("MoveIt 取消失败，停止未确认：") + e.what());
+    }
   }
-  void cancel(const std::shared_ptr<Motion> &m, const std::string &message) {
-    if (m->terminal || m->cancel_requested) return;
+  void cancel(const std::shared_ptr<Motion> &m, const std::string &message, bool user = false) {
+    if (m->terminal) return;
+    if (m->cancel_requested) {
+      if (!user) protect_stop(m, message);
+      return;
+    }
     m->cancel_requested = true; m->cancel_at = Clock::now();
-    if (m->drive_managed && m->execution_sent && !m->explicit_disable) drive_registry->request_hold(m->drive_identity);
+    if (m->drive_managed && m->execution_sent && !m->explicit_disable) {
+      const bool completed = m->result_at != Clock::time_point{} && m->code == 1;
+      if (user && m->execution_accepted && !m->failed_result && (m->execution_handle || completed) &&
+          fresh(m->lease_at, 5) && motion_health(*m).empty()) {
+        try {
+          m->user_stop = cancel_monitor.begin(m->execution_id, m->model.joint_names.size() > 1, m->gripper, completed);
+          m->stop_sample = source_stamp(joints.header.stamp);
+        } catch (const std::exception &e) { log(m->owner, m->id, "cancel_protection", e.what(), "warn"); }
+      }
+      if (!m->user_stop) {
+        drive_registry->request_hold(m->drive_identity);
+        if (user) log(m->owner, m->id, "cancel_protection", "无法核验唯一活动目标或驱动条件，转入保护性保持", "warn");
+      }
+    }
     if (m->capture_job) m->capture_job->canceled.store(true);
     m->capture_sub.reset();
     m->settled_at = {};
     if (at_group_boundary(m)) m->result_at = Clock::now();
-    update(m, "canceling", message);
+    update(m, "canceling", m->user_stop ? "已请求取消，等待 MoveIt、关节轨迹控制器与停稳反馈" : message);
     request_cancel_handle(m);
   }
   void move(const Request &r, const std::shared_ptr<GroupRun> &group = nullptr) {
@@ -778,7 +819,14 @@ struct PositionMotion::Impl {
       log(m->owner, m->id, "result", "Action result=" + std::to_string(static_cast<int>(code)) + " error_code=" + moveit_error_label(error_code),
           code == rclcpp_action::ResultCode::SUCCEEDED && error_code == 1 ? "info" : "warn");
       m->result_at = Clock::now(); m->code = error_code;
-      if (m->cancel_requested) { update(m, "stopping", "MoveIt 已返回，等待关节停稳"); return; }
+      if (m->cancel_requested) {
+        // MoveIt 2.5 returns ABORTED / PREEMPTED for a stopped execution.
+        // A generic ABORTED or CONTROL_FAILED is never a normal stop.
+        if (error_code != moveit_msgs::msg::MoveItErrorCodes::PREEMPTED ||
+            (code != rclcpp_action::ResultCode::ABORTED && code != rclcpp_action::ResultCode::CANCELED))
+          protect_stop(m, "未收到 MoveIt 抢占终态，error_code=" + moveit_error_label(error_code));
+        update(m, "stopping", "MoveIt 已返回，等待关节停稳"); return;
+      }
       if (code != rclcpp_action::ResultCode::SUCCEEDED || m->code != 1) {
         m->failed_result = true;
         if (m->drive_managed && m->execution_sent) drive_registry->request_hold(m->drive_identity);
@@ -946,6 +994,7 @@ struct PositionMotion::Impl {
       m->execution_handle = handle;
       if (!handle) { finish_result(m, rclcpp_action::ResultCode::ABORTED, 0); return; }
       m->execution_accepted = true;
+      m->execution_id = handle->get_goal_id();
       if (m->cancel_requested) request_cancel_handle(m);
       else update(m, "executing", std::string(automatic_duration ? "按校验后的自动运动时长执行：" : "按指定运动时长执行：") + std::to_string(m->duration) + " 秒");
     };
@@ -1396,7 +1445,9 @@ struct PositionMotion::Impl {
     else if (op == "position_cancel") {
       if (!current || current->owner != r.owner || current->id != r.data.get<std::string>("command_id", ""))
         throw std::runtime_error("本会话没有对应的运动");
-      cancel(current, "用户请求取消，等待停止确认");
+      const bool manual = r.data.count("user_cancel") == 1 && r.data.get_child("user_cancel").empty() &&
+          r.data.get<std::string>("user_cancel") == "true";
+      cancel(current, "用户请求取消，等待停止确认", manual);
       r.send("{\"op\":\"position_cancel_ack\",\"request_id\":" + quote(r.data.get<std::string>("request_id", "")) + "}");
     }
   }
@@ -1451,16 +1502,20 @@ struct PositionMotion::Impl {
     direct_tick();
     const auto m = current;
     if (!m || m->terminal) return;
-    if ((m->cancel_requested || m->failed_result) && m->drive_managed && m->execution_sent && !m->explicit_disable)
+    if (m->user_stop) {
+      const auto reason = motion_health(*m);
+      if (!reason.empty()) protect_stop(m, reason);
+      else if (!fresh(m->lease_at, 5)) protect_stop(m, "运动会话心跳超时");
+      else if (!fresh(m->cancel_at, .2) && !cancel_monitor.controllers_stopped(*m->user_stop))
+        protect_stop(m, "200 ms 内未核实原 JTC 目标停止");
+      else if (!fresh(m->cancel_at, 1.)) protect_stop(m, "1 秒内未核实取消结果与连续停稳");
+    }
+    if (!m->user_stop && (m->cancel_requested || m->failed_result) && m->drive_managed && m->execution_sent && !m->explicit_disable)
       drive_registry->request_hold(m->drive_identity);
     // A failed action is already stopping. Its requested frozen hold correctly
     // rejects motion admission; do not relabel that failure as a cancellation.
     if (!m->cancel_requested && !m->failed_result) {
-      auto reason = readiness(false);
-      if (reason.empty() && drive_registry->snapshot().identity() != m->drive_identity) reason = "运动期间轨迹驱动会话已改变";
-      if (reason.empty() && clock_snapshot().generation != m->clock_generation) reason = "运动期间时钟基准改变";
-      if (reason.empty() && m->gripper) reason = gripper_readiness(false);
-      if (reason.empty() && m->group && m->group->spec.uses_gripper) reason = gripper_readiness(false);
+      auto reason = motion_health(*m);
       if (!reason.empty()) { if (m->group) m->group->failed = true; cancel(m, reason + "，已请求取消"); }
       if (!at_group_boundary(m) && !fresh(m->started, std::max(180.,m->duration+60.))) {
         if (m->group) m->group->failed = true;
@@ -1505,7 +1560,18 @@ struct PositionMotion::Impl {
       const bool reached = stopped && accuracy_ok &&
           (!m->no_motion || gripper_no_motion_reached(m->model, m->target, actual)) &&
           motion_completion_stopped(m->model.joint_names, actual, velocity);
-      const bool held_after_cancel = !(m->cancel_requested || m->failed_result) || !m->drive_managed || !m->execution_sent ||
+      bool controller_hold = false;
+      if (m->user_stop) {
+        const auto stamp = source_stamp(joints.header.stamp);
+        controller_hold = stop_drive.identity() == m->drive_identity &&
+            stop_drive.drive.received > m->cancel_at && stop_drive.firmware.received > m->cancel_at &&
+            stop_drive.error(m->gripper ? (m->model.joint_names.size() > 1 ? 127 : 64) : 63).empty() &&
+            stamp > m->stop_sample && joints_at > m->cancel_at &&
+            cancel_monitor.controllers_stopped(*m->user_stop) &&
+            MoveItCancel::holding(*m->user_stop, state, gripper_state, node.now().nanoseconds());
+        if (controller_hold) m->stop_sample = stamp;
+      }
+      const bool held_after_cancel = controller_hold || !(m->cancel_requested || m->failed_result) || !m->drive_managed || !m->execution_sent ||
           (m->explicit_disable ? stop_drive.firmware.fresh(stop_drive.at) && stop_drive.firmware.status.disabled() && hardware.mode == 3 :
            stop_drive.identity() == m->drive_identity && stop_drive.holding());
       if (((m->cancel_requested || m->failed_result) && stopped && held_after_cancel) || (verifying && reached)) {
@@ -1533,6 +1599,10 @@ struct PositionMotion::Impl {
             const bool exceeded = !measured_tcp->reached() || (measured_jog && !measured_jog->passed());
             update(m, "succeeded", exceeded ? "MIT 执行完成并已停稳，末端偏差超过参考值，仅作诊断" :
                 "MIT 执行完成并已停稳，末端偏差仅作诊断", true, measured_tcp);
+            return;
+          }
+          if (controller_hold) {
+            update(m, "canceled", "已取消，轨迹控制器已保持，关节已停稳，可重新规划", true, measured_tcp);
             return;
           }
           update(m, m->group && m->group->failed ? "failed" : m->cancel_requested ? "canceled" : m->failed_result ? "failed" : "succeeded",

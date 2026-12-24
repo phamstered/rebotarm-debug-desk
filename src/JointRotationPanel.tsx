@@ -98,6 +98,6 @@ export function JointRotationPanel({ joints, selected, jointState, active, motio
         }}>确认执行</ActionButton>
     </div>
     {block && <p className="joint-rotation-block">{block}</p>}
-    {motion?.busy && positionMotionBusy(motion.state.phase) && <ActionButton type="button" className="joint-cancel" onClick={() => void motion.cancel()}>取消运动</ActionButton>}
+    {motion?.busy && positionMotionBusy(motion.state.phase) && <ActionButton type="button" className="joint-cancel" onClick={() => void motion.cancel("user")}>取消运动</ActionButton>}
   </section>;
 }

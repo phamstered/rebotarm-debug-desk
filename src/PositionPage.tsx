@@ -147,7 +147,7 @@ function PositionEditor({
         {motion && motion.state.phase !== "idle" && <div role="status" aria-live="polite">
           <strong>{motion.state.label}</strong> · {motion.state.message}
         </div>}
-        {motion?.busy && positionMotionBusy(motion.state.phase) && <ActionButton type="button" className="position-danger" onClick={() => void motion.cancel()}>取消运动</ActionButton>}
+        {motion?.busy && positionMotionBusy(motion.state.phase) && <ActionButton type="button" className="position-danger" onClick={() => void motion.cancel("user")}>取消运动</ActionButton>}
       </section>
       <div className={`position-workspace${showEditor ? "" : " position-editor-closed"}`}>
         <div className="position-list" aria-label="点位列表">

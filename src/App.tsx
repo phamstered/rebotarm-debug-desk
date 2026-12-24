@@ -2088,7 +2088,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   const cancelOwnedMotion = positionMotionBusy(positionMotion.state.phase) && positionMotion.state.commandId
     ? <ActionButton type="button" className="toolbar-action danger motion-cancel-action"
         title={`${positionMotion.state.label || "运动任务"} · ${positionMotion.state.phase} · ${positionMotion.state.message}`}
-        onClick={() => void positionMotion.cancel()}>取消运动</ActionButton>
+        onClick={() => void positionMotion.cancel("user")}>取消运动</ActionButton>
     : null;
   const motionWarning = typeof faultCode === "number" && faultCode !== 0 ? `硬件故障 ${faultCode}` : agentError || (!rosReady ? "ROS 反馈未就绪" : "") ||
     (!controllerStatusFresh(rosControl) ? "Controller 状态待确认" : "") ||

@@ -46,7 +46,7 @@ export type PositionMotionControls = {
   executeGroup?(group: MotionGroup): Promise<void>;
   pauseGroup?(): Promise<void>;
   resumeGroup?(): Promise<void>;
-  cancel(): Promise<void>;
+  cancel(source?: "user"): Promise<void>;
 };
 const idle: PositionMotionState = { commandId: "", label: "", phase: "idle", message: "" };
 const phases: PositionMotionPhase[] = ["validating", "planning", "executing", "verifying", "waiting", "paused", "canceling", "stopping", "stop_failed", "succeeded", "failed", "canceled"];
@@ -368,12 +368,14 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
       try { await bridge.request({ op: "position_motion_info" }); } catch { /* watchdog remains on Jetson */ }
     }
   }
-  async function cancel() {
+  async function cancel(source?: "user") {
     const id = active.current, current = generation.current;
     if (!id || !context.current.connected) return;
     recordLog("cancel", "请求取消，等待服务端停止确认", "warn", id);
     setState((value) => ({ ...value, phase: "canceling", message: "正在请求取消，等待停止确认…" }));
-    try { await bridge.request({ op: "position_cancel", command_id: id }, 5000); }
+    // Disarming and uncertain stops must keep the protective cancel path.
+    const manual = source === "user" && state.phase !== "stop_failed";
+    try { await bridge.request({ op: "position_cancel", command_id: id, ...(manual ? { user_cancel: true } : {}) }, 5000); }
     catch (e) {
       if (generation.current === current && active.current === id) {
         recordLog("cancel", `停止未确认：${e instanceof Error ? e.message : String(e)}`, "error", id);

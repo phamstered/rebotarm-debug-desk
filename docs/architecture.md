@@ -130,6 +130,9 @@ Graph filtering is a presentation preference: only the desktop diagnostic Bridge
 
 Bridge 将 WebSocket 请求排队到 ROS executor 的互斥回调组，管理全局单运动所有权、去重、实时门禁和取消 watchdog；会话释放会取消其拥有的 goal。模型与 HOME 来自实际 `/move_group` 参数而非本机文件。端侧从 Action 结果与新鲜关节停稳反馈确认终态。管理数据保存在本机，运动使用点击时的目标快照；编辑/删除只改变后续请求。
 
+受管 MoveIt 运动的手动取消由 Motion 页面发起，Rust 校验当前窗口、连接和任务归属。Bridge 在同一互斥回调组内观察 MoveGroup、ExecuteTrajectory 与各 JTC 的 Action 状态。仅在独占执行目标及参与控制器可核验时，才向唯一的 `/move_group` 订阅者发送一次短时有效的 `/trajectory_execution_event` 停止事件，并请求取消原 Goal。该事件本身没有目标编号，不能用来停止归属不明的任务。正常停止由 JTC 保持当前位置，Bridge 复核原任务终态、驱动身份与实测停稳。失联和异常继续通过硬件插件锁存保持，驱动切换与直接轨迹的保护逻辑独立。
+
+
 控制栈的 `real_move_group.launch.py` 只启动规划器，不创建第二个硬件/RSP/ControllerManager。现场启停与电机确认继续沿用原流程。新路径不会放宽旧 `trajectory_command` 的 Topic 白名单或 64 点上限；完整 MoveIt 轨迹留在 Jetson，由 MoveIt 执行栈管理。
 
 
