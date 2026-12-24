@@ -109,8 +109,8 @@ describe("Bridge-owned motion groups", () => {
     expect(result.current.state.phase).toBe("waiting"); // ACK only requests a pause.
     emit({ ...event, motion_phase: "paused", group_phase: "paused" }); expect(result.current.busy).toBe(true);
     await act(async () => result.current.resumeGroup!()); expect(result.current.state.phase).toBe("paused");
-    await act(async () => result.current.cancel()); expect(result.current.busy).toBe(true);
-    expect(request).toHaveBeenCalledWith({ op: "position_cancel", command_id: start.command_id }, 5000);
+    await act(async () => result.current.cancel("user")); expect(result.current.busy).toBe(true);
+    expect(request).toHaveBeenCalledWith({ op: "position_cancel", command_id: start.command_id, user_cancel: true }, 5000);
     emit({ ...event, motion_phase: "canceled" }); expect(result.current.busy).toBe(false);
     expect(request.mock.calls.filter(([m]) => m.op === "position_move")).toHaveLength(0);
   });

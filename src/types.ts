@@ -379,6 +379,8 @@ export type BridgeEnvelope = {
   points?: number;
   /** MoveIt saved-position protocol. */
   command_id?: string;
+  /** Only an explicit Motion user action opts into a normal MoveIt cancel. */
+  user_cancel?: boolean;
   label?: string;
   home?: boolean;
   positions?: number[];

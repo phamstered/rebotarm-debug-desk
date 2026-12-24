@@ -423,11 +423,29 @@ describe("saved MoveIt motion", () => {
     await act(async () => result.current.execute("home"));
     const move = request.mock.calls.find(([m]) => m.op === "position_move")![0];
     expect(move.home).toBe(true); expect(move.positions).toBeUndefined();
-    await act(async () => result.current.cancel());
+    await act(async () => result.current.cancel("user"));
+    expect(request).toHaveBeenCalledWith({ op: "position_cancel", command_id: move.command_id, user_cancel: true }, 5000);
     expect(result.current.busy).toBe(true);
     expect(result.current.state.phase).toBe("canceling");
     emit({ op: "position_motion", command_id: move.command_id, motion_phase: "canceled", message: "已停稳" });
     expect(result.current.busy).toBe(false);
+    await act(async () => result.current.execute("home"));
+    expect(result.current.state.commandId).not.toBe(move.command_id);
+    expect(request.mock.calls.filter(([m]) => m.op === "position_move")).toHaveLength(2);
+  });
+  it("keeps safety and uncertain stops on the protective cancel path", async () => {
+    const { result, request, emit } = setup();
+    await waitFor(() => expect(result.current.reason).toBe(""));
+    act(() => result.current.setArmed(true));
+    await act(async () => result.current.execute(point));
+    const id = result.current.state.commandId;
+    await act(async () => result.current.cancel());
+    emit({ op: "position_motion", command_id: id, motion_phase: "stop_failed" });
+    await act(async () => result.current.cancel("user"));
+    const cancels = request.mock.calls.filter(([m]) => m.op === "position_cancel");
+    expect(cancels).toHaveLength(2);
+    for (const [message] of cancels) expect(message).toEqual({ op: "position_cancel", command_id: id });
+    expect(result.current.busy).toBe(true);
   });
   it("unlocks an explicit rejection but keeps uncertain acceptance locked", async () => {
     const { result, request } = setup();

@@ -331,6 +331,16 @@ describe("快速点动", () => {
     expect(btn(/停止点动/)).toBeEnabled();
     click(safety());
     expect(cancel).toHaveBeenCalledTimes(1);
+    expect(cancel).toHaveBeenCalledWith();
+  });
+  it("marks the jog stop button and Escape as explicit user cancellations", () => {
+    const { motion, cancel, refresh } = fixture();
+    motion.busy = true;
+    motion.state = { commandId: "a", label: "X+", phase: "executing", message: "", jog: step };
+    refresh();
+    click(btn(/停止点动/));
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(cancel.mock.calls).toEqual([["user"], ["user"]]);
   });
   it("shows signed settled measurements, reports missed steps and rejects unrelated snapshots", () => {
     const sample = { ...step, actual: 0, error: 0.001, tolerance: 0.00025 };

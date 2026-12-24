@@ -485,6 +485,11 @@ Bridge 取得写锁后、发出首个分片前检查二进制预览的剩余写�
 - 配置的 STM32 JointState 仍用于固件时钟健康、模型限位、规划实测起点、停止/到位反馈和夹爪原始量标定。硬件 TRACK、故障、使能、控制器 active、会话及取消门禁保持；更换一致性比较源不会取消这些独立检查。
 - 状态推送 `{"op":"position_motion","command_id":"UUID","label":"取料位","motion_phase":"executing","message":"...","code":0,"elapsed_s":1.2}`。阶段为 validating/planning/executing/verifying/canceling/stopping/stop_failed/succeeded/failed/canceled。`code` 为 MoveIt 结果错误码（成功 1）。只有 Action 成功及终点误差/停稳验证通过才报告 succeeded。
 - `{"op":"position_cancel","request_id":"...","command_id":"UUID"}` 只允许拥有者取消，返回 `position_cancel_ack`；停止结果以状态推送为准。断线、反馈超时/故障及超时由 Jetson watchdog 取消；停止未确认保持全局锁，保留既有现场安全停机入口。
+  - 可选布尔字段 `user_cancel: true` 仅由当前 Motion 窗口手动取消时附带。缺省或 false 沿用保护性取消。原生层按任务编号、窗口及连接代次核对，失主、自动取消和撤销安全确认不附带此标志。规划尚未执行时只取消规划。
+  - 受管 MIT / POS_VEL 执行期间，Bridge 从 `/move_action`、`/execute_trajectory` 及参与的 `/<controller>/follow_joint_trajectory` 的 `/_action/status`（`action_msgs/msg/GoalStatusArray`，Reliable、Transient Local、深度 1）核验执行 UUID、关节目标与时序。仅在执行目标唯一、没有并发目标、停止事件订阅者唯一且为 `/move_group` 时，向 `/trajectory_execution_event` 发送一次 `std_msgs/msg/String` 的 `stop`（Reliable、Volatile、有效期 150 ms），同时按原目标句柄取消。已成功返回的执行段只核验终态与停稳，不发停止事件。
+  - 运行中的 JTC 目标需在 200 ms 看门狗检查时匹配原 UUID 且已 CANCELED。另一控制器已提前成功时核实其 SUCCEEDED。执行结果须为 PREEMPTED（−7，允许 Humble 的 ABORTED 或 CANCELED）。保持期间复核新鲜的同会话驱动与固件反馈、JTC 固定位置与零速度参考，以及连续 200 ms 的实测停稳。核验通过才返回 `motion_phase=canceled`，允许新请求从实测位置规划。不会自动续跑。
+  - 执行归属不明、失联、驱动状态改变、执行失败、JTC 停止未核实，或一秒内取消与停稳证据不完整，均转为保护性保持。保护性保持不会自动解除或自动 DISABLE。直接轨迹 `trajectory_cancel` 不使用此分支。
+
 
 MoveIt 编译依赖缺失时 info 返回 unavailable，move/cancel 返回明确错误。协议不提供任意 ROS action 执行入口。
 
@@ -982,7 +987,7 @@ POS_VEL 同时要求新鲜 Controller 列表且无 active effort 接口占用。
 必须是原驱动会话锁存禁止续跑、固件独立读回仍使能，并连续 200 ms 有新鲜停稳反馈。
 健康 plugin 的 `hold_for_switch=true` 会冻结目标并持续发帧：MIT 读回 HOLD，POS_VEL 读回 TRACK 且原租约有效；Bridge 仍核验 boot/epoch、掩码、实际模式、来源/租约、速度能力及无故障状态。单独 TRACK 或保持标记不能证明停止。
 plugin 状态查询和独立 MCU 回读都必须晚于该会话首次保持请求；保持前仍未过期的 TRACK 缓存不能完成停止确认。重发保持请求不重置首次请求边界。Bridge 在保持请求入队和发送前均检查同一会话的插件与固件回读。保持已经确认时撤销尚未发出的重试，避免旧请求影响后续会话。
-异常锁存路径继续要求 plugin inhibited、固件 HOLD、租约已释放及允许的故障状态。MoveIt 执行失败/取消使用同样的独立保持与停稳证据结束任务。
+异常锁存路径继续要求 plugin inhibited、固件 HOLD、租约已释放及允许的故障状态。MoveIt 执行失败、保护性取消以及普通取消无法核验时，使用同样的独立保持与停稳证据结束任务。
 执行 Action 已返回失败时，保持造成的运动准入拒绝不会把该失败改记为取消；仍保留原 error_code，保持未确认超过 5 秒会显示 stop_failed 并保留任务。
 单独的服务 ACK、状态文字或输出关闭不构成此证据。无法核验时保留任务占用；该会话不能自动恢复旧轨迹。
 旧非受管直接轨迹的 `output_disabled` 终态保持兼容。显式用户 DISABLE 可将受管任务转为输出关闭核验，独立读回与旧轨迹消费/停稳检查通过后返回 `output_disabled`；取消与租约过期不能触发此转换。

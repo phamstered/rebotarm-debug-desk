@@ -250,7 +250,7 @@ export function JogPanel({
   useEffect(() => {
     if (!running || (!active && !ai)) return;
     const stop = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.repeat) void motion?.cancel();
+      if (e.key === "Escape" && !e.repeat) void motion?.cancel("user");
     };
     window.addEventListener("keydown", stop);
     return () => window.removeEventListener("keydown", stop);
@@ -528,7 +528,7 @@ export function JogPanel({
                     ? phaseNames[current.phase] + " · " + current.label
                     : "单击一步 · 不连发")}
         </span>
-        <button className="jog-stop" disabled={!running} onClick={() => void motion?.cancel()}>
+        <button className="jog-stop" disabled={!running} onClick={() => void motion?.cancel("user")}>
           ■ 停止点动
         </button>
       </div>

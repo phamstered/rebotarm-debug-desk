@@ -67,10 +67,9 @@ struct TrajectoryDriveRegistry::Impl {
     hold_client = node.create_client<Service>("/microros_stm32h723_hardware/hold", rmw_qos_profile_services_default, group);
     timer = node.create_wall_timer(std::chrono::milliseconds(200), [this] { tick(); }, group);
   }
-  void tick() {
-    const auto firmware = motor.snapshot();
-    std::lock_guard<std::mutex> lock(mutex);
-    const auto now = Clock::now();
+  // Called under mutex. On escalation do not add another status-poll period
+  // to the cancellation watchdog before attempting the first HOLD.
+  void dispatch_hold(const motor_v2::Cache &firmware, Clock::time_point now) {
     Snapshot current; current.drive = core;
     // A queued retry can outlive the task's terminal event. The Trigger carries
     // no epoch, so never send it into a new session after HOLD was proven.
@@ -85,6 +84,12 @@ struct TrajectoryDriveRegistry::Impl {
         hold_pending = true; hold_sent = now; hold_requested = false;
       } catch (...) { /* Keep the request pending; never substitute DISABLE. */ }
     }
+  }
+  void tick() {
+    const auto firmware = motor.snapshot();
+    std::lock_guard<std::mutex> lock(mutex);
+    const auto now = Clock::now();
+    dispatch_hold(firmware, now);
     if (pending) {
       if (now - sent < std::chrono::milliseconds(500) && client->service_is_ready()) return;
       client->remove_pending_request(request_id); pending = false; ++generation; core.invalidate();
@@ -123,6 +128,7 @@ void TrajectoryDriveRegistry::request_hold(const std::string &expected_identity)
     impl_->hold_started = Impl::Clock::now();
   impl_->hold_identity = expected_identity;
   impl_->hold_requested = !impl_->core.holding(firmware, Impl::Clock::now(), impl_->hold_started);
+  impl_->dispatch_hold(firmware, Impl::Clock::now());
 }
 TrajectoryDriveRegistry::Snapshot TrajectoryDriveRegistry::snapshot() const {
   Snapshot value;

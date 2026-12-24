@@ -2546,7 +2546,7 @@ function Editor({
             <ActionButton
               className="motion-stop"
               onClick={() =>
-                void motion.cancel().catch((c) => setNotice(String(c),true))
+                void motion.cancel("user").catch((c) => setNotice(String(c),true))
               }
             >
               停止动作组

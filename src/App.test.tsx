@@ -2052,7 +2052,7 @@ describe("App workflow", () => {
       expect(within(screen.getByRole("main", { name: "Motion" })).getByRole("button", { name: "取消运动" })).toBeVisible();
       expect(screen.getByRole("button",{name:"退出专注"})).toBeVisible();
       await user.click(screen.getByRole("button", { name: "停止动作组" }));
-      expect(doubles.request).toHaveBeenCalledWith({ op: "position_cancel", command_id: request.command_id }, 5000);
+      expect(doubles.request).toHaveBeenCalledWith({ op: "position_cancel", command_id: request.command_id, user_cancel: true }, 5000);
     } finally { doubles.request.mockResolvedValue({ op: "joint_command_ack", sequence: 1 }); }
   });
 
@@ -2099,7 +2099,7 @@ describe("App workflow", () => {
       expect(cancel.title).toContain("姿态 1");
       expect(screen.getByRole("main", {name:"Topics"})).toBeVisible();
       await user.click(cancel);
-      expect(doubles.request).toHaveBeenCalledWith({op:"position_cancel",command_id:moveRequest.command_id},5000);
+      expect(doubles.request).toHaveBeenCalledWith({op:"position_cancel",command_id:moveRequest.command_id,user_cancel:true},5000);
     } finally { doubles.request.mockResolvedValue({ op: "joint_command_ack", sequence: 1 }); }
   });
 

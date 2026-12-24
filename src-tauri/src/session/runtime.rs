@@ -2112,6 +2112,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn user_cancel_round_trip_requires_the_motion_owner_and_a_matching_terminal_before_replan() {
+        let (port, events, seen, server) = fake_bridge().await;
+        let hub = Runtime::default();
+        hub.connect_profile(port, offline_profile("fixture")).await.unwrap();
+        seed_idle_activity(&hub).await;
+        let (motion, _) = hub.attach("page-motion").unwrap();
+        let (other, _) = hub.attach("main").unwrap();
+        let timeout = Duration::from_secs(2);
+        let submit = |id: &str| hub.request("page-motion", &motion, "test",
+            json!({"op":"position_move","command_id":id}), timeout);
+        assert_eq!(submit("first").await.unwrap().metadata["accepted"], true);
+        let cancel = json!({"op":"position_cancel","command_id":"first","user_cancel":true});
+        assert!(hub.request("main", &other, "test", cancel.clone(), timeout).await.is_err());
+        let reply = hub.request("page-motion", &motion, "test", cancel, timeout).await.unwrap();
+        assert_eq!(reply.op(), "position_cancel_ack");
+        {
+            let sent = seen.lock().unwrap();
+            let cancels: Vec<_> = sent.iter().filter(|m| m["op"] == "position_cancel").collect();
+            assert_eq!(cancels.len(), 1);
+            assert_eq!(cancels[0]["user_cancel"], true);
+            assert_eq!(cancels[0]["command_id"], "first");
+        }
+        assert_not_submitted(submit("too-early").await.unwrap(), "position_move", "too-early");
+        events.send(json!({"op":"position_motion","command_id":"first","motion_phase":"canceled"})).unwrap();
+        tokio::time::timeout(timeout, async {
+            while hub.tasks.snapshot().is_some() { tokio::task::yield_now().await; }
+        }).await.unwrap();
+        assert_eq!(submit("second").await.unwrap().metadata["accepted"], true);
+        hub.close();
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn page_reload_cancels_old_motion_without_transferring_its_lease_to_the_new_document() {
         let (port, events, seen, server) = fake_bridge().await;
         let hub = Runtime::default();
@@ -2132,6 +2165,8 @@ mod tests {
                 tokio::task::yield_now().await;
             }
         }).await.unwrap();
+        assert!(seen.lock().unwrap().iter().filter(|m| m["op"] == "position_cancel")
+            .all(|m| m.get("user_cancel").is_none()));
         assert_eq!(hub.tasks.snapshot().unwrap().id, old_owner.id, "cancel ACK is not terminal proof");
         events.send(json!({"op":"position_motion","command_id":"reload-motion","motion_phase":"canceled"})).unwrap();
         tokio::time::timeout(Duration::from_secs(2), async {
