@@ -568,6 +568,14 @@ AI 模式只把有效的 `position_motion_info` 中 `available=false` 且 `messa
 - Bridge 从新鲜实测起点独立推算相对目标并核对客户端绝对目标，执行前再次检查起点与规划终点。单点无运动计划不用于点动。原有硬件、规划、限幅和停稳条件继续生效。
 - 执行已受理且停稳、时钟和驱动身份有效时，终态 `position_motion.jog_arrival` 返回 `axis,frame,delta,actual,error,tolerance`。单位同 delta。actual 为实测前后位移投影、四元数相对转动绕目标轴的有符号角，或单指行程差。error 为三维位移向量误差的模、目标与实测姿态最短角，或行程增量绝对误差。tolerance 为增量绝对值的 25%，平移最多 0.005 m，旋转最多 0.02 rad，夹爪最多 0.0005 m。仅当同一终态含 `tcp_arrival.diagnostic_only: true` 时，实测增量超限仍可完成。夹爪点动保持严格。停止失败、未执行、无有效终态快照时不得推算通过。客户端只使用当前命令匹配的快照，`elapsed_s` 是从请求受理开始的总耗时。
 
+## 紧凑反馈的协议边界
+
+实验构建通过 `microros_stm32h723_bridge/msg/CompactJointState` 发送固定七轴数据。Jetson 在 ROS 层还原 `sensor_msgs/msg/JointState`，沿用 `/stm32/joint_states`、`base_link`、joint1 至 joint6 和 `gripper_finger_left_joint` 的顺序。Bridge 不直接解码紧凑包。WebSocket 没有新增控制操作、能力标志或 ACK。转换器保留源时间，零时间戳仍表示未同步。
+
+转换器检查版本 1、全轴有效掩码、每轴板端年龄不超过 100 ms、有限数值、反馈序号、时钟代次，以及 500 ms 内收到的协议 4 MotorControlStatus 的 boot_id 和 control_epoch。该年龄不含 USB 或 DDS 传输。桌面的时钟健康、接收时效和运动门禁仍分别检查。状态匹配只证明来源对应，不能推断电机已经执行。
+
+`/stm32/status`、`/stm32/motor_control_status` 与诊断继续由固件直接发布。紧凑反馈的 sequence 是反馈包序号，last_command_sequence 表示接纳进度。两者均不能代替 `disabled_verified`、当前身份和本次停机序号的核验。
+
 ## 时钟同步健康
 
 桌面连接后每秒请求 `{"op":"clock_sync_info","request_id":"uuid"}`，同一时间最多一个请求。响应使用 Jetson 的 ROS 时间和单调接收帧龄，Mac 不计算两台主机的时钟偏差：

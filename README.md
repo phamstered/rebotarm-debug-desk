@@ -20,6 +20,8 @@ macOS 上的 ROS 2 Humble 调试与受控操作控制台（Tauri + React + Three
 
 Motor 页支持独立 MIT / POS_VEL 驱动选择与读回确认。旧 MIT 接口保持兼容；POS_VEL 需配套 V2 Bridge、ROS 消息与已验证的固件能力，默认未通过台架验证的轴不会开放。界面一次点击执行目标后后台仍周期续发，停止以真实反馈核验。见 [电机控制](docs/basic-features.md#_6-mit-pos-vel-电机控制) 与 [V2 协议](docs/protocol.md#motor-v2-能力、模式事务与-pos-vel)。
 
+使用实验性紧凑反馈固件时，须先在 Jetson 运行[紧凑反馈转换节点](docs/basic-features.md#紧凑反馈与控制频率)，桌面仍订阅 `/stm32/joint_states`。标准固件直接提供该话题。桌面不切换固件平滑或控制频率。
+
 Manager 自建的机器人 TF 使用独立的只读关节反馈转发，不依赖运动 Controller 或 JointState Broadcaster 激活；源时间校验和夹爪标定来自控制栈与实际 URDF。启动/补加载时可迁移本应用拥有的旧 TF 发布进程，外部进程保持原有归属。
 
 ## 相关仓库 / 职责
