@@ -140,6 +140,22 @@ Bridge 将 WebSocket 请求排队到 ROS executor 的互斥回调组，管理全
 
 `start_arm_mode` 的 `moveit` 操作通过固定原生 SSH 命令启动真实 `real_move_group.launch.py`。Trajectory 使用同一规划器管理逻辑；Mac 不加入 DDS，WebView 不提交任意 shell 命令。原生 helper 在目标域核验 Action、参数与 Planning Scene 服务，保存本应用创建的进程身份。arm 模式互斥锁覆盖规划器启动与退出，DISABLE 后才清理受管理规划器；外部规划器只读探测并复用。日志沿用本机会话游标与 SSH 路径，不改变 WebSocket 协议、Bridge 构建 ID 或运动执行白名单。
 
+## STM32 原始关节反馈
+
+两条路径任选其一，桌面、硬件插件和 TF 转发继续使用同一个标准话题。
+
+```text
+标准固件 → Agent → /stm32/joint_states
+
+紧凑固件 → Agent → /stm32/joint_states_compact
+                       ↓
+               compact_joint_state_bridge → /stm32/joint_states
+```
+
+转换节点属于 Jetson 上的 ROS 2 控制栈，独立于桌面 Bridge 和 `robot_feedback_republisher`。它恢复七轴原始位置、速度、估算力矩和源时间戳，保留夹爪电机弧度。TF 转发继续按 URDF 做夹爪标定。PositionMotion 用来与 JTC actual 比较的 `/joint_states` 仍由 JointState Broadcaster 提供，不能用原始反馈替代。
+
+[部署核验与回退](./basic-features#紧凑反馈与控制频率)须在运动开始前完成。Agent 和转换节点的进程状态相互独立。WebSocket 的[反馈和停机凭证](./protocol#紧凑反馈的协议边界)保持原样。
+
 ## Motion audit and controller health
 
 Clock health compares each raw STM32 JointState stamp with Jetson ROS time; receipt freshness and a 200 ms recovery window use steady time. More than 50 ms in the future, at least one second in the past, zero/invalid stamps, long receipt gaps and clock jumps invalidate admission. Firmware diagnostics v1 retains host timestamp validation; v2 adds explicit synchronization/15-second holdover and epoch state, with a three-second diagnostic receipt deadline. Source stamps are never replaced by arrival time. The read-only `clock_sync_info` API works without MoveIt and the desktop does not compare against Mac wall time.

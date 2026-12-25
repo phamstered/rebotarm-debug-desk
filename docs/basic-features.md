@@ -79,6 +79,17 @@ Motor 的 POS_VEL「执行目标并保持」由 Bridge 在 ROS 侧每 20 ms 续�
 - 连接后每 5 秒刷新，区分运行中、未运行和检查失败。
 - Status 卡片在 SSH 可用时可「重新拉起」（`systemctl restart` only，不刷写固件）；失败时带回 status/journal 尾部。
 
+### 紧凑反馈与控制频率
+
+标准固件保持原有启动流程。只有明确选择 `MOTOR_COMPACT_FEEDBACK=ON` 的固件才使用下面的 Jetson 转换器。切换前确认负载有支撑、输出关闭证明有效、原控制会话已经安全结束。实验配置不随桌面自动启动，也不通过「重新拉起」Agent 来切换。
+
+1. 在 Jetson 上加载配套 ROS 2 工作区并确认与 Agent 使用同一 ROS 域。检查 `/stm32/joint_states_compact` 和 `/stm32/motor_control_status` 各有一个发布者，`/stm32/joint_states` 没有其他发布者。
+2. 在启动桌面会话或受管控制预检前，运行 `ros2 run microros_stm32h723_bridge compact_joint_state_bridge` 并保持运行。用 `ros2 topic info /stm32/joint_states --verbose` 确认只有一个发布者。用 `ros2 topic echo /stm32/joint_states --qos-reliability best_effort --once` 核对七轴、源时间和原始单位。桌面连接配置保持 `/stm32/joint_states`。
+3. 等待时钟恢复健康，分别核对 HardwareStatus、MotorControlStatus、驱动模式、当前启停状态及现场支撑。首帧只代表连通。若缺帧，排查发布者数、协议 4、启动身份、配置代次、各轴反馈年龄和 CAN 故障。发现重复标准源后先解决冲突，再重启已退出发布的转换器。禁止在输出仍由控制器维持时直接拆掉反馈链。
+4. 回退前按既有流程确认关停。停止转换节点，恢复标准固件，复查唯一的原始 JointState 发布者、时钟、七轴反馈和停机状态。不得沿用旧租约或重发上一条目标。
+
+主机受管 MIT / POS_VEL 默认 100 Hz。控制栈启动脚本可单独选择 `--control-rate-hz=200` 或 `--control-rate-hz=250`，用 `ros2 param get /controller_manager update_rate` 核实。该选项不改变 Motor 页的手动续发频率。另一个独立固件开关 `MOTOR_TRACK_SMOOTHING` 默认关闭。开启后，连续 TRACK 的新位置会先走半程，目标不再改变时下一拍到达指令终点。核验跟踪误差时应计入这段延迟。现场启用仍需单独完成受控台架验证。
+
 ## 3. ROS Topic 浏览器
 
 - 从 ROS graph 获取 Topic 名称和类型。
