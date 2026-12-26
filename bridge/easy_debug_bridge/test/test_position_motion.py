@@ -415,8 +415,18 @@ def main():
         ready(); assert move("rejected", .6)["op"]=="position_move_ack"
         result,_=terminal("rejected");assert result["motion_phase"]=="failed",result
         ready();move("lease", .7);result,_=terminal("lease");assert result["motion_phase"]=="canceled" and "停稳" in result["message"],result
-        count=len(fixture.goals)
-        fixture.state_offset=.1;time.sleep(.2);assert move("mismatch")["accepted"] is False
+        # Valid JTC actual data can differ from the latest Broadcaster frame.
+        fixture.state_offset = .0206003
+        time.sleep(.2)
+        ready()
+        assert move("asynchronous-feedback", .15).get("accepted") is not False
+        result, _ = terminal("asynchronous-feedback")
+        assert result["motion_phase"] == "succeeded", result
+        count = len(fixture.goals)
+        fixture.state_offset = float("nan")
+        time.sleep(.2)
+        invalid = move("invalid-jtc")
+        assert invalid["accepted"] is False and "JTC actual" in invalid["message"], invalid
         fixture.state_offset=0.;fixture.speed=.2;time.sleep(.2);assert move("moving")["accepted"] is False
         fixture.speed=0.;fixture.active=False;time.sleep(1.3);assert move("inactive")["accepted"] is False
         fixture.active=True;ready()

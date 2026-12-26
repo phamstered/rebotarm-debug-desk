@@ -50,7 +50,7 @@
 ### 2.2 真机接入需解决的问题
 
 - 一键 Trajectory 当前启动 `start_arm_teleop.sh --position-controller=trajectory`，不能据此认定 `move_group`、规划管线与 Action 已就绪。Status 中分开显示「轨迹控制器」与「MoveIt 规划服务」。
-- `move_group` 应读取真实、带时间戳的完整 JointState 与 TF。优先审核 ros2_control 的 `/joint_states`，确认其夹爪 prismatic 单位是米；不能把原始 `/stm32/joint_states` 中的夹爪电机角度直接当作夹爪长度。六个臂关节仍需与 Bridge/控制器反馈一致。
+- `move_group` 应读取真实、带时间戳的完整 JointState 与 TF。优先审核 ros2_control 的 `/joint_states`，确认其夹爪 prismatic 单位是米；不能把原始 `/stm32/joint_states` 中的夹爪电机角度直接当作夹爪长度。六个臂关节的名称、方向和单位需与控制器及 Bridge 的约定一致。
 - 对齐 URDF/SRDF 的 robot 名称、group、joint、fixed tool transform、碰撞体、关节限位与固件实际可接受范围。SRDF 的 `forward` 值不能直接认定为真机可执行位置。
 - 核验 SRDF `end_effector` 的 `group="arm"` / `parent_link="link6"` 语义与 KDL 链；保存点不依赖该末端定义，但后续 TCP Pose goal 需要明确 `gripper_link` 与 `link6` 的固定变换。
 - 真实 launch 不启动 mock 硬件、额外 robot_state_publisher 或竞争的 controller_manager；`use_sim_time=false`，与当前硬件、Bridge 的 ROS_DOMAIN_ID 及 DDS profile 一致。

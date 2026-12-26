@@ -392,7 +392,17 @@ def main(binary):
                 command = move(targets)
                 assert robot.running.wait(5), 'execution never started'
                 assert robot.groups[-1] == ('arm_with_gripper' if combined else 'arm')
-                time.sleep(.2)  # Deliver the live JTC and ExecuteTrajectory statuses.
+                if case == 'ok':
+                    # The latest JSB frame can differ from JTC actual while moving.
+                    # Exercise the observed joint2 gap and a calibrated gripper gap.
+                    offsets = {'joint2': .0206003, GRIPPER: -.002}
+                    robot.broadcaster_positions = [
+                        robot.positions[j] + offsets.get(j, 0.) for j in reversed(ARM + [GRIPPER])]
+                time.sleep(.3)  # Deliver the live feedback and action statuses.
+                if case == 'ok':
+                    assert info()['busy'] and not robot.stop_requested.is_set()
+                    assert not robot.runtime['hold_for_switch'] and robot.holds == holds
+                    robot.broadcaster_positions = None
                 if combined:
                     other = WebSocket(port)
                     try:
