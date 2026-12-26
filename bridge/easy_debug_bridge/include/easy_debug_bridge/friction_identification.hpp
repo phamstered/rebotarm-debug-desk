@@ -28,7 +28,8 @@ struct FrictionRequest {
 };
 
 inline FrictionRequest parse_friction_request(const boost::property_tree::ptree &request) {
-  trajectory_fields(request, {"op", "request_id", "command_id", "friction_joint", "confirmation",
+  require_trajectory_protocol(request);
+  trajectory_fields(request, {"op", "request_id", "command_id", "result_protocol", "friction_joint", "confirmation",
                               "range_confirmation", "range_preview", "friction_direction", "friction_start_urad"});
   for (const auto &field : request)
     if (!field.second.empty()) throw std::runtime_error("摩擦辨识请求只接受标量");

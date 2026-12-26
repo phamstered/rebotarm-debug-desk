@@ -1,5 +1,5 @@
-//! A JTC topic ACK is publication, not completion. Only the Bridge verifier's
-//! correlated and evidence-bearing terminal may release native ownership.
+//! A submission ACK only confirms that Bridge sent the request. Match the JTC
+//! action result or a verified protective stop before releasing the task.
 use serde_json::Value;
 
 /// Exclude the selected local tunnel port, but bind recovery to the original
@@ -28,10 +28,9 @@ pub fn terminal(value: &Value) -> bool {
         && value["terminal"] == true
         && matches!(
             (value["task_phase"].as_str(), value["evidence"].as_str()),
-            (Some("succeeded"), Some("target_observed"))
-                | (Some("canceled"), Some("output_disabled"))
-                | (Some("canceled"), Some("hold_observed"))
-                | (Some("failed"), Some("not_published"))
+            (Some("succeeded"), Some("jtc_succeeded" | "target_observed"))
+                | (Some("canceled"), Some("jtc_canceled" | "output_disabled" | "hold_observed"))
+                | (Some("failed"), Some("jtc_aborted" | "not_published"))
         )
 }
 
@@ -203,6 +202,54 @@ mod tests {
         tasks.observe(1, &proof("succeeded", "target_observed"));
         assert!(tasks.snapshot().is_none());
         assert!(tasks.migration("page-motion").is_ok());
+    }
+    #[test]
+    fn jtc_result_releases_only_the_matching_goal_and_phase_in_live_and_recovery_paths() {
+        for (phase, evidence) in [
+            ("succeeded", "jtc_succeeded"),
+            ("canceled", "jtc_canceled"),
+            ("failed", "jtc_aborted"),
+            ("failed", "not_published"), // Asynchronous goal rejection after the submission ACK.
+        ] {
+            let event = proof(phase, evidence);
+            let wrong_phase = if phase == "failed" { "succeeded" } else { "failed" };
+            let (tasks, _, _) = started();
+            tasks.observe(0, &event);
+            let mut unrelated = event.clone();
+            unrelated["command_id"] = "different".into();
+            tasks.observe(1, &unrelated);
+            tasks.observe(1, &proof(wrong_phase, evidence));
+            assert!(tasks.snapshot().is_some());
+            tasks.observe(1, &event);
+            assert!(tasks.snapshot().is_none());
+
+            let (tasks, id, now) = started();
+            tasks.lost(None, "disconnect");
+            tasks.configure_motor(2, &json!({"host":"fixture", "statusTopic":"/status"}));
+            let query = tasks.poll(2, now).unwrap();
+            assert!(query.recovery);
+            assert_eq!(query.message["op"], "trajectory_task_status");
+            let mut status = json!({"op":"trajectory_task_status","command_id":"direct-1",
+                "known":true,"terminal":true,"busy":false,"task_phase":phase,"result":unrelated});
+            assert!(!tasks.recover(id, 2, &status));
+            status["result"] = event;
+            status["task_phase"] = wrong_phase.into();
+            assert!(!tasks.recover(id, 2, &status));
+            status["task_phase"] = phase.into();
+            assert!(tasks.recover(id, 2, &status));
+            assert!(tasks.snapshot().is_none());
+        }
+    }
+    #[test]
+    fn jtc_stop_reason_remains_visible_until_the_matching_terminal() {
+        let (tasks, _, _) = started();
+        tasks.observe(1, &json!({"op":"trajectory_task_state","command_id":"direct-1",
+            "terminal":false,"task_phase":"stopping","message":"JTC 取消未在 1 秒内确认"}));
+        let state = tasks.snapshot().unwrap();
+        assert_eq!(state.phase, Phase::Stopping);
+        assert_eq!(state.message, "JTC 取消未在 1 秒内确认");
+        tasks.observe(1, &proof("canceled", "hold_observed"));
+        assert!(tasks.snapshot().is_none());
     }
     #[test]
     fn lost_owner_revokes_heartbeat_and_cancels_once_then_only_queries() {

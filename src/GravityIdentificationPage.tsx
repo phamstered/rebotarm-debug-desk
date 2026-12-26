@@ -38,7 +38,7 @@ const tabs = { gravity: "重力辨识", friction: "摩擦力辨识", action: "�
 
 const phases = {
   passive: "只读采样中", submitting: "等待受理", running: "往返采样中", canceling: "正在请求中止",
-  retrying: "重试中止", awaiting_stop: "等待停稳核验", offline: "失联待核验",
+  retrying: "重试中止", awaiting_stop: "等待中止结果", offline: "失联待核验",
 };
 const fileLabels = { import: "正在导入样本", samples: "正在导出样本", report: "正在导出报告" };
 

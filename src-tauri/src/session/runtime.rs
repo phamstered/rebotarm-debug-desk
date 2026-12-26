@@ -1225,7 +1225,7 @@ impl Runtime {
             return reject_before_dispatch(&message, "请更新 ROS 2 控制栈和 Bridge，自动摩擦辨识不可用".into());
         }
         if op == "trajectory_command" && transport.hello.metadata["trajectory_task_supported"] != true {
-            return Err("请更新 Bridge：直接轨迹需要编号、租约与停止证据，不能仅凭发布 ACK 执行".into());
+            return Err("请更新 Bridge，直接轨迹需要任务编号、租约和可核验的执行结果".into());
         }
         if op=="gravity_id_send_goal" && transport.hello.metadata["gravity_task_supported"]!=true {
             return reject_before_dispatch(&message, "请更新 Bridge：重力辨识需要编号、租约与停止确认".into());
@@ -1423,8 +1423,13 @@ impl Runtime {
             }
             existing
         };
+        // Negotiate on this connection only, after admission of the unmodified page request.
+        let mut outgoing = message.clone();
+        if op == "trajectory_command" && transport.hello.metadata["trajectory_action_supported"] == true {
+            outgoing["result_protocol"] = json!("jtc_action_v1");
+        }
         let result = transport
-            .request_guarded(message.clone(), timeout, admission.permit)
+            .request_guarded(outgoing, timeout, admission.permit)
             .await;
         let result = annotate_motor_error(&self.tasks, admission.ticket, result);
         {
@@ -2005,12 +2010,12 @@ mod tests {
     async fn fake_bridge_flags(trajectory: bool, joint4: bool, pick_cancel: bool) -> (
         u16, mpsc::UnboundedSender<Value>, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>,
     ) {
-        fake_bridge_mode(trajectory, joint4, pick_cancel, false).await
+        fake_bridge_mode(trajectory, joint4, pick_cancel, json!({})).await
     }
 
     #[tokio::test]
     async fn runtime_gateway_admits_only_supervised_control_and_preserves_disable() {
-        let (port, _events, seen, server) = fake_bridge_mode(false, false, false, true).await;
+        let (port, _events, seen, server) = fake_bridge_mode(false, false, false, json!({"runtime_gateway":true})).await;
         let hub = Runtime::default();
         hub.connect(port).await.unwrap();
         seed_idle_activity(&hub).await;
@@ -2036,7 +2041,7 @@ mod tests {
         server.abort();
     }
 
-    async fn fake_bridge_mode(trajectory: bool, joint4: bool, pick_cancel: bool, gateway: bool) -> (
+    async fn fake_bridge_mode(trajectory: bool, joint4: bool, pick_cancel: bool, extra_hello: Value) -> (
         u16, mpsc::UnboundedSender<Value>, Arc<Mutex<Vec<Value>>>, tokio::task::JoinHandle<()>,
     ) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2058,7 +2063,11 @@ mod tests {
                             socket.send(Message::Text(json!({"op":"topic_message", "topic":message["topic"], "data":"<robot name='fixture'/>"}).to_string().into())).await.unwrap();
                         }
                         match message["op"].as_str().unwrap() {
-                            "hello" => json!({"op":"hello", "runtime_gateway":gateway,"topic_unsubscribe_supported":true, "motion_observation_supported":true, "gravity_task_supported":true, "trajectory_task_supported":trajectory, "joint4_task_supported":joint4,"visual_pick_cancel_id_supported":pick_cancel}),
+                            "hello" => {
+                                let mut hello = json!({"op":"hello", "runtime_gateway":false, "topic_unsubscribe_supported":true, "motion_observation_supported":true, "gravity_task_supported":true, "trajectory_task_supported":trajectory, "joint4_task_supported":joint4, "visual_pick_cancel_id_supported":pick_cancel});
+                                hello.as_object_mut().unwrap().extend(extra_hello.as_object().unwrap().clone());
+                                hello
+                            },
                             "runtime_task" => json!({"op":"runtime_state","request_id":message["request_id"]}),
                             "topics" => json!({"op":"topics", "topics":[], "request_id":message["request_id"]}),
                             "resource" => {
@@ -2489,6 +2498,58 @@ mod tests {
         hub.cancel_trajectory(a.ticket.unwrap(),"offline").unwrap();
         assert_eq!(changes.load(Ordering::SeqCst),1);
         assert!(hub.core.lock().unwrap().transport.is_none());
+    }
+
+    #[tokio::test]
+    async fn direct_trajectory_negotiates_jtc_results_only_on_the_wire() {
+        for capability in [None, Some(json!(false)), Some(json!("true")), Some(json!(true))] {
+            for label in ["page-motion", "page-gravity"] {
+                let mut hello = json!({"friction_sweep_supported":true});
+                if let Some(flag) = &capability {
+                    hello["trajectory_action_supported"] = flag.clone();
+                }
+                let (port, _events, seen, server) = fake_bridge_mode(true, false, false, hello).await;
+                let hub = Runtime::default();
+                hub.set_profile(json!({"host":"isolated-invalid","statusTopic":"/status","commandTopic":"/command"}));
+                hub.connect(port).await.unwrap();
+                seed_idle_activity(&hub).await;
+                let (page, _) = hub.attach(label).unwrap();
+                let timeout = Duration::from_secs(3);
+                let mut command = json!({"op":"trajectory_command","command_id":"direct"});
+                if label == "page-gravity" {
+                    command["friction_joint"] = json!("joint2");
+                    command["confirmation"] = json!("ARMED");
+                }
+                for marker in [json!("jtc_action_v1"), json!("other"), Value::Null] {
+                    let mut spoof = command.clone();
+                    spoof["result_protocol"] = marker;
+                    let result = hub.request(label, &page, "spoof", spoof, timeout).await;
+                    if label == "page-gravity" {
+                        let reply = result.unwrap();
+                        assert_eq!(reply.metadata["evidence"], "not_published");
+                        assert_not_submitted(reply, "trajectory_command", "direct");
+                    } else {
+                        assert!(result.is_err());
+                    }
+                    assert!(hub.tasks.snapshot().is_none());
+                }
+                let ack = hub.request(label, &page, "direct", command, timeout).await.unwrap();
+                assert_eq!(ack.op(), "trajectory_command_ack");
+                let messages = seen.lock().unwrap();
+                let mut direct = messages.iter().filter(|m| m["op"] == "trajectory_command");
+                let sent = direct.next().unwrap();
+                assert!(direct.next().is_none());
+                if capability == Some(json!(true)) {
+                    assert_eq!(sent["result_protocol"], "jtc_action_v1");
+                } else {
+                    assert!(sent.get("result_protocol").is_none());
+                }
+                assert!(messages.iter().all(|m| m["op"] == "trajectory_command" || m.get("result_protocol").is_none()));
+                drop(messages);
+                hub.close();
+                server.abort();
+            }
+        }
     }
 
     #[tokio::test]

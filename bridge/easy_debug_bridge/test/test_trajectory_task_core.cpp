@@ -11,14 +11,13 @@ TrajectoryCommand command() {
   return {"/arm/joint_trajectory",{"joint1","finger"},{{{0.,0.},{},.1},{{.5,.02},{0.,0.},.4}}};
 }
 void reserve(Core &core,const std::string &id="first") {
-  core.reserve(1,id,command(),{{.01,.02},{.001,.002}},7,origin);
+  core.reserve(1,id,command(),{.02,.002},7,origin);
 }
-void start(Core &core) {reserve(core);core.sending("first",source,origin);}
+void start(Core &core) {reserve(core);core.sending("first",source,origin);core.response("first",true,origin);}
 Core::Feedback feedback(std::chrono::milliseconds elapsed) {
   Core::Feedback f;f.clock_epoch=7;f.clock_valid=true;
   f.ros_now=source+std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
   f.reference={f.ros_now,origin+elapsed,{"finger","joint1"},{.02,.5},{0.,0.}};
-  f.reference.trajectory_elapsed_ns=std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count();
   f.actual=f.reference;f.joint=f.reference;
   // Hardware JointState can include non-controller joints and another order.
   f.joint.names={"joint1","finger","extra"};f.joint.positions={.5,.02,8.};f.joint.velocities={0.,0.,1.};
@@ -31,8 +30,8 @@ template<class F> void rejects(F operation) {
 int main() {
   for (const auto hold_mode : {0, 1}) {
     Core held;
-    held.reserve(1,"held",command(),{{.01,.02},{.001,.002}},7,origin,true);
-    held.sending("held",source,origin);held.cancel("held");
+    held.reserve(1,"held",command(),{.02,.002},7,origin,true);
+    held.sending("held",source,origin);held.lost(1);
     assert(!held.disable_due(origin+10s));
     auto f=feedback(100ms);f.hold_confirmed=false;f.mode=hold_mode;
     assert(!held.observe(f,origin+100ms));
@@ -45,11 +44,12 @@ int main() {
     auto done=held.observe(f,origin+450ms);
     assert(done && done->phase=="canceled" && done->evidence=="hold_observed");
     Core off;
-    off.reserve(1,"off",command(),{{.01,.02},{.001,.002}},7,origin,true);
-    off.sending("off",source,origin);off.cancel("off");
+    off.reserve(1,"off",command(),{.02,.002},7,origin,true);
+    off.sending("off",source,origin);off.response("off",true,origin);off.cancel("off",origin);
     assert(!off.disable_due(origin+100ms));
     off.explicit_disable();assert(off.disable_due(origin+100ms));
     off.disabled_sent("off",12,origin+100ms,source,source,source);
+    off.completed("off",Core::Goal::Canceled,origin+150ms,"");
     f=feedback(400ms);f.mode=3;assert(!off.observe(f,origin+400ms));
     f=feedback(650ms);f.mode=3;done=off.observe(f,origin+650ms);
     assert(done && done->evidence=="output_disabled");
@@ -95,68 +95,104 @@ int main() {
   }
   // Admission, bounded input and explicit pre-publication rejection.
   Core c;
-  rejects([&]{c.reserve(0,"first",command(),{{.01,.02},{.001,.002}},7,origin);});
+  rejects([&]{c.reserve(0,"first",command(),{.02,.002},7,origin);});
   reserve(c);assert(c.busy());
   rejects([&]{reserve(c,"second");});
   assert(!c.renew(2,"first",origin+4s));assert(!c.renew(1,"wrong",origin+4s));
   assert(c.renew(1,"first",origin+1s));
   c.lost(2);assert(!c.active()->stopping);
-  c.cancel("first");rejects([&]{c.sending("first",source,origin);});
+  c.cancel("first",origin);rejects([&]{c.sending("first",source,origin);});
   assert(c.reject("first") && c.result("first")->evidence=="not_published");
   rejects([&]{reserve(c);});
   auto invalid=command();invalid.points.back().time_from_start=std::numeric_limits<double>::max();
-  rejects([&]{c.reserve(1,"long",invalid,{{.01,.02},{.001,.002}},7,origin);});
-  rejects([&]{c.reserve(1,"bad",command(),{{.01,.02}},7,origin);});
+  rejects([&]{c.reserve(1,"long",invalid,{.02,.002},7,origin);});
+  rejects([&]{c.reserve(1,"bad",command(),{.02},7,origin);});
   auto moving=command();moving.points.back().velocities[0]=.001;
-  rejects([&]{c.reserve(1,"moving-end",moving,{{.01,.02},{.001,.002}},7,origin);});
+  rejects([&]{c.reserve(1,"moving-end",moving,{.02,.002},7,origin);});
   reserve(c,"overflow");rejects([&]{c.sending("overflow",std::numeric_limits<int64_t>::max(),origin);});
   assert(c.reject("overflow"));
 
-  // Publication is not completion; actual arrival requires every named source.
+  // A server rejection is distinct from loss of its response. Neither
+  // perfect position feedback nor an unrelated terminal can complete a goal.
+  Core refused;reserve(refused);refused.sending("first",source,origin);
+  refused.completed("first",Core::Goal::Succeeded,origin+10ms,"");
+  refused.response("other",true,origin);
+  assert(!refused.observe(feedback(200ms),origin+200ms));
+  refused.response("first",false,origin);
+  auto done=refused.observe(feedback(400ms),origin+400ms);
+  assert(done && done->phase=="failed" && done->evidence=="not_published");
+  assert(refused.result("first")->message=="JTC 拒绝目标");
   Core normal;start(normal);assert(!normal.reject("first"));
-  assert(!normal.observe(feedback(200ms),origin+200ms));
+  normal.completed("other",Core::Goal::Succeeded,origin+200ms,"");
   assert(!normal.observe(feedback(400ms),origin+400ms));
-  assert(!normal.observe(feedback(400ms),origin+650ms)); // Replay cannot settle.
-  auto done=normal.observe(feedback(650ms),origin+650ms);
-  assert(done && done->phase=="succeeded" && done->evidence=="target_observed");
+  assert(!normal.observe(feedback(650ms),origin+650ms));
+  normal.completed("first",Core::Goal::Succeeded,origin+700ms,"");
+  normal.completed("first",Core::Goal::Aborted,origin+710ms,"duplicate");
+  auto completion=feedback(800ms);
+  // No old Bridge position/velocity threshold can override JTC success.
+  completion.joint.positions[0]+=.06;completion.actual.velocities[1]=.04;
+  done=normal.observe(completion,origin+800ms);
+  assert(done && done->phase=="succeeded" && done->evidence=="jtc_succeeded");
   assert(!normal.busy() && normal.result("first")->phase=="succeeded");
   assert(!normal.result("unknown"));
 
-  // A wide joint6 sweep can accumulate a fractional nanosecond. The last
-  // JTC reference may report the exact published duration indefinitely.
-  for (bool short_by_one : {false, true}) {
-    Core sweep;
-    auto path = command();
-    path.points.back().time_from_start = 287.3000000000001;
-    constexpr int64_t wire_ns = 287300000000LL;
-    assert(direct_trajectory_time_ns(path.points.back().time_from_start) == wire_ns);
-    sweep.reserve(1,"sweep",path,{{.01,.02},{.001,.002}},7,origin,true);
-    sweep.sending("sweep",source,origin);
-    assert(sweep.active()->end_stamp == source + wire_ns);
-    for (auto elapsed = 500ms; elapsed < 287300ms; elapsed += 500ms) {
-      assert(sweep.renew(1,"sweep",origin+elapsed));
-      assert(!sweep.observe(feedback(elapsed),origin+elapsed));
-    }
-    for (auto elapsed : {287300ms,287500ms}) {
-      auto sample = feedback(elapsed);
-      sample.reference.trajectory_elapsed_ns = wire_ns - (short_by_one ? 1 : 0);
-      const auto result = sweep.observe(sample,origin+elapsed);
-      if (!short_by_one && elapsed == 287500ms)
-        assert(result && result->evidence == "target_observed");
-      else
-        assert(!result);
-    }
-    assert(sweep.busy() == short_by_one);
-  }
+  Core other;start(other);
+  other.completed("first",Core::Goal::Succeeded,origin+500ms,"");
+  auto moving_arm=feedback(550ms);moving_arm.other_axes_stopped=false;
+  assert(!other.observe(moving_arm,origin+550ms));
+  assert(other.observe(feedback(600ms),origin+600ms)->phase=="succeeded");
 
-  // Each malformed/stale/future/wrong-unit sample resets the settling interval.
-  for (int fault=0;fault<19;++fault) {
-    Core task;start(task);assert(!task.observe(feedback(400ms),origin+400ms));
+  // Match the incident: valid firmware frames several ms ahead on every
+  // tick. No combined source timestamp watchdog, no inferred time of arrival.
+  assert(Core::valid_source(source+50000000,source,true));
+  assert(!Core::valid_source(source+50000001,source,true));
+  assert(!Core::valid_source(source+1,source,false));
+  assert(!Core::valid_source(source-1000000000,source,true));
+  assert(!Core::valid_source(0,source,true));
+  for (const auto seconds : {15.1,287.3000000000001}) {
+    Core sweep;
+    auto path=command();path.points.back().time_from_start=seconds;
+    auto duration=seconds>100 ? 287300ms : 15100ms;
+    assert(direct_trajectory_time_ns(seconds)==std::chrono::duration_cast<std::chrono::nanoseconds>(duration).count());
+    sweep.reserve(1,"sweep",path,{.02,.002},7,origin,true);
+    sweep.sending("sweep",source,origin);sweep.response("sweep",true,origin);
+    for(auto elapsed=100ms;elapsed<=duration+300ms;elapsed+=100ms) {
+      if(elapsed.count()%500==0) assert(sweep.renew(1,"sweep",origin+elapsed));
+      auto f=feedback(elapsed);f.status_stamp+=3000000;f.joint.stamp+=6000000;
+      assert(!sweep.observe(f,origin+elapsed));
+      assert(!sweep.active()->stopping);
+    }
+    sweep.completed("sweep",Core::Goal::Succeeded,origin+duration+400ms,"");
+    assert(sweep.observe(feedback(duration+400ms),origin+duration+400ms)->evidence=="jtc_succeeded");
+  }
+  for (bool aborted:{false,true}) {
+    Core task;start(task);
+    if (!aborted) {
+      assert(task.cancel("first",origin+100ms));
+      assert(!task.disable_due(origin+150ms));
+      assert(!task.observe(feedback(200ms),origin+200ms));
+    }
+    task.completed("first",aborted ? Core::Goal::Aborted : Core::Goal::Canceled,origin+300ms,"controller detail");
+    assert(!task.observe(feedback(200ms),origin+300ms)); // Pre-result.
+    assert(!task.observe(feedback(400ms),origin+400ms));
+    assert(!task.observe(feedback(400ms),origin+650ms)); // Replay cannot settle.
+    auto sample=feedback(700ms);sample.joint.positions[0]=.2;
+    done=task.observe(sample,origin+700ms);
+    assert(done && done->phase==(aborted?"failed":"canceled"));
+    assert(done->evidence==(aborted?"jtc_aborted":"jtc_canceled"));
+    assert(task.result("first")->message=="controller detail");
+  }
+  // Each malformed/stale/moving sample resets stop verification. Target
+  // offsets and elapsed trajectory time no longer enter this decision.
+  for (int fault=0;fault<17;++fault) {
+    Core task;start(task);
+    task.completed("first",Core::Goal::Canceled,origin+300ms,"");
+    assert(!task.observe(feedback(400ms),origin+400ms));
     auto f=feedback(650ms);
     switch(fault) {
-      case 0:f.reference.positions[0]=.024;break; // prismatic tolerance
-      case 1:f.actual.positions[1]=.53;break;
-      case 2:f.joint.positions[0]=.53;break;
+      case 0:f.reference.positions[0]=std::numeric_limits<double>::infinity();break;
+      case 1:f.actual.velocities[1]=.03;break;
+      case 2:f.joint.positions[0]=std::numeric_limits<double>::quiet_NaN();break;
       case 3:f.joint.velocities[1]=.01;break;
       case 4:f.reference.velocities[1]=.1;break;
       case 5:f.actual.names={"finger","finger"};break;
@@ -166,59 +202,40 @@ int main() {
       case 9:f.status_received=origin;break;
       case 10:f.reference.stamp=f.actual.stamp=f.ros_now+1;break;
       case 11:f.joint.stamp=f.ros_now-1000000000LL;break;
-      case 12:f.mode=3;break; // unexpected output-off is not success
-      case 13:f.actual.stamp-=1;break; // actual/reference must share one callback
-      case 14:f.mode=2;break; // RETURN is not an arrived JTC target
-      case 16:f.reference.trajectory_elapsed_ns=-1;break;
-      case 17:f.reference.trajectory_elapsed_ns+=1000000000LL;break; // old controller origin
-      case 18:f.reference.trajectory_elapsed_ns=std::numeric_limits<int64_t>::max();break;
-      case 15:f.reference.velocities[0]=.001;break; // low measured speed is not a stationary reference
+      case 12:f.mode=3;break;
+      case 13:f.actual.stamp-=1;break;
+      case 14:f.mode=2;break;
+      case 15:f.reference.velocities[0]=.001;break;
+      case 16:f.status_stamp=f.ros_now+50000001;break;
     }
     assert(!task.observe(f,origin+650ms));assert(task.busy());
     assert(!task.observe(feedback(700ms),origin+700ms));
     assert(task.observe(feedback(950ms),origin+950ms));
   }
 
-  // Same endpoint and fresh idle feedback from the previous trajectory do
-  // not prove that a delayed zero-header command was consumed, even on cancel.
-  for (bool cancel:{false,true}) {
-    Core delayed;start(delayed);
-    if(cancel){delayed.cancel("first");delayed.disabled_sent("first",12,origin+100ms,source,source,source);}
-    for (auto elapsed:{500ms,750ms}) {
-      auto old=feedback(elapsed);old.reference.trajectory_elapsed_ns+=1000000000LL;
-      if(cancel)old.mode=3;
-      assert(!delayed.observe(old,origin+elapsed));assert(delayed.busy());
-    }
-    // Actual JTC start is 700 ms after publication; 400 ms duration plus
-    // 200 ms settling is measured from that consumption, not from publish.
-    for (auto elapsed:{900ms,1100ms,1350ms}) {
-      auto frame=feedback(elapsed);frame.reference.trajectory_elapsed_ns-=700000000LL;
-      if(cancel)frame.mode=3;
-      auto result=delayed.observe(frame,origin+elapsed);
-      assert(bool(result)==(elapsed==1350ms));
-    }
-  }
-
-  // Source expiry alone and a fresh output-off ACK never release a pending
-  // controller reference. A delayed trajectory cannot be ignored on re-enable.
+  // A pending or delayed Action cannot be released on matching stationary
+  // feedback or a DISABLE acknowledgement alone.
   Core canceled;start(canceled);canceled.lost(1);assert(canceled.disable_due(origin+100ms));
   canceled.disabled_sent("wrong",90,origin+100ms,source,source,source);
   assert(!canceled.active()->disable_sequence);
   canceled.disabled_sent("first",90,origin+100ms,source,source,source);
   assert(!canceled.disable_due(origin+1000ms));assert(canceled.disable_due(origin+1100ms));
   auto off=feedback(200ms);off.mode=3;off.sequence=90;
-  assert(!canceled.observe(off,origin+200ms)); // Before source end.
+  assert(!canceled.observe(off,origin+200ms));
+  off=feedback(450ms);off.mode=3;off.sequence=90;
+  assert(!canceled.observe(off,origin+450ms));
+  canceled.completed("first",Core::Goal::Canceled,origin+480ms,"");
   off=feedback(500ms);off.mode=3;off.sequence=89;
   assert(!canceled.observe(off,origin+500ms));
-  off=feedback(600ms);off.mode=3;off.sequence=90;off.reference.positions[1]=.2;
+  off=feedback(600ms);off.mode=3;off.sequence=90;off.reference.velocities[1]=.2;
   assert(!canceled.observe(off,origin+600ms));
   off=feedback(700ms);off.mode=3;off.sequence=90;off.actual.positions[1]=.2;off.joint.positions[0]=.2;
-  assert(!canceled.observe(off,origin+700ms)); // Canceled: measured stop may be off-target.
+  assert(!canceled.observe(off,origin+700ms));
   off=feedback(950ms);off.mode=3;off.sequence=90;off.actual.positions[1]=.2;off.joint.positions[0]=.2;
   done=canceled.observe(off,origin+950ms);assert(done && done->phase=="canceled" && done->evidence=="output_disabled");
 
   // A repeated disable establishes a new source baseline and fresh sequence.
-  Core retry;start(retry);retry.cancel("first");
+  Core retry;start(retry);retry.explicit_disable();retry.completed("first",Core::Goal::Canceled,origin+50ms,"");
   retry.disabled_sent("first",90,origin+100ms,source,source,source);
   off=feedback(500ms);off.mode=3;off.sequence=90;assert(!retry.observe(off,origin+500ms));
   retry.disabled_sent("first",91,origin+600ms,source+600000000,source+600000000,source+600000000);
@@ -227,7 +244,25 @@ int main() {
   off=feedback(950ms);off.mode=3;off.sequence=91;assert(retry.observe(off,origin+950ms));
 
   // Lease expiry and bounded arrival deadline request stop, never success.
-  Core stale;start(stale);stale.tick(origin+1s);assert(stale.active()->stopping);
+  Core pending;reserve(pending);pending.sending("first",source,origin);
+  pending.tick(origin+2999ms);assert(!pending.active()->protective);
+  pending.tick(origin+3s);assert(pending.active()->protective);
+  Core late;start(late);late.cancel("first",origin+100ms);late.cancel("first",origin+600ms);
+  late.tick(origin+1099ms);assert(!late.active()->protective);
+  late.tick(origin+1100ms);assert(late.disable_due(origin+1100ms));
+  late.completed("first",Core::Goal::Succeeded,origin+1150ms,"");
+  assert(!late.observe(feedback(1200ms),origin+1200ms)); // Safety stop wins.
+  Core delayed_result;start(delayed_result);delayed_result.cancel("first",origin+100ms);
+  delayed_result.completed("first",Core::Goal::Succeeded,origin+1150ms,"");
+  assert(delayed_result.active()->protective);
+  Core delayed_accept;reserve(delayed_accept);delayed_accept.sending("first",source,origin);
+  delayed_accept.response("first",true,origin+3s);
+  assert(delayed_accept.active()->protective);
+  Core expired;start(expired);
+  assert(!expired.renew(1,"first",origin+5s) && expired.active()->protective);
+  Core unconfirmed;start(unconfirmed);
+  unconfirmed.completed("first",Core::Goal::Aborted,origin+1s,"path error");
+  unconfirmed.tick(origin+3s);assert(unconfirmed.active()->protective);
   Core lease;start(lease);
   for(int ms=500;ms<=5000;ms+=500) {
     auto elapsed=std::chrono::milliseconds(ms);auto frame=feedback(elapsed);

@@ -12,8 +12,16 @@ inline void trajectory_fields(const boost::property_tree::ptree &tree, const std
     if (!allowed.count(field.first) || !seen.insert(field.first).second)
       throw std::runtime_error("轨迹请求包含未知或重复字段：" + field.first);
 }
+// Older desktops cannot validate Action terminal evidence. Reject before
+// sending a goal rather than leaving such a client permanently occupied.
+inline void require_trajectory_protocol(const boost::property_tree::ptree &request) {
+  if (request.count("result_protocol")!=1 || !request.get_child("result_protocol").empty() ||
+      request.get<std::string>("result_protocol")!="jtc_action_v1")
+    throw std::runtime_error("请更新桌面端，直接轨迹需要 jtc_action_v1 执行结果协议");
+}
 inline TrajectoryCommand parse_task_trajectory(const boost::property_tree::ptree &request) {
-  trajectory_fields(request, {"op", "request_id", "command_id", "topic", "joint_names", "trajectory_points"});
+  require_trajectory_protocol(request);
+  trajectory_fields(request, {"op", "request_id", "command_id", "result_protocol", "topic", "joint_names", "trajectory_points"});
   for (const auto *key : {"op", "request_id", "command_id", "topic"})
     if (const auto value = request.get_child_optional(key); value && !value->empty())
       throw std::runtime_error("轨迹标识字段必须是标量");
@@ -58,7 +66,7 @@ inline std::string trajectory_task_event(const std::string &id, const std::strin
     ",\"evidence\":" + position_json_quote(evidence) + ",\"message\":" + position_json_quote(message) + "}";
 }
 inline std::string trajectory_task_event(const TrajectoryTaskCore::Result &result) {
-  return trajectory_task_event(result.id, result.phase, true, result.evidence);
+  return trajectory_task_event(result.id, result.phase, true, result.evidence, result.message);
 }
 inline std::string trajectory_control_id(const boost::property_tree::ptree &request) {
   trajectory_fields(request,{"op","request_id","command_id"});

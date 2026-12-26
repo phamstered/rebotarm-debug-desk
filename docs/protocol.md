@@ -45,12 +45,14 @@ For a default AI `subscribe_rgbd` request without detection, the desktop may sel
 Hello response:
 
 ```json
-{"op":"hello","bridge_version":"0.1.0","bridge_build_id":"1855bc2ba69a","ros_distro":"humble","controllers_info_supported":true,"gravity_task_supported":true,"trajectory_task_supported":true,"friction_sweep_supported":true,"friction_direction_supported":true,"wide_identification_supported":true}
+{"op":"hello","bridge_version":"0.1.0","bridge_build_id":"4132a59ae06e","ros_distro":"humble","controllers_info_supported":true,"gravity_task_supported":true,"trajectory_task_supported":true,"trajectory_action_supported":true,"friction_sweep_supported":true,"friction_direction_supported":true,"wide_identification_supported":true}
 ```
 
 `bridge_version` comes from `bridge/easy_debug_bridge/package.xml`. `bridge_build_id` is a short content hash of the Bridge package sources (generated into `bridge_build_id.hpp` / `src/bridgeVersion.ts` by `npm run generate:bridge-build-id`). Older Bridges may omit `bridge_build_id`.
 
-`gravity_task_supported` 表示 Bridge 支持按编号管理重力任务。它不保证 Jetson 的 Action 服务器在线。自动摩擦往返还需 `trajectory_task_supported:true` 和 `friction_sweep_supported:true`。单侧往返另需 `friction_direction_supported:true`，由 Bridge 按构建时的控制栈头文件和实际运动能力声明。后者仅在兼容模式、直接轨迹可用且 Bridge 构建时找到控制栈的 `microros_stm32h723_bridge/friction_sweep.hpp` 时声明为真。Runtime Gateway 不提供自动摩擦往返。缺少能力时不降级为从桌面拼装轨迹。
+- `gravity_task_supported` 表示支持按编号管理重力任务。
+- `trajectory_task_supported` 表示支持直接轨迹任务。`trajectory_action_supported:true` 表示支持[以 JTC Action 结果为准的任务协议](#direct-jtc)。这些能力不保证当前控制器已激活或 Action 服务器在线。Runtime Gateway 模式下 `trajectory_action_supported` 为 `false`，禁止直接轨迹。
+- 自动摩擦往返需要 `trajectory_task_supported:true` 和 `friction_sweep_supported:true`。后者要求兼容模式、直接轨迹可用，且 Bridge 构建时找到控制栈的 `microros_stm32h723_bridge/friction_sweep.hpp`。单侧往返还需 `friction_direction_supported:true`。缺少这些能力时，桌面不会自行拼装轨迹。
 
 The native desktop waits up to eight seconds for the hello reply. Legacy Bridges can broadcast ordinary topics. A Bridge can also send motor telemetry and Joint4/gravity task events before handling hello. The desktop discards these unsolicited text events during the handshake. Other application frames, including request replies and errors, fail the handshake. Only frames received after hello enter the new session.
 
@@ -170,13 +172,14 @@ V2 仅 mode=0 HOLD / mode=1 TRACK，两个数组恰好七个有限 float32；未
 
 ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespace 下的 `motor_control_status` 与 `motor_control` 分别用于状态及服务。旧 ROS overlay 不含 V2 头文件时 Bridge 仍可编译，能力明确不支持。所有模式配置、lease 与 V2 帧都参与原生全局任务锁，仍只允许 `page-motor` 发起；DISABLE 优先旁路。V2 停止完成需 HardwareStatus 加相同 boot 的新 MotorControlStatus 证明，包括本次序列、`disabled_verified`、lease=0、mode=3、无使能且无切换。恢复文件只保存原连接、任务编号和操作类别，不保存目标、lease 或恢复发送权限。
 
-JointTrajectory command (published to the `JointTrajectoryController`'s `~/joint_trajectory` subscription):
+直接轨迹请求使用 `trajectory_command`。以下是新桌面原生层发给新版 Bridge 的 WebSocket 报文。Bridge 通过 JTC 的 `control_msgs/action/FollowJointTrajectory` 发送目标。
 
 ```json
 {
   "op":"trajectory_command",
   "request_id":"uuid",
   "command_id":"trajectory-uuid",
+  "result_protocol":"jtc_action_v1",
   "topic":"/arm_trajectory_controller/joint_trajectory",
   "joint_names":["joint1","joint2","joint3","joint4","joint5","joint6"],
   "trajectory_points":[
@@ -186,9 +189,16 @@ JointTrajectory command (published to the `JointTrajectoryController`'s `~/joint
 }
 ```
 
-`topic` 仅支持已核验的 arm/gripper 两个控制器，详见下文直接 JTC 任务协议。`trajectory_points` 最多 64 个点，`joint_names` 最多 32 个且不允许重复或空白；每个点的 `positions` 长度必须等于 `joint_names`，机械臂的 `velocities` 可为空数组，夹爪必须提供速度；`time_from_start` 必须为正且在转换为纳秒后严格递增。所有数值必须有限，末点提供的速度必须为零。没有订阅者时拒绝发布。
+`topic` 是兼容现有请求的控制器选择字段。Bridge 校验其白名单和订阅者，再向对应控制器提交一次 Action 目标。缺少订阅者或 Action 不可用时拒绝请求，不会回退到 Topic 发布。摩擦往返固定使用机械臂，页面不提供 `topic`。
 
-桌面端通过现有通用 `subscribe` 读取 active 控制器的 `control_msgs/msg/JointTrajectoryControllerState`（`~/controller_state`，旧版兼容 `~/state`），按其中的 `joint_names` 构造完整关节集合和顺序，不能直接复制可能含夹爪等额外关节的 JointState。下发前要求 JointState 与控制器反馈均在 1 秒内。`trajectory_command_ack` 仅确认 Bridge 已发布消息，不是 FollowJointTrajectory action 的接受/执行结果。
+| 请求字段 `topic` | ROS 2 Action |
+| --- | --- |
+| `/arm_trajectory_controller/joint_trajectory` | `/arm_trajectory_controller/follow_joint_trajectory` |
+| `/gripper_trajectory_controller/joint_trajectory` | `/gripper_trajectory_controller/follow_joint_trajectory` |
+
+`trajectory_points` 最多 64 个点，`joint_names` 最多 32 个且不允许重复或空白；每个点的 `positions` 长度必须等于 `joint_names`，机械臂的 `velocities` 可为空数组，夹爪必须提供速度；`time_from_start` 必须为正且在转换为纳秒后严格递增。所有数值必须有限，末点提供的速度必须为零。
+
+桌面端通过现有通用 `subscribe` 读取 active 控制器的 `control_msgs/msg/JointTrajectoryControllerState`（`~/controller_state`，旧版兼容 `~/state`），按其中的 `joint_names` 构造完整关节集合和顺序，不能直接复制可能含夹爪等额外关节的 JointState。下发前要求 JointState 与控制器反馈均在 1 秒内。`trajectory_command_ack` 的 `accepted:true` 仅确认 Bridge 已发送目标请求。JTC 仍可能拒绝该目标，执行结果以[原编号的终态](#direct-jtc)为准。
 
 
 ### 辨识行程与能力
@@ -204,13 +214,14 @@ JointTrajectory command (published to the `JointTrajectoryController`'s `~/joint
 
 ### 摩擦力辨识的单轴自动往返
 
-辨识页仅在原生桌面使用 `trajectory_command` 的受限变体。确认周围安全和运动范围后，提交一次任务只允许指定一个轴。
+辨识页仅在原生桌面使用 `trajectory_command` 的受限变体。确认周围安全和运动范围后，每次只允许指定一个轴。示例包含 Rust 发往新版 Bridge 时补入的协议标记。
 
 ```json
 {
   "op":"trajectory_command",
   "request_id":"request-uuid",
   "command_id":"sweep-uuid",
+  "result_protocol":"jtc_action_v1",
   "friction_joint":"joint2",
   "confirmation":"ARMED"
 }
@@ -220,8 +231,8 @@ JointTrajectory command (published to the `JointTrajectoryController`'s `~/joint
 - 不带行程或方向字段的小行程保留双侧语义，距两端各至少 0.13 rad。受管 MIT 驱动读回、六轴有限力矩、起始实测速度绝对值均 ≤0.02 rad/s 是所有自动往返的共同条件。
 - 单侧小行程必须同时带 `friction_direction`（字符串 `negative` 或 `positive`）与 `friction_start_urad`（确认时起点按 `floor(rad × 1000000 + 0.5)` 转换的安全整数）。例如 J2 起点 −0.01 rad，附加 `"friction_direction":"negative","friction_start_urad":-10000`。两端各内缩 0.01 rad，在此区间内必须恰好一个方向能移动 0.12 rad。Bridge 分别复核预览和最新原始实测的方向，偏差不得超过 0.003 rad，再从实测起点生成轨迹。缺字段、方向变化、两方向都可行或都不可行、起点不在区间内均拒绝。旧版不能接收单侧请求，禁止降级或自动重发。
 - 大行程使用 `range_confirmation` 和 `range_preview`，不能与单侧字段混用。URDF 中间 90% 再与两端各留 0.01 rad 的区间取交集，有效跨度至少 0.24 rad。受管驱动、控制器状态、反馈及模型持续受监测。丢失准入条件会请求停止。
-- Jetson 从六轴实测位置生成完整样条，固定发送到已激活的 `/arm_trajectory_controller/joint_trajectory`。其余五轴保持经起点检查的目标，原始测量最多容许 0.01 rad 越界并钳到硬限内，控制器插值种子与所有轨迹点仍严格限位。双侧小行程下选中轴先到起点减 0.12 rad，再依次以 0.08 和 0.16 rad/s 在起点 ±0.12 rad 之间正反往返，最后回到起点。含 0.5 秒起始段、0.4 秒加减速段和每段后 0.3 秒停留，计划时长约 16.7 秒。单侧小行程仅向确认方向偏移 0.12 rad 再返回，每档各往返两次，计划时长 15.1 秒。大行程先到有效低端，再以相同两档速度各往返整个有效区间一次，最后回到实测起点。发布和终态核验统一将轨迹时长就近舍入到整数纳秒，避免相同末点时长被算成未到达。沿用直接 JTC 的订阅者、限位和连续样条校验，不做避障规划。
-- `trajectory_command_ack`、`trajectory_task_state`、取消、租约及断线恢复沿用下文直接 JTC 任务协议。桌面收到匹配的 `succeeded/target_observed` 后才采用未中断的自动往返样本。终态只证明轨迹任务结果，样本仍需通过正反向配对及拟合质量检查。反馈采集沿用 JointState，Bridge 不接收桌面传入的补偿参数。
+- Jetson 从六轴实测位置生成完整样条，通过已激活的机械臂 JTC 的 `/arm_trajectory_controller/follow_joint_trajectory` 执行。其余五轴保持经起点检查的目标，原始测量最多容许 0.01 rad 越界并钳到硬限内，控制器插值种子与所有轨迹点仍严格限位。双侧小行程下选中轴先到起点减 0.12 rad，再依次以 0.08 和 0.16 rad/s 在起点 ±0.12 rad 之间正反往返，最后回到起点。含 0.5 秒起始段、0.4 秒加减速段和每段后 0.3 秒停留，计划时长约 16.7 秒。单侧小行程仅向确认方向偏移 0.12 rad 再返回，每档各往返两次，计划时长 15.1 秒。大行程先到有效低端，再以相同两档速度各往返整个有效区间一次，最后回到实测起点。各轨迹点的时间就近舍入到整数纳秒。沿用直接 JTC 的订阅者、限位和连续样条校验，不做避障规划。
+- `trajectory_command_ack`、`trajectory_task_state`、取消、租约及断线恢复沿用下文直接 JTC 任务协议。桌面收到匹配的 `succeeded/jtc_succeeded` 后才采用未中断的自动往返样本，仍兼容旧版 Bridge 的 `succeeded/target_observed`。终态只证明轨迹任务结果，样本仍需通过正反向配对及拟合质量检查。反馈采集沿用 JointState，Bridge 不接收桌面传入的补偿参数。
 
 ### Controller 列表与查询状态
 
@@ -394,7 +405,7 @@ Trajectory command acknowledgement:
 {"op":"trajectory_command_ack","request_id":"uuid","command_id":"trajectory-uuid","accepted":true}
 ```
 
-辨识任务的本地准入失败由原生层返回，例如缺少能力、运动冲突或出队时发送许可已失效。必须核验 `op` 和 `command_id`。重力受理需要 `accepted:true`。摩擦往返明确未发布还带有 `evidence:"not_published"`。超时、错号和未知发送结果不能按本地拒绝处理。
+辨识任务的本地准入失败由原生层返回，例如缺少能力、运动冲突或出队时发送许可已失效。必须核验 `op` 和 `command_id`。重力受理需要 `accepted:true`。摩擦往返在发送前被拦截时还带有 `evidence:"not_published"`。超时、错号和未知发送结果不能按本地拒绝处理。
 
 ```json
 {"op":"gravity_id_send_goal_ack","command_id":"goal-uuid","accepted":false,"message":"本次运动未下发，桌面端拦截原因：已有运动任务"}
@@ -576,7 +587,7 @@ Bridge 取得写锁后、发出首个分片前检查二进制预览的剩余写�
   - 可选布尔字段 `user_cancel: true` 仅由当前 Motion 窗口手动取消时附带。缺省或 false 沿用保护性取消。原生层按任务编号、窗口及连接代次核对，失主、自动取消和撤销安全确认不附带此标志。规划尚未执行时只取消规划。
   - 受管 MIT / POS_VEL 执行期间，Bridge 从 `/move_action`、`/execute_trajectory` 及参与的 `/<controller>/follow_joint_trajectory` 的 `/_action/status`（`action_msgs/msg/GoalStatusArray`，Reliable、Transient Local、深度 1）核验执行 UUID、关节目标与时序。仅在执行目标唯一、没有并发目标、停止事件订阅者唯一且为 `/move_group` 时，向 `/trajectory_execution_event` 发送一次 `std_msgs/msg/String` 的 `stop`（Reliable、Volatile、有效期 150 ms），同时按原目标句柄取消。已成功返回的执行段只核验终态与停稳，不发停止事件。
   - 运行中的 JTC 目标需在 200 ms 看门狗检查时匹配原 UUID 且已 CANCELED。另一控制器已提前成功时核实其 SUCCEEDED。执行结果须为 PREEMPTED（−7，允许 Humble 的 ABORTED 或 CANCELED）。保持期间复核新鲜的同会话驱动与固件反馈、JTC 固定位置与零速度参考，以及连续 200 ms 的实测停稳。核验通过才返回 `motion_phase=canceled`，允许新请求从实测位置规划。不会自动续跑。
-  - 执行归属不明、失联、驱动状态改变、执行失败、JTC 停止未核实，或一秒内取消与停稳证据不完整，均转为保护性保持。保护性保持不会自动解除或自动 DISABLE。直接轨迹 `trajectory_cancel` 不使用此分支。
+  - 执行归属不明、失联、驱动状态改变、执行失败、JTC 停止未核实，或一秒内取消与停稳证据不完整，均转为保护性保持。保护性保持不会自动解除或自动 DISABLE。直接轨迹的 `trajectory_cancel` 只取消对应的 JTC 目标，详见[直接 JTC 的任务协议](#direct-jtc)。
 
 
 MoveIt 编译依赖缺失时 info 返回 unavailable，move/cancel 返回明确错误。协议不提供任意 ROS action 执行入口。
@@ -828,23 +839,58 @@ Motor 非 DISABLE 请求只允许实际 `page-motor` WebView，首帧下发前�
 
 Motor 的 DISABLE ACK 仅证明已发布。释放任务还需同一连接身份和代次的 HardwareStatus：mode=3、last_command_sequence 按 uint32 串行序列覆盖该次 DISABLE ACK（允许回绕）、新增的源时间戳，以及 1 秒内的原生接收时刻。连接建立时 Rust 为配置的 statusTopic 保留一个原生订阅，所有 WebView 退出也不会取消，避免停止确认依赖页面刷新。重复/倒退时间戳不能刷新有效期；断线后需重新确认，源时钟重置需重连。主机、SSH 用户/端口、Bridge 远端端口、ROS domain、命令/反馈 Topic 共同识别连接；换机器人不能用新机器人反馈解锁旧任务，也不向另一机器人自动 DISABLE。原本地隧道端口改变不影响身份。这里确认的是固件输出关闭，不是机械静止。
 
-### 直接 JTC 的任务协议（多窗口开发分支）
+### 直接 JTC 的任务协议 {#direct-jtc}
 
-桌面 `trajectory_command` 使用唯一 `command_id`。原生入口仅允许当前 Motion 页面提交自定义轨迹，辨识页仅允许前述 `friction_joint` 变体，两者都要求 hello 中 `trajectory_task_supported:true`。具备 MoveIt/control_msgs/controller_manager_msgs 编译依赖的 Bridge 声明该能力；缺失依赖的构建返回 false。直接轨迹不调用 MoveIt Action，但仍从 `/move_group` 读取模型、标定和限幅。
+#### 提交与准入
 
-能力满足时，Rust 将直接轨迹纳入共享运动和迁移锁。原生层消费的 `trajectory_command_ack` 必须匹配 `command_id` 和 `accepted:true`，仅表示受理；明确 `accepted:false,evidence:"not_published"` 可以释放尚未受理的任务，普通 error、旧式发布 ACK 和超时继续保留任务并请求取消。所属窗口的存活驱动每 500 ms 至多一次 `trajectory_heartbeat`，页面不能直接调用续租；超过 5 秒失联或页面退出请求编号匹配的 `trajectory_cancel`。取消具有保留发送容量，撤销之前排队的直接轨迹，ACK 不解除占用。
+`trajectory_command` 使用唯一 `command_id`。原生入口仅允许当前 Motion 页面提交自定义轨迹，辨识页仅允许前述 `friction_joint` 变体。两者都要求 `hello.trajectory_task_supported:true`。该能力取决于 Bridge 的编译依赖和运行模式。运行时还须确认目标 JTC 的 Action 服务可用。直接轨迹不调用 MoveIt Action，仍从 `/move_group` 读取模型、标定和限幅。
 
-原生终态消费格式为 `op:"trajectory_task_state"`、匹配 `command_id`、`terminal:true`，并严格匹配 `task_phase/evidence`：`succeeded/target_observed`、`canceled/output_disabled`、受管驱动的 `canceled/hold_observed` 或 `failed/not_published`。缺失证据、其他编号、旧连接事件及 `uncertain` 保留占用。重连原机器人配置后只发 `trajectory_task_status`，要求 `known:true,terminal:true,busy:false` 和嵌套 `result` 中完整一致的上述终态；不重发轨迹或向替换连接发送取消。身份包括 SSH/远端 Bridge、ROS domain/setup 和反馈 Topic，不包含本地隧道端口。
+协议版本由每次连接的 `hello` 决定，适用于机械臂、夹爪和自动摩擦往返。
 
-各页面读取 `native_task_snapshot` 可显示 `kind:"trajectory"`；`native_trajectory_cancel` 只登记本机取消意图，参数 `id` 与 `commandId` 必须同时匹配当前任务。网络发送由原生看门狗执行，IPC 返回成功不代表机械臂已停止。
+| 客户端与 Bridge | 行为 |
+| --- | --- |
+| 新桌面 + `trajectory_action_supported:true` | Rust 为每个 `trajectory_command` 补入 `result_protocol:"jtc_action_v1"`。WebView 指定此字段时，Rust 会拒绝请求。 |
+| 旧客户端 + 新 Bridge | 如果字段缺失或值无效，Bridge 在发送目标前拒绝，避免执行后客户端无法辨认终态。直接使用 WebSocket 的客户端必须支持下表结果并提供该字段。 |
+| 新桌面 + 仅支持旧任务协议的 Bridge | Rust 不附加该字段。旧 Bridge 仍按 Topic 和原反馈核验逻辑运行。要启用 Action 执行，请[升级并重启 Bridge](./deploy-bridge#trajectory-upgrade)，再重连。 |
 
-Bridge 在运动回调组串行处理发布、反馈和任务状态，最多保留 256 个终态。仅允许 `/arm_trajectory_controller/joint_trajectory` 和 `/gripper_trajectory_controller/joint_trajectory`，要求完整关节集合、active 控制器及 position/velocity 接口、新鲜反馈、TRACK、无故障和时钟健康。JTC actual 和 desired 均可能成为插值起点，二者仍须在模型限位内。独立 STM32 臂轴测量使用 0.01 rad 的运动前余量。发生边界修正时，额外按原始起点复核首段动态限幅，不更改发布点或时间。夹爪使用任务开始时保存的标定转换为米。有速度的段检查连续样条速度、加速度及位置界限。保留既有机械臂 position-only 线性路径，只能核验段内速度，不能证明结点速度跳变的加速度界限；夹爪缺失速度会拒绝。
+- 机械臂和夹爪都要求完整关节集合、active 控制器及 position/velocity 接口、新鲜反馈、TRACK、无故障和时钟健康。JTC actual 和 desired 均可能成为插值起点，二者都须在模型限位内。独立 STM32 臂轴测量允许 0.01 rad 的运动前余量。发生边界修正时，额外按原始起点复核首段动态限幅，保持请求点和时间不变。夹爪使用任务开始时保存的标定转换为米。
+- 有速度的段检查连续样条速度、加速度及位置界限。机械臂 position-only 线性路径只能核验段内速度，不能证明结点速度跳变的加速度界限。夹爪缺失速度会拒绝。
+- 首段校验使用起始快照。目标轨迹的 `header.stamp=0` 让 [JTC 从实际消费时开始计时](https://github.com/ros-controls/ros2_controllers/blob/2.53.1/joint_trajectory_controller/src/trajectory.cpp)，避免传输或调度延迟压缩首段。该设置不保证延迟期间实测起点没有变化。
 
-首段校验使用 Bridge 收到的起始快照，不能视为控制器内的实时限幅器。直接轨迹发布 `header.stamp=0`，由 JTC 在实际消费时选取起始时间，避免发布到消费之间的延迟压缩起点到首点的时间；Bridge 独立保存发布时间用于完成核验。[JTC 2.53.1 的采样实现](https://github.com/ros-controls/ros2_controllers/blob/2.53.1/joint_trajectory_controller/src/trajectory.cpp) 的这项行为已用安装版真实控制器和 GenericSystem 模拟硬件验证：150 ms 延迟的绝对时间戳会压缩 200 ms 首段，零时间戳保留该时长。此测试不证明实机调度时延有上界，也不能保证延迟期间实测起点没有变化。
+#### 执行结果
 
-正常完成和按输出关闭证据取消时，还要求 `desired.time_from_start` 非负并达到末点时长；由 `controller_state.header.stamp - desired.time_from_start` 推得的控制器轨迹起点不得早于本次发布时间。旧轨迹即使末点相同也不能作为本次消费完成证据；缺失或不一致的轨迹时间保留占用。
+Bridge 在运动回调组内把每次请求绑定到独立的 Action 目标，结果必须匹配该目标的 UUID。JTC 使用控制器配置中的沿途、终点和时间容差。Bridge 不再按 `desired.time_from_start`、末点位置误差或名义时长推断成功。
 
-受管直接轨迹（含摩擦自动往返）取消、断连或租约过期会请求插件保持。此时按文末受管驱动的 `hold_observed` 核验，不要求原轨迹的参考点继续到达末点。显式 DISABLE 或旧非受管轨迹的取消、所属连接断开或 5 秒租约失效走输出关闭核验，请求共享序列分配器发送三帧零输出 DISABLE，必要时每秒重申；缺少订阅者或发布错误继续保留占用，不向 JTC 发送空轨迹。完成需原轨迹时长已过、JTC reference 已在末点且速度为零，actual 与独立测量连续新鲜停稳 200 ms；成功还核验目标误差，取消还核验 DISABLE 序列回执。时间基准改变保留 uncertain，不能只靠墙钟等待释放。排队取消/断连/DISABLE 与直接发布共用撤销屏障；重复编号不重发，已发布任务绝不返回 not_published。
+运行中仍检查控制器、驱动、时钟和反馈健康。STM32 时间戳沿用时钟同步允许的最大超前量 50 ms，JTC 本机时间戳不允许超前。三路反馈在同一轮检查中无需同时更新。
+
+Rust 在提交前登记共享运动和页面迁移占用。只有匹配 `command_id` 的 `trajectory_command_ack` 且 `accepted:true` 才确认请求已发出。发送前明确拒绝的 `accepted:false,evidence:"not_published"` 可释放尚未受理的任务。普通错误、旧式发布 ACK 和超时保留占用并请求取消。
+
+原生终态必须是匹配原编号的 `op:"trajectory_task_state"`、`terminal:true` 以及下表对应的 `task_phase` 和 `evidence`。具体原因见 `message`。单独的 ACK、状态文字或空闲标记不能代替证据。
+
+| `task_phase` | `evidence` | 含义 |
+| --- | --- | --- |
+| `succeeded` | `jtc_succeeded` | 本次 Action 返回 `SUCCEEDED` 且 `error_code=0`，未进入保护流程 |
+| `failed` | `not_published` | 请求被拦截，或发送后 JTC 明确拒绝目标，未执行轨迹 |
+| `failed` | `jtc_aborted` | JTC 返回 `ABORTED` 或 `SUCCEEDED` 携带非零错误码，已核验停稳 |
+| `canceled` | `jtc_canceled` | JTC 已取消该目标，已核验停稳 |
+| `canceled` | `hold_observed` | 受管驱动已锁存保持，独立反馈已证实停稳 |
+| `canceled` | `output_disabled` | 关闭输出及停稳核验完成 |
+| `succeeded` | `target_observed` | 仅用于兼容旧版 Bridge 的到位证据 |
+
+#### 取消与保护
+
+所属窗口存活时，Rust 每 500 ms 至多一次发送 `trajectory_heartbeat`，页面不能直接续租。窗口失联或退出会触发取消。各页面可通过 `native_task_snapshot` 查看 `kind:"trajectory"`。调用 `native_trajectory_cancel` 时，`id` 和 `commandId` 必须同时匹配。该 IPC 只登记取消意图，实际请求由原生看门狗发送。
+
+- `trajectory_cancel` 可撤销排队中的同编号请求。目标受理后只取消该目标，不会向 JTC 发送空轨迹或批量取消。取消回执不能代替原目标的执行结果。
+- JTC 取消或中止执行后，还要检查新反馈中的参考速度为零，JTC 实际速度和独立测量连续停稳 200 ms。停稳阈值为臂轴 0.02 rad/s、夹爪 0.001 m/s，只用于核验停止。满足条件时无需锁存硬件插件。
+- 所属连接断开、5 秒未续租、驱动或反馈失效都会触发保护。若 3 秒内未收到目标受理答复，或超过名义轨迹时长 5 秒仍无执行结果，也会进入保护流程。请求取消后 1 秒仍无终态，或中止、取消结果返回后 2 秒仍无法核验停稳，同样触发保护。保护优先于随后到达的成功结果。时钟基准改变时保持 `uncertain`，单靠等待不能解锁。
+- 受管驱动的保护性停止请求插件保持，按文末的 `hold_observed` 规则核验。用户显式 DISABLE 或旧非受管轨迹的保护性停止走输出关闭核验。Bridge 通过共享序列分配器发送三帧零输出 DISABLE，必要时每秒重申。仅在原目标不再等待结果、关闭序列已确认且新反馈证实参考静止和实测停稳后返回 `output_disabled`。缺少证据继续保留占用。
+
+诊断时可按 `command_id` 串联 Motion 日志。`trajectory_submitted` 记录目标提交，`trajectory_stopping` 记录首次保护原因，`trajectory_hold` 表示请求插件保持。最终以 `trajectory_terminal` 的结果和证据为准。
+
+#### 重连与恢复
+
+排队取消、断连、DISABLE 与目标发送共用撤销屏障。Bridge 最多保留 256 个终态，活动编号和已记录编号不会重复发送。重连原机器人配置后只查询 `trajectory_task_status`，要求 `known:true,terminal:true,busy:false` 和嵌套 `result` 中一致的完整终态。不重发轨迹或向替换连接发送取消。身份包括 SSH、远端 Bridge、ROS domain/setup、命令及反馈 Topic，允许本地隧道端口变化。编号不匹配、旧连接事件、记录丢失或证据不完整时继续保留占用。
 
 ### Joint4 原生任务协议（多窗口开发分支）
 
@@ -1080,15 +1126,15 @@ POS_VEL 同时要求新鲜 Controller 列表且无 active effort 接口占用。
 夹爪使用标定比例转换到 m/s；自动时长规划先 plan-only，再按已有连续样条校验/重定时流程执行。
 直接轨迹不自动改时长，超速即拒绝。原有关节/路径/反馈/时钟/任务门禁继续有效。
 
-受管直接轨迹取消、心跳失效或健康检查失败会请求 plugin 的终态 `hold`，不自动发送 DISABLE。
+受管直接轨迹需要保护性停止时，Bridge 请求 plugin 的终态 `hold`，不自动发送 DISABLE。普通取消按[对应的 JTC 目标](#direct-jtc)处理。
 `trajectory_task_state` 可返回 `task_phase=canceled, terminal=true, evidence=hold_observed`：
 必须是原驱动会话锁存禁止续跑、固件独立读回仍使能，并连续 200 ms 有新鲜停稳反馈。
 健康 plugin 的 `hold_for_switch=true` 会冻结目标并持续发帧：MIT 读回 HOLD，POS_VEL 读回 TRACK 且原租约有效；Bridge 仍核验 boot/epoch、掩码、实际模式、来源/租约、速度能力及无故障状态。单独 TRACK 或保持标记不能证明停止。
 plugin 状态查询和独立 MCU 回读都必须晚于该会话首次保持请求；保持前仍未过期的 TRACK 缓存不能完成停止确认。重发保持请求不重置首次请求边界。Bridge 在保持请求入队和发送前均检查同一会话的插件与固件回读。保持已经确认时撤销尚未发出的重试，避免旧请求影响后续会话。
 异常锁存路径继续要求 plugin inhibited、固件 HOLD、租约已释放及允许的故障状态。MoveIt 执行失败、保护性取消以及普通取消无法核验时，使用同样的独立保持与停稳证据结束任务。
-执行 Action 已返回失败时，保持造成的运动准入拒绝不会把该失败改记为取消；仍保留原 error_code，保持未确认超过 5 秒会显示 stop_failed 并保留任务。
+MoveIt 执行 Action 已返回失败时，保持造成的运动准入拒绝不会把该失败改记为取消。仍保留原 error_code，保持未确认超过 5 秒会显示 stop_failed 并保留任务。
 单独的服务 ACK、状态文字或输出关闭不构成此证据。无法核验时保留任务占用；该会话不能自动恢复旧轨迹。
-旧非受管直接轨迹的 `output_disabled` 终态保持兼容。显式用户 DISABLE 可将受管任务转为输出关闭核验，独立读回与旧轨迹消费/停稳检查通过后返回 `output_disabled`；取消与租约过期不能触发此转换。
+用户显式 DISABLE 可将受管任务转为输出关闭核验，检查原目标结果、独立读回与停稳证据后返回 `output_disabled`。取消与租约过期不会触发此转换。
 
 
 桌面原生 `start_arm_mode` 的 `mode="stop"` 要求 `supportConfirmed=true`。用户逐次确认回零路径与支撑。受管 POS_VEL 调用 Jetson 上的 `trajectory_home.py --support-confirmed --manager-pid <PID>`，仅对当前手臂 JTC 提交目标。MIT 保留原有 RETURN。预设切换与显式回零使用不同入口。两种受管预设在收到关闭证明后均由 `trajectory_shutdown.py --manager-pid <PID>` 复核会话并有序卸载。未确认不会自动重复提交。该流程沿用原有 Bridge 和 MCU 消息。

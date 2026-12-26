@@ -12,6 +12,16 @@ Bridge 源码在仓库 `bridge/easy_debug_bridge`，依赖 ROS 2 Humble、Boost.
 
 `npm run tauri dev` 直接使用项目源码。若显式设置 `REBOTARM_DEBUG_DESK_ROOT`，安装版和开发版都会优先使用该目录中的脚本和源码。请只指定可信且与桌面版本匹配的目录。应用通过 `--local-package` 指定同一根目录下的 Bridge 包，`BRIDGE_DEPLOY_LOCAL` 只影响手动运行的部署脚本。
 
+## 直接轨迹版本配套 {#trajectory-upgrade}
+
+使用摩擦自动往返或直接轨迹时，先确认没有执行中或待核验的控制任务。Bridge 重启会丢失内存中的任务记录。
+
+1. **先更新并重新打开桌面应用。** 新桌面仍可读取旧版任务结果。若跳过 Bridge 升级，旧版仍按 Topic 和原来的反馈检查执行。
+2. 更新 Jetson Bridge 并重启。摩擦自动往返需要在含 `friction_sweep.hpp` 的 ROS 2 控制栈 overlay 下构建。缺少该头文件或需要单侧往返而头文件过旧时，先更新控制栈。
+3. 重新连接，核对运行中的 `bridge_build_id`。兼容模式下 `hello.trajectory_action_supported:true` 表示支持 JTC Action 结果。执行前仍需对应的控制器 active 且 `follow_joint_trajectory` Action 可用。
+
+新版 Bridge 会在发送前拒绝未声明支持新结果的旧客户端。详见[直接轨迹协议](./protocol#direct-jtc)。这次执行通道调整无需更改 JTC 容差或更新 STM32 固件。
+
 ## 推荐命令
 
 ```bash

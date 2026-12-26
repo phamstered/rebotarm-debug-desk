@@ -26,7 +26,7 @@ The npm package is `rebotarm-debug-desk`; Tauri `productName` / window title / `
 
 ## 兼容模式数据流 · Data flow
 
-遥测（Topics / HardwareStatus / JointState）经 Bridge 进入 App；控制（`joint_command` / `trajectory_command`）经 Bridge 下发到 ROS，并返回 ACK。断开连接时若电机命令流仍在运行，先请求 **DISABLE**。
+Topics、HardwareStatus 和 JointState 经 Bridge 进入桌面。电机命令 `joint_command` 经 ROS Topic 下发，断开时若命令流仍在运行，先请求 **DISABLE**。直接轨迹 `trajectory_command` 由 Bridge 交给 JTC Action，执行结果按原任务编号返回。
 
 <DataFlowDiagram />
 
@@ -105,7 +105,7 @@ Monitor 编辑配置使用独立 `documents::Documents` 原生写入器，以应
 - Binary meshes are streamed in 16 KiB chunks within one WebSocket message. The desktop assembles a full response in memory. Legacy Base64 remains supported. No disk cache is used.
 - Monitor provides live numeric charts and Jetson-side `ros2 bag play` (SSH); downloading, indexing and client-side bag parsing remain follow-up work. TF visualization is not part of this vertical slice. The toolbar can record all topics on the Jetson.
 - Topic Graph can visualize every discovered type. Inspector detail queries read ROS graph metadata; live data viewing requires the corresponding message type support in the Bridge ROS environment.
-- Motion controller management targets `/controller_manager` and supports confirmed Activate/Deactivate; Topics controller cards stay read-only. Trajectory commands only reach the active `JointTrajectoryController`'s `~/joint_trajectory` topic; the Bridge rejects any other topic.
+- Motion controller management targets `/controller_manager` and supports confirmed Activate/Deactivate. Topics controller cards stay read-only. For direct trajectories, the Bridge checks the selected controller and its `~/joint_trajectory` subscription, then sends a single goal to its `~/follow_joint_trajectory` Action.
 - TCP dragging retains a center sphere for free translation in a fixed camera-facing plane, alongside independent XYZ translation and axis rotation in base/tool frames. Numeric RPY uses fixed XYZ axes; quaternions carry the target pose. A held target is independent of feedback and of the local IK preview.
 
 ## Status log reader
@@ -327,7 +327,11 @@ Humble 容器使用 host 网络及独立 PID 命名空间，构建目录与 host
 
 两条自动路径都由桌面从本次连接的 URDF 计算预览。预览只用于一致性核验。摩擦生成库与重力节点各自按远端模型重算范围，拒绝不匹配的端点。需要大行程或超过 10 N·m 的重力任务时，原生层先校验连接能力和请求，避免旧版本静默使用旧参数。长行程样本仅通过受限的本机样本保存接口导出，通用诊断快照仍受 5 MiB 限制。
 
-直接 JTC 任务复用 PositionMotion 的互斥 ROS 回调组、模型、Controller Registry、时钟及反馈订阅，不依赖 MoveIt Action 服务。Socket 线程只排队并撤销待执行许可；跨客户端的控制入口串行受理，排队任务也占用运动锁。发布前在撤销锁内标记发送状态，随后异常只允许进入取消/结果未确认，不能退回“未发布”。取消通过 Bridge 现有硬件命令发布器及共享序列分配器发送 DISABLE，独立关节反馈、JTC reference/actual 和固件回执共同形成终态。原生桌面只消费带编号和证据的终态；Bridge 重启丢失记录仍为未知，不自动重放轨迹。
+直接轨迹的执行协议由原生连接握手确定。当 Bridge 声明 `trajectory_action_supported:true` 时，Rust 在 `trajectory_command` 中加入 `result_protocol:"jtc_action_v1"`。新版 Bridge 只接受带此标记的目标。新桌面连接旧 Bridge 仍使用旧任务协议。
+
+直接 JTC 任务复用 PositionMotion 的互斥 ROS 回调组、模型、Controller Registry、时钟及反馈订阅。Bridge 在共享运动锁内核验机械臂或夹爪的控制器、反馈、起点和插值路径。排队取消、断连和 DISABLE 可撤销尚未发出的请求。通过检查后，Bridge 把 `command_id` 对应到一个 `FollowJointTrajectory` 目标。直接轨迹无需调用 MoveIt Action，也不会向 Topic 重复投递。
+
+JTC 按自身配置插值并判断轨迹误差。Bridge 采用该目标的 Action 结果，继续检查驱动身份、时钟、反馈及故障。普通取消只针对原目标，取消或中止后还需停稳证据。失联、故障或无法确认停止时转入保护。桌面按[直接 JTC 任务协议](./protocol#direct-jtc)核验终态，重连只查询原编号，Bridge 重启丢失记录时仍保留未知占用。
 
 
 开发分支的 Controller 单个/批量切换由 Rust 任务管理器预留全局运动及页面迁移占用，再以既有固定 SSH 命令执行。工作由应用层持有，WebView 的销毁或 IPC 超时不会终止成功后核验；成功后的公共 Controller 强制查询只在原机器人相同配置的当前会话中进行。未知 SSH 结果通过远端任务记录恢复，不根据普通空闲快照猜测完成，也不重放切换。整栈模式切换及有限控制的桌面重启恢复见下文。
@@ -441,8 +445,7 @@ Motor 请求中的 active_joint_mask 经 Bridge 转为新增 JointCommandMasked�
 查询 plugin 的只读状态，并与 `MotorControl` 的防旧 boot/epoch 回退缓存及共享 ControllerRegistry 交叉核验。
 桌面请求不持有 plugin 的固件租约，也不能通过请求字段指定/替换该身份。运行中的轨迹保存会话身份，
 规划结果在执行前再次核验；POS_VEL 使用统一的电机速度上限和夹爪标定换算，禁止 effort 控制器并存。
-受管轨迹中断通过 plugin 的终态 HOLD 请求停止旧命令，独立固件保持与停稳证据驱动任务终态；
-服务调用成功不是物理停止证明，保持也不是输出关闭证明。
+受管轨迹需要保护性停止时，Bridge 请求 plugin 锁存 HOLD，并核验独立的固件保持与停稳证据。单独的服务回执不足以证明已停稳，保持时电机仍可能有输出。
 
 ### Controller Manager 只读工作进程
 

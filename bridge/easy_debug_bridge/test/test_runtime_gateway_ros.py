@@ -94,6 +94,7 @@ def main(binary):
             hello = client.request('hello')
             assert hello['runtime_gateway'] is True
             assert hello['wide_identification_supported'] is False
+            assert hello['trajectory_action_supported'] is False
             return client
 
         owner, reader = wait_for(connect), wait_for(connect)

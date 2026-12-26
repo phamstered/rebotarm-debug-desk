@@ -1017,6 +1017,7 @@ class BridgeNode : public rclcpp::Node {
                      ",\"friction_direction_supported\":" + (friction && easy_debug_bridge::has_directional_friction ? "true" : "false") +
                      ",\"wide_identification_supported\":" + (wide_identification_supported() ? "true" : "false") +
                      ",\"trajectory_task_supported\":" + (position_motion_->trajectory_supported() ? "true" : "false") +
+                     ",\"trajectory_action_supported\":" + (!runtime_mode_ && position_motion_->trajectory_supported() ? "true" : "false") +
                      ",\"rgb_target_tracking_supported\":" + (!runtime_mode_ && easy_debug_bridge::rgb_target_supported() ? "true" : "false") +
                      ",\"visual_pick_supported\":" + (runtime_mode_ ? "false" : "true") +
                      ",\"visual_pick_cancel_id_supported\":" + (runtime_mode_ ? "false" : "true") +

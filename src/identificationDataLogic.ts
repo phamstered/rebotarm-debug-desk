@@ -3,7 +3,7 @@ import { save } from "@tauri-apps/plugin-dialog";
 import type { IdentificationSample, JointFit } from "./identificationFitLogic";
 import { nativeDesktop } from "./nativeWorkspaceLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
-import type { BridgeEnvelope } from "./types";
+import { trajectoryTerminalEvidence, type BridgeEnvelope } from "./types";
 
 export type IdentificationKind = "gravity" | "friction";
 export type Dataset = {
@@ -105,9 +105,10 @@ export function sweepOutcome(message: BridgeEnvelope, id: string) {
   if (!id || message.command_id !== id) return;
   if (message.op === "trajectory_command_ack" && message.accepted === false && message.evidence === "not_published") return "failed";
   if (message.op !== "trajectory_task_state" || message.terminal !== true) return;
-  if (message.task_phase === "succeeded" && message.evidence === "target_observed") return "succeeded";
-  if (message.task_phase === "failed" && message.evidence === "not_published") return "failed";
-  if (message.task_phase === "canceled" && ["hold_observed", "output_disabled"].includes(message.evidence ?? "")) return "canceled";
+  const phase = message.task_phase;
+  if (phase !== "succeeded" && phase !== "canceled" && phase !== "failed") return;
+  const accepted: readonly string[] = trajectoryTerminalEvidence[phase];
+  if (accepted.includes(message.evidence ?? "")) return phase;
 }
 
 // Deterministic, visibly synthetic data for inspecting the estimator offline.

@@ -14,8 +14,8 @@ template<class F> void rejects(F operation) {
 }
 
 void directional_friction() {
-  const auto home = json(R"({"friction_joint":"joint2","confirmation":"ARMED","friction_direction":"negative","friction_start_urad":-10000})");
-  for (const auto *key : {"friction_joint", "confirmation", "friction_direction", "friction_start_urad"}) {
+  const auto home = json(R"({"result_protocol":"jtc_action_v1","friction_joint":"joint2","confirmation":"ARMED","friction_direction":"negative","friction_start_urad":-10000})");
+  for (const auto *key : {"result_protocol", "friction_joint", "confirmation", "friction_direction", "friction_start_urad"}) {
     auto bad = home;
     bad.erase(key);
     rejects([&]{ parse_friction_request(bad); });
@@ -141,7 +141,7 @@ void identification_ranges() {
   gravity.put("max_effort_nm", 28.);
   gravity.put("range_confirmation", "URDF_90");
   gravity.put("range_preview", gravity_preview);
-  auto friction = json(R"({"friction_joint":"joint6","confirmation":"ARMED","range_confirmation":"URDF_90","range_preview":"-2826000:2826000"})");
+  auto friction = json(R"({"result_protocol":"jtc_action_v1","friction_joint":"joint6","confirmation":"ARMED","range_confirmation":"URDF_90","range_preview":"-2826000:2826000"})");
   for (const auto &key : {"range_confirmation", "range_preview", "confirmation"}) {
     auto g = gravity, f = friction;
     g.erase(key); f.erase(key);
@@ -218,12 +218,12 @@ void identification_ranges() {
 int main() {
   identification_ranges();
   directional_friction();
-  assert(parse_friction_request(json(R"({"friction_joint":"joint6","confirmation":"ARMED"})")).axis == 5);
-  for (const auto &request : {R"({"friction_joint":"joint1"})",
-        R"({"friction_joint":"joint7","confirmation":"ARMED"})",
-        R"({"friction_joint":"joint1","friction_joint":"joint2","confirmation":"ARMED"})",
-        R"({"friction_joint":"joint2","confirmation":"ARMED","trajectory_points":[]})",
-        R"({"friction_joint":"joint2","confirmation":"ARMED","topic":"/another"})"})
+  assert(parse_friction_request(json(R"({"result_protocol":"jtc_action_v1","friction_joint":"joint6","confirmation":"ARMED"})")).axis == 5);
+  for (const auto &request : {R"({"result_protocol":"jtc_action_v1","friction_joint":"joint1"})",
+        R"({"result_protocol":"jtc_action_v1","friction_joint":"joint7","confirmation":"ARMED"})",
+        R"({"result_protocol":"jtc_action_v1","friction_joint":"joint1","friction_joint":"joint2","confirmation":"ARMED"})",
+        R"({"result_protocol":"jtc_action_v1","friction_joint":"joint2","confirmation":"ARMED","trajectory_points":[]})",
+        R"({"result_protocol":"jtc_action_v1","friction_joint":"joint2","confirmation":"ARMED","topic":"/another"})"})
     rejects([&]{ parse_friction_request(json(request)); });
   const std::vector<double> zeros(6, 0.);
   const PositionMotionModel model{std::vector<double>(6, -1.), std::vector<double>(6, 1.), zeros};
@@ -245,8 +245,15 @@ int main() {
   } else {
     rejects([&]{ friction_trajectory({0, {}}, model, zeros, zeros); });
   }
-  const std::string valid=R"({"op":"trajectory_command","request_id":"r","command_id":"t-1","topic":"/arm_trajectory_controller/joint_trajectory","joint_names":["joint1"],"trajectory_points":[{"positions":[0],"velocities":[0],"time_from_start":1}]})";
+  const std::string valid=R"({"result_protocol":"jtc_action_v1","op":"trajectory_command","request_id":"r","command_id":"t-1","topic":"/arm_trajectory_controller/joint_trajectory","joint_names":["joint1"],"trajectory_points":[{"positions":[0],"velocities":[0],"time_from_start":1}]})";
   const auto parsed=parse_task_trajectory(json(valid));assert(parsed.points.size()==1);assert(parsed.joint_names.front()=="joint1");
+  auto legacy=json(valid);
+  legacy.erase("result_protocol");
+  rejects([&]{parse_task_trajectory(legacy);});
+  legacy.put("result_protocol","unknown");
+  rejects([&]{parse_task_trajectory(legacy);});
+  legacy.put_child("result_protocol",json("[1]"));
+  rejects([&]{parse_task_trajectory(legacy);});
   for (const auto &extra:{R"(,"unknown":0)",R"(,"topic":"/other/joint_trajectory")",R"(,"command_id":"duplicate")"})
     rejects([&]{parse_task_trajectory(json(valid.substr(0,valid.size()-1)+extra+"}"));});
   for (const auto &point:{R"({"positions":[0],"time_from_start":1,"unknown":0})",
