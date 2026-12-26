@@ -215,16 +215,24 @@ int main() {
     using namespace easy_debug_bridge;
     const auto names = arm_motion_joints();
     const std::vector<std::string> reversed{"joint6", "joint5", "joint4", "joint3", "joint2", "joint1"};
-    assert(controller_feedback_consistency(names, reversed, {6,5,4,3,2,1}, names, {1,2,3,4,5,6}, .02, "rad").empty());
-    const auto mismatch = controller_feedback_consistency(names, names, {0,0,0,0,0,0}, names, {.03,0,0,0,0,0}, .02, "rad");
-    assert(mismatch.find("joint1") != std::string::npos && mismatch.find("/joint_states") != std::string::npos);
-    assert(controller_feedback_consistency(names, names, {0,0,0,0,0,0}, names, {.02,0,0,0,0,0}, .02, "rad").empty());
-    assert(!controller_feedback_consistency(names, names, {0,0}, names, {0,0,0,0,0,0}, .02, "rad").empty());
-    assert(!controller_feedback_consistency(names, {"joint1","joint1"}, {0,0}, names, {0,0,0,0,0,0}, .02, "rad").empty());
-    assert(!controller_feedback_consistency(names, names, {NAN,0,0,0,0,0}, names, {0,0,0,0,0,0}, .02, "rad").empty());
+    const auto broadcast = feedback_positions("Broadcaster", names, reversed, {0,0,0,0,.0206003,0});
+    const auto jtc = feedback_positions("JTC actual", names, names, {0,0,0,0,0,0});
+    assert(broadcast[1] == .0206003 && jtc[1] == 0.);
     const std::vector<std::string> grip{gripper_motion_joint()};
-    assert(controller_feedback_consistency(grip, grip, {.025}, grip, {.025}, .001, "m").empty());
-    assert(!controller_feedback_consistency(grip, grip, {.025}, grip, {.027}, .001, "m").empty());
+    assert(feedback_positions("Broadcaster", grip, grip, {.025}).front() == .025);
+    assert(feedback_positions("JTC actual", grip, grip, {.027}).front() == .027);
+    for (const auto source : {"Broadcaster", "JTC actual"}) {
+      const auto rejects = [&](const std::vector<std::string> &keys, const std::vector<double> &values) {
+        try { feedback_positions(source, names, keys, values); }
+        catch (const std::runtime_error &e) { return std::string(e.what()).find(source) != std::string::npos; }
+        return false;
+      };
+      assert(rejects(names, {0,0}));
+      assert(rejects({"joint1","joint1"}, {0,0}));
+      assert(rejects({"joint1"}, {0}));
+      assert(rejects(names, {NAN,0,0,0,0,0}));
+      assert(rejects(names, {0,0,0,0,0,INFINITY}));
+    }
     assert(broadcaster_stamp_fresh(10, 0, 10000000000LL));
     assert(broadcaster_stamp_fresh(10, 0, 10999999999LL));
     assert(!broadcaster_stamp_fresh(10, 0, 11000000000LL));

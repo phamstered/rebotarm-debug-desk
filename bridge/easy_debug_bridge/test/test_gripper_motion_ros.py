@@ -135,7 +135,7 @@ class MockRobot(Node):
         self.positions = dict(zip(ARM + [GRIPPER], [0.] * 6 + [.025]))
         self.groups, self.executions = [], []
         self.plans = []
-        self.mismatch = False
+        self.invalid_jtc_joint = None
         self.raw_arm_offset = 0.
         self.raw_gripper_offset = 0.
         self.broadcaster_enabled = True
@@ -201,7 +201,7 @@ class MockRobot(Node):
             state = JointTrajectoryControllerState()
             state.header.stamp = stamp
             state.joint_names = names
-            state.actual.positions = [self.positions[j] + (.005 if j == GRIPPER and self.mismatch else 0) for j in names]
+            state.actual.positions = [float('nan') if j == self.invalid_jtc_joint else self.positions[j] for j in names]
             state.actual.velocities = [0.] * len(names)
             publisher.publish(state)
         hardware = HardwareStatus()
@@ -336,16 +336,14 @@ def main(binary):
                 reply = move(joint_targets=targets, motion_duration_s=5.)
                 assert reply.get('accepted') is False, reply
             assert not robot.groups
-            # Raw MCU input can lead/lag the controller snapshot. It remains the
-            # clock/limits/stop source, but it is not the consistency comparator.
+            # Raw MCU input can lead/lag the controller snapshots and still supplies clock/limits/stop.
             robot.raw_arm_offset = .1
             robot.raw_gripper_offset = .005
             time.sleep(.2)
             assert info()['available'] and info()['gripper_available'], info()
             robot.raw_arm_offset = robot.raw_gripper_offset = 0.
             for label, names, values in [
-                ('arm-mismatch', None, [.025, 0., 0., 0., 0., 0., .03]),
-                ('gripper-mismatch', None, [.030, 0., 0., 0., 0., 0., 0.]),
+                ('gripper-out-of-range', None, [.060, 0., 0., 0., 0., 0., 0.]),
                 ('missing-joint', ARM[1:] + [GRIPPER], [0.] * 5 + [.025]),
                 ('duplicate', ['joint1'] * 7, [0.] * 7),
                 ('nonfinite', None, [.025, 0., 0., 0., 0., 0., float('nan')]),
@@ -372,11 +370,13 @@ def main(binary):
             robot.broadcaster_frozen_stamp = None
             wait_for(lambda: info()['gripper_available'])
             assert not robot.groups, 'invalid Broadcaster feedback must never admit a motion'
-            robot.mismatch = True
-            wait_for(lambda: not info()['gripper_available'])
-            assert move(joint_targets={GRIPPER: .03})['accepted'] is False
-            robot.mismatch = False
-            wait_for(lambda: info()['gripper_available'])
+            for joint in ['joint2', GRIPPER]:
+                robot.invalid_jtc_joint = joint
+                wait_for(lambda: 'JTC actual' in info()['gripper_message'])
+                assert move(joint_targets={GRIPPER: .03})['accepted'] is False
+                robot.invalid_jtc_joint = None
+                wait_for(lambda: info()['gripper_available'])
+            assert not robot.groups, 'nonfinite actual positions cannot admit a motion'
             def completed(expected='succeeded'):
                 state = info()
                 event = ws.events.get(ws.command_id, {})
@@ -385,14 +385,25 @@ def main(binary):
                     return False
                 assert phase == expected, event
                 return True
+            # Independently valid samples can differ by more than the old arm
+            # and gripper thresholds, including while a plan is pending.
+            robot.broadcaster_positions = [.030, 0., 0., 0., 0., .0206003, 0.]
+            robot.broadcaster_stamp_offset = -.02
+            time.sleep(.3)
+            snapshot = info()
+            assert snapshot['available'] and snapshot['gripper_available'], snapshot
             robot.hold_plan = True
             reply = move(joint_targets={GRIPPER: .03})
             assert reply.get('accepted') is not False, reply
-            wait_for(lambda: info()['busy'])
-            robot.broadcaster_positions = [.025, 0., 0., 0., 0., 0., .03]
+            wait_for(lambda: robot.plans and info()['busy'])
+            time.sleep(.3)
+            assert info()['busy'] and info()['gripper_available']
+            # A malformed sample still cancels the plan before dispatch.
+            robot.broadcaster_positions = [.025, 0., 0., 0., 0., 0., float('nan')]
             wait_for(lambda: completed('canceled'))
             assert not robot.executions
             robot.hold_plan = False
+            robot.broadcaster_stamp_offset = 0.
             robot.broadcaster_positions = None
             wait_for(lambda: info()['gripper_available'])
 
@@ -671,7 +682,7 @@ def main(binary):
             robot.pause = True
             wait_for(lambda: not info()['available'])
             assert move(joint_targets={GRIPPER: .02})['accepted'] is False
-            print('PASS: calibrated snapshot, limits/aliases, mismatch/staleness, 7-axis and gripper-only execution, HOME hold, cancel-before-execute, full TCP pose constraints/offsets and orientation failures')
+            print('PASS: calibrated snapshot, limits/aliases, asynchronous positions, invalid/stale feedback, 7-axis and gripper-only execution, HOME hold, cancel-before-execute, full TCP pose constraints/offsets and orientation failures')
             ws.socket.close()
         finally:
             # Release a held callback even when a cancellation assertion fails,

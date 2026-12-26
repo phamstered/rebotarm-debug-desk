@@ -243,8 +243,7 @@ struct PositionMotion::Impl {
       joints = *m; joints_at = Clock::now();
       clock_monitor.observe(m->header.stamp.sec, m->header.stamp.nanosec, node.now().nanoseconds(), joints_at);
     }, options);
-    // Compare controller-exported feedback with controller-exported feedback.
-    // Raw STM32 input remains the independent clock/stop/arrival source below.
+    // A fresh Broadcaster sample is required independently of JTC and raw STM32 feedback.
     broadcaster_sub = node.create_subscription<Joints>("/joint_states", qos, [this](Joints::ConstSharedPtr m) {
       // Duplicate source frames cannot keep an old snapshot fresh indefinitely.
       const bool repeated = m->header.stamp == broadcaster_joints.header.stamp;
@@ -490,9 +489,9 @@ struct PositionMotion::Impl {
       const auto velocity = ordered_arm_values(joints.name, joints.velocity);
       if (check == ArmCheck::Running) validate_position_target(actual, model, "运行中实测位置");
       else if (check != ArmCheck::Planning) bounded_motion_start(actual, model);
-      const auto consistency = controller_feedback_consistency(arm_motion_joints(),
-          broadcaster_joints.name, broadcaster_joints.position, state.joint_names, state.actual.positions, .02, "rad");
-      if (!consistency.empty()) return consistency;
+      feedback_positions("JointState Broadcaster /joint_states", arm_motion_joints(),
+          broadcaster_joints.name, broadcaster_joints.position);
+      feedback_positions("JTC actual", arm_motion_joints(), state.joint_names, state.actual.positions);
       for (size_t i = 0; i < 6; ++i) {
         if (require_stopped && std::abs(velocity[i]) > 0.05) return "机械臂尚未停稳";
       }
@@ -515,10 +514,10 @@ struct PositionMotion::Impl {
       if (gripper_state.joint_names != std::vector<std::string>{gripper_motion_joint()}) return "夹爪控制器关节集合不匹配";
       const auto actual = calibrated_gripper_value(joints.name, joints.position, gripper_calibration);
       const auto velocity = calibrated_gripper_value(joints.name, joints.velocity, gripper_calibration, true);
-      const auto consistency = controller_feedback_consistency({gripper_motion_joint()},
-          broadcaster_joints.name, broadcaster_joints.position, gripper_state.joint_names, gripper_state.actual.positions, .001, "m");
-      if (!consistency.empty()) return consistency;
-      const auto broadcast = ordered_motion_values({gripper_motion_joint()}, broadcaster_joints.name, broadcaster_joints.position).front();
+      const auto broadcast = feedback_positions("JointState Broadcaster /joint_states", {gripper_motion_joint()},
+          broadcaster_joints.name, broadcaster_joints.position).front();
+      feedback_positions("夹爪 JTC actual", {gripper_motion_joint()},
+          gripper_state.joint_names, gripper_state.actual.positions);
       if (actual < gripper_calibration.lower - .001 || actual > gripper_calibration.upper + .001 ||
           broadcast < gripper_calibration.lower - .001 || broadcast > gripper_calibration.upper + .001)
         return "夹爪标定后的 STM32 或 JointState Broadcaster 反馈超出行程";
