@@ -80,16 +80,15 @@ def gravity(binary):
         preview = '-1200000:1200000,-1600000:-157000,-1800000:-157000,-1000000:1000000,-1000000:1000000,-1500000:1500000'
         wide = dict(range_confirmation='URDF_90', range_preview=preview)
 
-        cap = 28. if supported else 10.
-
         def submit(**changes):
             fields = dict(command_id=str(uuid.uuid4()), confirmation='ARMED', mode=0, joint_mask=30,
-                          pose_set_id=[], max_velocity_rad_s=.15, max_effort_nm=cap, write_yaml=False, hot_reload=False)
+                          pose_set_id=[], max_velocity_rad_s=.15, max_effort_nm=10., write_yaml=False, hot_reload=False)
             fields.update(changes)
             return ws.request('gravity_id_send_goal', **fields)
 
         time.sleep(.5)
-        for invalid in [dict(mode=2), dict(pose_set_id=['URDF_90', preview]),
+        for invalid in [dict(mode=2), dict(mode=3), dict(pose_set_id=['URDF_90', preview]),
+                        dict(max_effort_nm=10.0000001),
                         dict(max_effort_nm=28.01), dict(wide, max_effort_nm=28.01), dict(max_effort_nm=1.e-60),
                         dict(range_confirmation='URDF_90'), dict(range_preview=preview),
                         dict(wide, mode=2), dict(wide, confirmation=''), dict(wide, max_velocity_rad_s=.16)]:
@@ -98,11 +97,14 @@ def gravity(binary):
             assert submit(**wide)['op'] == 'error'
             assert submit(max_effort_nm=10.01)['op'] == 'error'
         assert not robot.goals
-        for options in ([{}, wide] if supported else [{}]):
-            reply = submit(**options)
+        cases = [(10., {}, 0)]
+        if supported:
+            cases.extend([(28., {}, 3), (10., wide, 2), (28., wide, 2)])
+        for cap, options, mode in cases:
+            reply = submit(max_effort_nm=cap, **options)
             assert reply.get('accepted'), reply
             goal = robot.goals[-1]
-            assert goal.mode == (2 if options else 0)
+            assert goal.mode == mode
             assert list(goal.pose_set_id) == (['URDF_90', preview] if options else [])
             assert math.isclose(goal.max_velocity_rad_s, .15, abs_tol=1.e-7)
             assert goal.max_effort_nm == cap

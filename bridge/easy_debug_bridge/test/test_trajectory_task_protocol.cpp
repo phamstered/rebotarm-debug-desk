@@ -28,17 +28,22 @@ void identification_ranges() {
   assert(legacy.max_effort_nm == 1.);
   auto narrow = json(R"({"confirmation":"ARMED","max_effort_nm":28})");
   rejects([&]{ parse_gravity_id_goal(narrow, false); });
-  if (has_wide_identification)
-    assert(parse_gravity_id_goal(narrow, true).max_effort_nm == 28.);
-  else
+  if (has_wide_identification) {
+    const auto high = parse_gravity_id_goal(narrow, true);
+    assert(high.max_effort_nm == 28. && high.mode == 3 && high.pose_set_id.empty());
+  } else {
     rejects([&]{ parse_gravity_id_goal(narrow, true); });
-  for (const auto &cap : {"28.01", "1e-60", "1e-500"}) {
+  }
+  for (const auto &cap : {"28.01", "10.0000001", "1e-60", "1e-500"}) {
     narrow.put("max_effort_nm", cap);
     rejects([&]{ parse_gravity_id_goal(narrow, true); });
     rejects([&]{ parse_gravity_id_goal(narrow, false); });
   }
   narrow.put("max_effort_nm", 10.);
-  assert(parse_gravity_id_goal(narrow, false).max_effort_nm == 10.);
+  for (bool supported : {false, true}) {
+    const auto normal = parse_gravity_id_goal(narrow, supported);
+    assert(normal.max_effort_nm == 10. && normal.mode == 0 && normal.pose_set_id.empty());
+  }
   for (const auto &zero : {"0", "0.0", "0e-10"}) {
     narrow.put("max_effort_nm", zero);
     assert(parse_gravity_id_goal(narrow, false).max_effort_nm == 0.);
@@ -58,7 +63,8 @@ void identification_ranges() {
     rejects([&]{ parse_gravity_id_goal(g, true); });
     rejects([&]{ parse_friction_request(f); });
   }
-  for (const auto &text : {R"({"mode":2,"confirmation":"ARMED"})", R"({"mode":256,"confirmation":"ARMED"})",
+  for (const auto &text : {R"({"mode":2,"confirmation":"ARMED"})", R"({"mode":3,"confirmation":"ARMED"})",
+         R"({"mode":256,"confirmation":"ARMED"})",
          R"({"mode":0,"mode":2,"confirmation":"ARMED"})", R"({"mode":"invalid","confirmation":"ARMED"})",
          R"({"pose_set_id":"URDF_90","confirmation":"ARMED"})",
          R"({"pose_set_id":["URDF_90","x"],"confirmation":"ARMED"})",
@@ -70,7 +76,7 @@ void identification_ranges() {
     rejects([&]{ parse_gravity_id_goal(g, true); });
   }
   for (const auto &[key, value] : std::vector<std::pair<std::string,std::string>>{
-       {"mode","2"}, {"hot_reload","1"}, {"write_yaml","null"}, {"joint_mask","0"}, {"joint_mask","64"}, {"joint_mask","-4294967295"},
+       {"mode","2"}, {"mode","3"}, {"hot_reload","1"}, {"write_yaml","null"}, {"joint_mask","0"}, {"joint_mask","64"}, {"joint_mask","-4294967295"},
        {"max_velocity_rad_s","0.00099"}, {"max_velocity_rad_s","0.150001"}, {"max_velocity_rad_s","nan"},
        {"settle_time_s","60.1"}, {"capture_window_s","0"}, {"max_effort_nm","28.000001"},
        {"command_timeout_ms","1e-60"}, {"command_timeout_ms","1e50"},
@@ -103,6 +109,8 @@ void identification_ranges() {
   auto start = zeros;
   start[5] = 2.825;
   const auto request = parse_friction_request(friction);
+  const auto centered = friction_trajectory(request, model, zeros, zeros);
+  assert(direct_trajectory_time_ns(centered.points.back().time_from_start) == 287300000000LL);
   auto path = friction_trajectory(request, model, start, zeros);
   assert(path.points.size() == 25 && path.points.back().positions == start);
   assert(std::abs(path.points.back().time_from_start - 357.925) < 1e-9);

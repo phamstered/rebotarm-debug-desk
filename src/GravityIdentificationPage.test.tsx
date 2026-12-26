@@ -160,14 +160,19 @@ describe("identification workspace", () => {
 describe("identification operation transitions", () => {
   const confirmation = () => screen.getByRole("checkbox", { name: /已核对轴号/ });
   const status = () => screen.getByRole("status");
+  afterEach(() => { vi.useRealTimers(); });
   async function ready() {
+    // Flush the initial remote lookup, the first feedback refresh and its
+    // disarm effects before interacting with the newly enabled controls.
+    vi.useFakeTimers();
     mock.native = true;
     const api = fixture();
     const props = { bridge: api.bridge, connected: true, sweepSupported: true, connectionKey: "robot-a" };
     const view = render(<GravityIdentificationPage {...props} />);
     click("摩擦力辨识");
     api.sample(0);
-    await waitFor(() => expect(confirmation()).toBeEnabled());
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    expect(confirmation()).toBeEnabled();
     return { ...api, props, view };
   }
 
@@ -187,7 +192,8 @@ describe("identification operation transitions", () => {
     expect(screen.queryByRole("img", { name: "实测点和拟合直线" })).toBeNull();
     expect(button("导出参数报告")).toBeDisabled();
     sample(1);
-    expect(await screen.findByRole("img", { name: /J2 本轮力矩/ })).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    expect(screen.getByRole("img", { name: /J2 本轮力矩/ })).toBeVisible();
     fireEvent.click(stop);
     fireEvent.click(stop);
     expect(status()).toHaveTextContent("样本不足或无效");
@@ -243,7 +249,8 @@ describe("identification operation transitions", () => {
     fireEvent.click(abort);
     fireEvent.click(abort);
     expect(abort).toBeDisabled();
-    await waitFor(() => expect(status()).toHaveTextContent("等待停稳核验"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(status()).toHaveTextContent("等待停稳核验");
     expect(mock.invoke).toHaveBeenCalledTimes(2);
     await act(async () => resolve({ op: "trajectory_command_ack", command_id, accepted: true }));
     expect(status()).toHaveTextContent("等待停稳核验");
@@ -258,7 +265,8 @@ describe("identification operation transitions", () => {
     const { sample, emit, request } = await ready();
     fireEvent.click(confirmation());
     click("启动 J2 自动往返");
-    await screen.findByText(/轨迹已发布/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText(/轨迹已发布/)).toBeVisible();
     const command_id = request.mock.calls.at(-1)![0].command_id;
     sample(1);
     emit({ op: "trajectory_task_state", command_id, task_phase: "stopping", terminal: false });

@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { buildWideRange, gravityWidePoses, wideStartIssue, wideSweepSeconds, type WideRange } from "./identificationRangeLogic";
-import { MAX_WIDE_SAMPLES } from "./identificationDataLogic";
+import { buildWideRange, gravityWidePoses, sweepFitsCapture, wideStartIssue, wideSweepSeconds, type WideRange } from "./identificationRangeLogic";
 import { nativeDesktop } from "./nativeWorkspaceLogic";
 
 type Inputs = {
@@ -30,7 +29,7 @@ export function useIdentificationRange({
   const plan = useMemo(() => wide ? buildWideRange(urdf, axis) : undefined, [urdf, axis, wide]);
   const speedValid = velocity !== undefined && velocity >= .001 && velocity <= .15;
   const exceedsCapacity = axis !== undefined && plan?.ranges.length && positions &&
-    wideSweepSeconds(plan.ranges[0], positions[axis]) * 50 >= MAX_WIDE_SAMPLES;
+    !sweepFitsCapture(plan.ranges[0], positions[axis]);
   const issue = plan ? unavailable || plan.error || wideStartIssue(plan.ranges, positions) ||
     (exceedsCapacity ? "预计行程超出采样容量，无法启动自动往返" : "") ||
     (inMotion ? "请等待六轴停稳，速度绝对值均须 ≤ 0.02 rad/s" : "") ||

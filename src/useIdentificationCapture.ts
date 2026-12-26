@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { buildWideRange, wideStartIssue, wideSweepSeconds } from "./identificationRangeLogic";
+import { buildWideRange, sweepFitsCapture, wideStartIssue } from "./identificationRangeLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
 import type { BridgeClient } from "./bridge";
 import type { BridgeEnvelope, NativeTaskSnapshot } from "./types";
@@ -292,7 +292,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
         setNotice(issue || "行程预览已变化，请重新确认");
         return;
       }
-      if (wideSweepSeconds(plan.ranges[0], last.sample.position[index]) * 50 >= MAX_WIDE_SAMPLES) {
+      if (!sweepFitsCapture(plan.ranges[0], last.sample.position[index])) {
         setNotice("预计行程超出采样容量，未发送轨迹");
         return;
       }

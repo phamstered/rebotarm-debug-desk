@@ -203,7 +203,7 @@ it("keeps the 10 N·m default and requires explicit capability to send any highe
   for (const limit of [10.01, 24.3, 28]) {
     expect(build(limit, true)).toMatchObject({ ok: true, payload: { max_effort_nm: limit } });
   }
-  for (const limit of [0, -1, Number.NaN, Infinity, 28.0000001, 29]) {
+  for (const limit of [0, -1, Number.NaN, Infinity, 10.0000001, 28.0000001, 29]) {
     expect(build(limit, true).ok).toBe(false);
   }
 });

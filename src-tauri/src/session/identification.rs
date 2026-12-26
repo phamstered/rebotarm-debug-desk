@@ -40,11 +40,14 @@ pub(super) fn validate(op: &str, message: &Value) -> Result<(), String> {
         return Err("重力辨识禁止自定义模式或姿态集".into());
     }
     if gravity
-        && message
-            .get("max_effort_nm")
-            .is_some_and(|nm| !nm.as_f64().is_some_and(|v| (v as f32) > 0.0 && v <= 28.0))
+        && message.get("max_effort_nm").is_some_and(|nm| {
+            !nm.as_f64()
+                .is_some_and(|v| (v as f32) > 0.0 && v <= 28.0 && (v <= 10.0 || v as f32 > 10.0))
+        })
     {
-        return Err("重力辨识前馈上限须为正数且不超过 28 N·m".into());
+        return Err(
+            "重力辨识前馈上限须为正数且不超过 28 N·m，并可用 ROS float32 区分两档范围".into(),
+        );
     }
     if !wide(message) {
         return Ok(());
@@ -93,6 +96,7 @@ mod tests {
         assert!(validate(op, &msg).is_ok() && needs_upgraded_stack(&msg));
         for invalid in [
             json!(28.001),
+            json!(10.0000001),
             json!(0),
             json!(-1),
             json!(1e-100),

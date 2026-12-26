@@ -1299,7 +1299,7 @@ struct PositionMotion::Impl {
     message.joint_names=command.joint_names;
     for (const auto &point:command.points) {
       trajectory_msgs::msg::JointTrajectoryPoint out;out.positions=point.positions;out.velocities=point.velocities;
-      const auto ns=static_cast<int64_t>(std::llround(point.time_from_start*1e9));
+      const auto ns=direct_trajectory_time_ns(point.time_from_start);
       out.time_from_start.sec=ns/1000000000LL;out.time_from_start.nanosec=ns%1000000000LL;
       message.points.push_back(std::move(out));
     }

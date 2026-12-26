@@ -1,3 +1,4 @@
+import { MAX_WIDE_SAMPLES } from "./identificationDataLogic";
 import { parseMotorUrdfRanges } from "./motorRangeLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
 
@@ -58,4 +59,11 @@ export function gravityWidePoses(ranges: Interval[]) {
 export function wideSweepSeconds({ lower, upper }: Interval, start: number) {
   const approach = start === lower ? 0 : Math.max((start - lower) / .08, .8) + .7;
   return .5 + 4 * .7 + 2 * (upper - lower) * (1 / .08 + 1 / .16) + 2 * approach;
+}
+
+// Recording begins before the publish ACK and includes the end observation.
+// Allow for the Bridge's five-second terminal window and the initial sample.
+export function sweepFitsCapture(range: Interval, start: number) {
+  const seconds = wideSweepSeconds(range, start);
+  return Number.isFinite(seconds) && Math.ceil((seconds + 5) * 50) + 1 < MAX_WIDE_SAMPLES;
 }

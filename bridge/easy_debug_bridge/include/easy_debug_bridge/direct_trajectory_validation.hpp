@@ -28,7 +28,7 @@ inline void validate_direct_trajectory(const TrajectoryCommand &command,
   for (const auto &point:command.points) {
     validate_position_target(point.positions,model);
     validate_motion_duration(point.time_from_start);
-    const auto ns=static_cast<int64_t>(std::llround(point.time_from_start*1e9));
+    const auto ns=direct_trajectory_time_ns(point.time_from_start);
     if (ns<=previous_ns) throw std::runtime_error("直接轨迹纳秒时间必须严格递增");
     const double dt=(ns-previous_ns)/1e9;
     for (size_t i=0;i<seed.size();++i) {

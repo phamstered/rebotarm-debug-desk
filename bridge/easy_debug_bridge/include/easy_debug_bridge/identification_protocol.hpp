@@ -52,7 +52,7 @@ inline std::string identification_preview(const boost::property_tree::ptree &req
 }
 
 // Validate the WebSocket message before constructing the ROS-only selector.
-// A caller can never opt into mode 2 by setting mode or injecting a pose set.
+// A caller can never opt into modes 2/3 by setting mode or injecting a pose set.
 inline GravityIdGoalFields parse_gravity_id_goal(const boost::property_tree::ptree &request,
     bool wide_supported) {
   static const std::set<std::string> allowed{
@@ -123,6 +123,12 @@ inline GravityIdGoalFields parse_gravity_id_goal(const boost::property_tree::ptr
       throw std::runtime_error("大行程重力辨识时间或速度超出范围");
     goal.mode = 2;
     goal.pose_set_id = {"URDF_90", preview};
+  } else if (goal.max_effort_nm > 10) {
+    // A legacy action server can silently clip mode 0 at 10 N·m. The new
+    // small-range selector forces it to reject unsupported requests instead.
+    if (static_cast<float>(goal.max_effort_nm) <= 10.0F)
+      throw std::runtime_error("重力辨识上限转换为 ROS float32 后与 10 N·m 无法区分");
+    goal.mode = 3;
   }
   return goal;
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildWideRange, gravityWidePoses, wideStartIssue, wideSweepSeconds } from "./identificationRangeLogic";
+import { buildWideRange, gravityWidePoses, sweepFitsCapture, wideStartIssue, wideSweepSeconds } from "./identificationRangeLogic";
 
 const xml = "<robot>" + Array.from({ length: 6 }, (_, axis) =>
   `<joint name="joint${axis + 1}" type="revolute"><limit lower="-2" upper="2"/></joint>`).join("") + "</robot>";
@@ -25,6 +25,13 @@ describe("identification range preview", () => {
     expect(wideStartIssue(ranges, undefined)).toContain("等待");
     expect(wideSweepSeconds(ranges[0], -1.8)).toBeCloseTo(138.3);
     expect(wideSweepSeconds(ranges[0], 0)).toBeCloseTo(184.7);
+  });
+
+  it("reserves time for terminal evidence even if the motion itself fits in 20,000 frames", () => {
+    const axis = { axis: 5, lower: -3.24, upper: 3.24 };
+    expect(wideSweepSeconds(axis, 2.8516)).toBeCloseTo(399.99);
+    expect(sweepFitsCapture(axis, 2.8516)).toBe(false);
+    expect(sweepFitsCapture({ axis: 5, lower: -2.826, upper: 2.826 }, 2.826)).toBe(true);
   });
 
   it("rejects incomplete, duplicate, unbounded or invalid arm limits, even on a non-test joint", () => {
