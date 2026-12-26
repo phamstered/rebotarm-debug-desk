@@ -1,3 +1,6 @@
+import { chainToLink, parseKinematics } from "./kinematicsLogic";
+import { parseMotorUrdfRanges } from "./motorRangeLogic";
+
 export const HOME_POSITION_ID = "builtin:home";
 export const ARM_JOINT_NAMES = ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"] as const;
 export const GRIPPER_JOINT_NAME = "gripper_finger_left_joint";
@@ -53,6 +56,35 @@ export function emptyPositionStore(): PositionStore {
 
 export function homeRow(): HomeRow {
   return HOME_ROW;
+}
+
+/** A live-only MoveIt target. Do not fabricate a saved point or use the preview model. */
+export function armMidpoint(liveUrdf: string): number[] | undefined {
+  const limits = parseMotorUrdfRanges(liveUrdf);
+  if (limits.error) return;
+  const positions: number[] = [];
+  for (const name of ARM_JOINT_NAMES) {
+    const joint = limits.joints.get(name);
+    if (joint?.type !== "revolute") return;
+    const { min, max } = joint.range;
+    if (min === null || max === null) return;
+    const midpoint = min / 2 + max / 2;
+    if (!(min < midpoint && midpoint < max)) return;
+    positions.push(midpoint);
+  }
+  // Reject a partial or disconnected chain even if six limits could be read.
+  try {
+    const model = parseKinematics(liveUrdf);
+    const wrist = model.joints.find(joint => joint.name === ARM_JOINT_NAMES[5]);
+    if (!wrist) return;
+    const chain = chainToLink(model, wrist.child);
+    const axes = chain.filter(joint => joint.type !== "fixed");
+    if (chain[0]?.parent !== model.rootLink || axes.length !== ARM_JOINT_NAMES.length ||
+        axes.some((joint, index) => joint.name !== ARM_JOINT_NAMES[index])) return;
+    return positions;
+  } catch {
+    return;
+  }
 }
 
 function finiteJoints(values: number[]) {

@@ -42,9 +42,13 @@ def fixture(binary, robot, *params):
         ws = wait_for(connect)
         stack = 'microros_stm32h723_bridge'
         header = Path(get_package_prefix(stack)) / 'include' / stack / 'friction_sweep.hpp'
-        supported = header.exists() and '#define REBOTARM_HAS_WIDE_IDENTIFICATION 1' in header.read_text()
-        assert ws.request('hello')['wide_identification_supported'] is supported
-        yield ws, supported
+        source = header.read_text() if header.exists() else ''
+        wide = '#define REBOTARM_HAS_WIDE_IDENTIFICATION 1' in source
+        directional = '#define REBOTARM_HAS_DIRECTIONAL_FRICTION 1' in source
+        hello = ws.request('hello')
+        assert hello['wide_identification_supported'] is wide
+        assert hello['friction_direction_supported'] is (directional and hello['friction_sweep_supported'])
+        yield ws, wide, directional
     finally:
         if ws:
             ws.socket.close()
@@ -76,7 +80,7 @@ class GravityRobot(Robot):
 def gravity(binary):
     robot = GravityRobot()
     with fixture(binary, robot, '-p', 'command_topic:=/gravity260/commands',
-                 '-p', 'status_topic:=/gravity260/status', '-p', 'joint_state_topic:=/gravity260/joints') as (ws, supported):
+                 '-p', 'status_topic:=/gravity260/status', '-p', 'joint_state_topic:=/gravity260/joints') as (ws, supported, _):
         preview = '-1200000:1200000,-1600000:-157000,-1800000:-157000,-1000000:1000000,-1000000:1000000,-1500000:1500000'
         wide = dict(range_confirmation='URDF_90', range_preview=preview)
 
@@ -112,10 +116,13 @@ def gravity(binary):
         print('PASS gravity goal conversion, preview admission and terminal observation', flush=True)
 
 
-def friction(binary):
+def friction(binary, directional=False):
     robot = DriveRobot()
     robot.direct_feedback = True
-    with fixture(binary, robot, '-p', 'status_topic:=/stm32/status') as (ws, supported):
+    if directional:
+        # The mock arm's URDF limits are [-1, 1]. This pose rules out a centered sweep.
+        robot.positions['joint2'] = .96
+    with fixture(binary, robot, '-p', 'status_topic:=/stm32/status') as (ws, has_wide, has_direction):
         def ready():
             status = ws.request('position_motion_observe')
             return status['available'] and status['trajectory_drive']['ready']
@@ -128,25 +135,44 @@ def friction(binary):
             fields.update(changes)
             return ws.request('trajectory_command', **fields)
 
-        for invalid in [dict(range_preview=wide['range_preview']), dict(wide, trajectory_points=[]),
-                        dict(wide, range_preview='-900000:900001'), dict(wide, confirmation='')]:
+        if directional:
+            # A small drift since confirmation must not turn the preview into a target.
+            options = dict(friction_direction='negative', friction_start_urad=961000)
+            invalid_options = [{}, dict(friction_start_urad=961000), dict(friction_direction='negative'),
+                               dict(options, friction_start_urad=963001), dict(options, confirmation=''),
+                               dict(options, friction_direction='positive'), dict(options, **wide)]
+            supported = has_direction
+        else:
+            options = wide
+            invalid_options = [dict(range_preview=wide['range_preview']), dict(wide, trajectory_points=[]),
+                               dict(wide, range_preview='-900000:900001'), dict(wide, confirmation='')]
+            supported = has_wide
+        for invalid in invalid_options:
             assert submit(**invalid)['evidence'] == 'not_published', invalid
         if not supported:
-            assert submit(**wide)['evidence'] == 'not_published'
+            assert submit(**options)['evidence'] == 'not_published'
         assert not robot.trajectories
         if not supported:
             return
-        reply = submit(**wide)
+        reply = submit(**options)
         assert reply.get('accepted'), reply
         wait_for(lambda: len(robot.trajectories) == 1)
         path = robot.trajectories[0]
-        assert list(path.joint_names) == ARM and len(path.points) == 25
-        assert min(p.positions[1] for p in path.points) == -.9
-        assert max(p.positions[1] for p in path.points) == .9
+        assert list(path.joint_names) == ARM
+        if directional:
+            assert len(path.points) == 33 and path.points[1].velocities[1] == -.08
+            assert path.points[0].positions[1] == path.points[-1].positions[1] == .96
+            assert min(p.positions[1] for p in path.points) == .96 - .12
+            assert max(p.positions[1] for p in path.points) == .96
+        else:
+            assert len(path.points) == 25
+            assert min(p.positions[1] for p in path.points) == -.9
+            assert max(p.positions[1] for p in path.points) == .9
         assert {p.velocities[1] for p in path.points} == {0., .08, -.08, .16, -.16}
         assert all(p.positions[k] == 0. for p in path.points for k in (0, 2, 3, 4, 5))
         duration = path.points[-1].time_from_start
-        assert math.isclose(duration.sec + duration.nanosec * 1e-9, 94.7)
+        expected = 15.1 if directional else 94.7
+        assert math.isclose(duration.sec + duration.nanosec * 1e-9, expected)
         command = reply['command_id']
         assert ws.request('trajectory_cancel', command_id=command)['accepted']
 
@@ -154,7 +180,7 @@ def friction(binary):
             status = ws.request('trajectory_task_status', command_id=command)
             return status['result'] if status['terminal'] else None
         assert wait_for(held)['evidence'] == 'hold_observed'
-        print('PASS friction preview mismatch rejection, 94.7s JTC path and verified HOLD', flush=True)
+        print(f'PASS friction preview mismatch rejection, {expected}s JTC path and verified HOLD', flush=True)
 
 
 if __name__ == '__main__':
@@ -164,5 +190,6 @@ if __name__ == '__main__':
     try:
         gravity(sys.argv[1])
         friction(sys.argv[1])
+        friction(sys.argv[1], directional=True)
     finally:
         rclpy.shutdown()

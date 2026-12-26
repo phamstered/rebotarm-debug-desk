@@ -9,6 +9,41 @@ import { emptyPositionStore, profileKeyFor } from "./positionLogic";
 const key = profileKeyFor({ host: "jetson", username: "robot", sshPort: 22 });
 
 describe("PositionPage", () => {
+  it("builds a non-persistent six-axis midpoint only from the live model and requires manual execution", async () => {
+    const user = userEvent.setup(), execute = vi.fn(), store = emptyPositionStore();
+    const motion = { logs: [], recordLog: vi.fn(), state: { phase: "idle" as const, commandId: "", label: "", message: "" },
+      homePositions: [0, -.01, -.01, 0, 0, 0], armed: true, busy: false, reason: "", jointRotationReason: "", jointTargetsReason: "",
+      executeJoints: vi.fn(), executeJoint: vi.fn(), setArmed: vi.fn(), execute, cancel: vi.fn() };
+    const renderPage = (liveUrdf?: string, gate = motion) =>
+      <MotionLayoutProvider active compact><PositionPage profileKey={key} store={store} urdfXml={rebotarmUrdf}
+        liveUrdf={liveUrdf} onUpdate={() => ""} onDelete={vi.fn()} motion={gate} /></MotionLayoutProvider>;
+    const view = render(renderPage());
+    const button = () => screen.getByRole("button", { name: "移动到内置关节中点" });
+    expect(button()).toBeDisabled();
+    for (const patch of [{ armed: false }, { busy: true }, { reason: "反馈过期" }]) {
+      view.rerender(renderPage(rebotarmUrdf, { ...motion, ...patch }));
+      expect(button()).toBeDisabled();
+      fireEvent.doubleClick(button());
+    }
+    view.rerender(renderPage(rebotarmUrdf));
+    expect(button()).toBeEnabled();
+    expect(screen.getByLabelText("关节中点目标")).toHaveTextContent("J2-1.570J3-1.570J4-0.150");
+    await user.click(button());
+    await user.click(screen.getByText("关节中点"));
+    expect(execute).not.toHaveBeenCalled();
+    await user.dblClick(button());
+    expect(execute).toHaveBeenCalledExactlyOnceWith({ name: "关节中点", positions: [0, -1.57, -1.57, expect.closeTo(-.15, 10), 0, 0] });
+    view.rerender(renderPage(rebotarmUrdf.replace('lower="-2.8"', 'lower="-1.2"')));
+    button().focus();
+    await user.keyboard("{Enter}");
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenLastCalledWith({ name: "关节中点", positions: [expect.closeTo(.8, 10), -1.57, -1.57, expect.closeTo(-.15, 10), 0, 0] });
+    view.rerender(renderPage(""));
+    expect(button()).toBeDisabled();
+    expect(screen.queryByLabelText("关节中点目标")).not.toBeInTheDocument();
+    expect(store).toEqual(emptyPositionStore());
+  });
+
   it("removes creation and planner controls from the pose library", () => {
     render(<PositionPage profileKey={key} store={emptyPositionStore()} urdfXml="" onUpdate={vi.fn()} onDelete={vi.fn()} />);
     for (const name of ["保存当前姿态", "手动新增", "启动 MoveIt"]) expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();

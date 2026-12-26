@@ -442,8 +442,11 @@ export type BridgeEnvelope = {
   gravity_task_supported?: boolean;
   trajectory_task_supported?: boolean;
   friction_sweep_supported?: boolean;
+  friction_direction_supported?: boolean;
   wide_identification_supported?: boolean;
   friction_joint?: string;
+  friction_direction?: "negative" | "positive";
+  friction_start_urad?: number;
   evidence?: string;
   joint4_task_supported?: boolean;
   task_phase?: string;

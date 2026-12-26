@@ -45,12 +45,12 @@ For a default AI `subscribe_rgbd` request without detection, the desktop may sel
 Hello response:
 
 ```json
-{"op":"hello","bridge_version":"0.1.0","bridge_build_id":"bd651e589984","ros_distro":"humble","controllers_info_supported":true,"gravity_task_supported":true,"trajectory_task_supported":true,"friction_sweep_supported":true,"wide_identification_supported":true}
+{"op":"hello","bridge_version":"0.1.0","bridge_build_id":"1855bc2ba69a","ros_distro":"humble","controllers_info_supported":true,"gravity_task_supported":true,"trajectory_task_supported":true,"friction_sweep_supported":true,"friction_direction_supported":true,"wide_identification_supported":true}
 ```
 
 `bridge_version` comes from `bridge/easy_debug_bridge/package.xml`. `bridge_build_id` is a short content hash of the Bridge package sources (generated into `bridge_build_id.hpp` / `src/bridgeVersion.ts` by `npm run generate:bridge-build-id`). Older Bridges may omit `bridge_build_id`.
 
-`gravity_task_supported` 表示 Bridge 支持按编号管理重力任务。它不保证 Jetson 的 Action 服务器在线。自动摩擦往返还需 `trajectory_task_supported:true` 和 `friction_sweep_supported:true`。后者仅在兼容模式、直接轨迹可用且 Bridge 构建时找到控制栈的 `microros_stm32h723_bridge/friction_sweep.hpp` 时声明为真。Runtime Gateway 不提供自动摩擦往返。缺少能力时不降级为从桌面拼装轨迹。
+`gravity_task_supported` 表示 Bridge 支持按编号管理重力任务。它不保证 Jetson 的 Action 服务器在线。自动摩擦往返还需 `trajectory_task_supported:true` 和 `friction_sweep_supported:true`。单侧往返另需 `friction_direction_supported:true`，由 Bridge 按构建时的控制栈头文件和实际运动能力声明。后者仅在兼容模式、直接轨迹可用且 Bridge 构建时找到控制栈的 `microros_stm32h723_bridge/friction_sweep.hpp` 时声明为真。Runtime Gateway 不提供自动摩擦往返。缺少能力时不降级为从桌面拼装轨迹。
 
 The native desktop waits up to eight seconds for the hello reply. Legacy Bridges can broadcast ordinary topics. A Bridge can also send motor telemetry and Joint4/gravity task events before handling hello. The desktop discards these unsolicited text events during the handshake. Other application frames, including request replies and errors, fail the handshake. Only frames received after hello enter the new session.
 
@@ -216,9 +216,11 @@ JointTrajectory command (published to the `JointTrajectoryController`'s `~/joint
 }
 ```
 
-- 必须指定 `joint1` 至 `joint6` 中的一个关节和 `confirmation:"ARMED"`。除可选的两个行程字段外，只允许上述字段。原生 `page-gravity` 不能提交自定义轨迹、Topic 或速度，`page-motion` 仍走原有的完整轨迹请求。
-- Bridge 要求受管 MIT 驱动读回、六轴有限力矩、起始实测速度绝对值均 ≤0.02 rad/s，小行程检查选中轴距两侧模型限位各至少 0.13 rad。大行程另与两端各留 0.01 rad 的区间取交集，有效跨度至少 0.24 rad。受管驱动、控制器状态、反馈及模型持续受监测。丢失准入条件会请求停止。
-- Jetson 从六轴实测位置生成完整样条，固定发送到已激活的 `/arm_trajectory_controller/joint_trajectory`。其余五轴保持经起点检查的目标，原始测量最多容许 0.01 rad 越界并钳到硬限内，控制器插值种子与所有轨迹点仍严格限位。小行程下选中轴先到起点减 0.12 rad，再依次以 0.08 和 0.16 rad/s 在起点 ±0.12 rad 之间正反往返，最后回到起点。含 0.5 秒起始段、0.4 秒加减速段和每段后 0.3 秒停留，计划时长约 16.7 秒。大行程先到有效低端，再以相同两档速度各往返整个有效区间一次，最后回到实测起点。发布和终态核验统一将轨迹时长就近舍入到整数纳秒，避免相同末点时长被算成未到达。沿用直接 JTC 的订阅者、限位和连续样条校验，不做避障规划。
+- 必须指定 `joint1` 至 `joint6` 中的一个关节和 `confirmation:"ARMED"`。只允许上述字段和以下两组可选字段中的至多一组。原生 `page-gravity` 不能提交自定义轨迹、Topic 或速度，`page-motion` 仍走原有的完整轨迹请求。
+- 不带行程或方向字段的小行程保留双侧语义，距两端各至少 0.13 rad。受管 MIT 驱动读回、六轴有限力矩、起始实测速度绝对值均 ≤0.02 rad/s 是所有自动往返的共同条件。
+- 单侧小行程必须同时带 `friction_direction`（字符串 `negative` 或 `positive`）与 `friction_start_urad`（确认时起点按 `floor(rad × 1000000 + 0.5)` 转换的安全整数）。例如 J2 起点 −0.01 rad，附加 `"friction_direction":"negative","friction_start_urad":-10000`。两端各内缩 0.01 rad，在此区间内必须恰好一个方向能移动 0.12 rad。Bridge 分别复核预览和最新原始实测的方向，偏差不得超过 0.003 rad，再从实测起点生成轨迹。缺字段、方向变化、两方向都可行或都不可行、起点不在区间内均拒绝。旧版不能接收单侧请求，禁止降级或自动重发。
+- 大行程使用 `range_confirmation` 和 `range_preview`，不能与单侧字段混用。URDF 中间 90% 再与两端各留 0.01 rad 的区间取交集，有效跨度至少 0.24 rad。受管驱动、控制器状态、反馈及模型持续受监测。丢失准入条件会请求停止。
+- Jetson 从六轴实测位置生成完整样条，固定发送到已激活的 `/arm_trajectory_controller/joint_trajectory`。其余五轴保持经起点检查的目标，原始测量最多容许 0.01 rad 越界并钳到硬限内，控制器插值种子与所有轨迹点仍严格限位。双侧小行程下选中轴先到起点减 0.12 rad，再依次以 0.08 和 0.16 rad/s 在起点 ±0.12 rad 之间正反往返，最后回到起点。含 0.5 秒起始段、0.4 秒加减速段和每段后 0.3 秒停留，计划时长约 16.7 秒。单侧小行程仅向确认方向偏移 0.12 rad 再返回，每档各往返两次，计划时长 15.1 秒。大行程先到有效低端，再以相同两档速度各往返整个有效区间一次，最后回到实测起点。发布和终态核验统一将轨迹时长就近舍入到整数纳秒，避免相同末点时长被算成未到达。沿用直接 JTC 的订阅者、限位和连续样条校验，不做避障规划。
 - `trajectory_command_ack`、`trajectory_task_state`、取消、租约及断线恢复沿用下文直接 JTC 任务协议。桌面收到匹配的 `succeeded/target_observed` 后才采用未中断的自动往返样本。终态只证明轨迹任务结果，样本仍需通过正反向配对及拟合质量检查。反馈采集沿用 JointState，Bridge 不接收桌面传入的补偿参数。
 
 ### Controller 列表与查询状态

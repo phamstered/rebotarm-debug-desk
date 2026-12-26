@@ -30,7 +30,8 @@ export function useIdentificationRange({
   const speedValid = velocity !== undefined && velocity >= .001 && velocity <= .15;
   const exceedsCapacity = axis !== undefined && plan?.ranges.length && positions &&
     !sweepFitsCapture(plan.ranges[0], positions[axis]);
-  const issue = plan ? unavailable || plan.error || wideStartIssue(plan.ranges, positions) ||
+  const startIssue = plan && !plan.error && wideStartIssue(plan.ranges, positions);
+  const issue = plan ? unavailable || plan.error || startIssue ||
     (exceedsCapacity ? "预计行程超出采样容量，无法启动自动往返" : "") ||
     (inMotion ? "请等待六轴停稳，速度绝对值均须 ≤ 0.02 rad/s" : "") ||
     (axis === undefined && !speedValid ? "大行程换姿速度须在 0.001–0.15 rad/s 范围内" : "") : "";
@@ -68,6 +69,7 @@ export function useIdentificationRange({
     clear, submit,
     canArm: ready && (!wide || confirmed),
     wide: !!shown,
+    outside: !running && !!positions && !!startIssue,
     picker: <div className="id-range">
       <div role="group" aria-label="运动行程" className="id-range-options">
         {[false, true].map(value => <button type="button" key={String(value)}

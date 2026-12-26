@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
+import rebotarmUrdf from "./testFixtures/rebotarm-kinematics.urdf?raw";
 import {
   HOME_POSITION_ID,
   addPosition,
+  armMidpoint,
   captureArmJoints,
   captureCurrentArmPose,
   deletePosition,
@@ -15,6 +17,18 @@ import {
 
 const profile = { host: "jetson", username: "robot", sshPort: 22 };
 const key = profileKeyFor(profile);
+
+it.each([
+  ["nonfinite", 'lower="-3.14"', 'lower="NaN"'],
+  ["reversed", 'upper="0"', 'upper="-4"'],
+  ["missing limit", 'lower="-3.14"', ""],
+  ["duplicate", 'name="joint3"', 'name="joint2"'],
+  ["disconnected", 'parent link="link2"', 'parent link="base_link"'],
+  ["prismatic", 'type="revolute"', 'type="prismatic"'],
+  ["mimic", '<axis xyz="0 0 1" />', '<mimic joint="joint2" />'],
+])("rejects a %s arm model for the joint midpoint", (_, source, replacement) => {
+  expect(armMidpoint(rebotarmUrdf.replace(source, replacement))).toBeUndefined();
+});
 
 describe("position store", () => {
   it("keeps a locked HOME row out of the saved file", () => {

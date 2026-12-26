@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { buildWideRange, sweepFitsCapture, wideStartIssue } from "./identificationRangeLogic";
+import { armLimits, buildWideRange, matchesSweep, smallSweep, sweepFitsCapture, wideStartIssue, type SweepPlan } from "./identificationRangeLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
 import type { BridgeClient } from "./bridge";
 import type { BridgeEnvelope, NativeTaskSnapshot } from "./types";
@@ -13,6 +13,7 @@ type Phase = "passive" | "submitting" | "running" | "canceling" | "retrying" | "
 type Capture = {
   samples: IdentificationSample[];
   wide: boolean;
+  small?: SweepPlan;
   model?: (position: number[]) => number[];
   started: number;
   id?: string;
@@ -38,7 +39,7 @@ function snapshot(run: Capture) {
   const rows = run.samples;
   const end = rows.at(-1)?.timeS ?? 0;
   return {
-    id: run.id, wide: run.wide, phase: run.phase, count: rows.length, duration: end - (rows[0]?.timeS ?? 0),
+    id: run.id, wide: run.wide, small: run.small, phase: run.phase, count: rows.length, duration: end - (rows[0]?.timeS ?? 0),
     recent: rows.slice(-301).filter(row => end - row.timeS <= 6),
   };
 }
@@ -263,10 +264,10 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
   }, [bridge, connected, topic, connectionKey]);
 
   useEffect(() => {
-    if ((session.current?.model || session.current?.wide) && modelXml.current !== urdf) void cancel("URDF 已变化");
+    if ((session.current?.model || session.current?.wide || session.current?.small) && modelXml.current !== urdf) void cancel("URDF 已变化");
   }, [urdf]);
 
-  function start(model?: Capture["model"], axis?: string, widePreview?: string) {
+  function start(model?: Capture["model"], axis?: string, widePreview?: string, small?: SweepPlan) {
     if (session.current || file.current) return;
     const wide = widePreview !== undefined;
     if (wide && (!axis || !widePreview)) {
@@ -281,6 +282,13 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
     if (axis && (!nativeDesktop() || moving(last.sample))) {
       setNotice("自动往返需要原生桌面，且六轴须停稳");
       return;
+    }
+    if (small) {
+      const current = smallSweep(armLimits(urdf), small.axis, last.sample.position);
+      if (wide || axis !== ARM_JOINT_NAMES[small.axis] || !matchesSweep(small, current.plan)) {
+        setNotice(current.error || "起点或方向与预览不符，本次未发送，请重新确认");
+        return;
+      }
     }
     if (wide) {
       // The displayed position refreshes at UI cadence. Check the newest source
@@ -299,7 +307,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
     }
     const turn = epoch.current;
     const run: Capture = {
-      samples: [], wide, started: performance.now(), connectionKey, queryAt: performance.now() + 1000,
+      samples: [], wide, small, started: performance.now(), connectionKey, queryAt: performance.now() + 1000,
       model, id: axis ? crypto.randomUUID() : undefined, phase: axis ? "submitting" : "passive",
     };
     session.current = run;
@@ -308,6 +316,8 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
     if (!run.id) return;
     void bridge.request({
       op: "trajectory_command", command_id: run.id, friction_joint: axis, confirmation: "ARMED",
+      ...(small && small.direction !== "centered" ?
+        { friction_direction: small.direction, friction_start_urad: small.startUrad } : {}),
       ...(wide ? { range_confirmation: "URDF_90", range_preview: widePreview } : {}),
     })
       .then(reply => {

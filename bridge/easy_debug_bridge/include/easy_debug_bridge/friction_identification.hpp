@@ -2,6 +2,7 @@
 
 #include "easy_debug_bridge/trajectory_task_protocol.hpp"
 #include "easy_debug_bridge/identification_protocol.hpp"
+#include <optional>
 
 namespace easy_debug_bridge {
 #if __has_include(<microros_stm32h723_bridge/friction_sweep.hpp>)
@@ -9,21 +10,44 @@ constexpr bool has_friction_sweep = true;
 #else
 constexpr bool has_friction_sweep = false;
 #endif
+#if defined(REBOTARM_HAS_DIRECTIONAL_FRICTION) && REBOTARM_HAS_DIRECTIONAL_FRICTION
+constexpr bool has_directional_friction = has_friction_sweep;
+#else
+constexpr bool has_directional_friction = false;
+#endif
+
+struct FrictionDirection {
+  int sign;
+  int64_t start_urad;
+};
 
 struct FrictionRequest {
   size_t axis;
   std::string preview;
+  std::optional<FrictionDirection> directional{};
 };
 
 inline FrictionRequest parse_friction_request(const boost::property_tree::ptree &request) {
   trajectory_fields(request, {"op", "request_id", "command_id", "friction_joint", "confirmation",
-                              "range_confirmation", "range_preview"});
+                              "range_confirmation", "range_preview", "friction_direction", "friction_start_urad"});
   for (const auto &field : request)
     if (!field.second.empty()) throw std::runtime_error("摩擦辨识请求只接受标量");
   if (request.get<std::string>("confirmation", "") != "ARMED")
     throw std::runtime_error("自动摩擦辨识需要 ARMED 安全确认");
-  return {arm_joint_index(request.get<std::string>("friction_joint")),
-          identification_preview(request, 1, has_wide_identification)};
+  FrictionRequest sweep{arm_joint_index(request.get<std::string>("friction_joint")),
+                        identification_preview(request, 1, has_wide_identification)};
+  if (!request.count("friction_direction") && !request.count("friction_start_urad")) return sweep;
+  if (!has_directional_friction) throw std::runtime_error("请更新控制栈并重新编译 Bridge 以支持单侧往返");
+  if (!sweep.preview.empty()) throw std::runtime_error("单侧往返不能与大行程混用");
+  const auto direction = request.get<std::string>("friction_direction", "");
+  const auto start = request.get<std::string>("friction_start_urad", "");
+  const char *cursor = start.data(), *end = cursor + start.size();
+  int64_t urad;
+  if ((direction != "negative" && direction != "positive") ||
+      !read_preview_urad(cursor, end, urad) || cursor != end)
+    throw std::runtime_error("单侧往返需要明确方向和整数微弧度起点");
+  sweep.directional = FrictionDirection{direction == "negative" ? -1 : 1, urad};
+  return sweep;
 }
 
 // No caller-supplied trajectory or topic. Remaining joints stay at the
@@ -33,6 +57,8 @@ inline TrajectoryCommand friction_trajectory(const FrictionRequest &request, con
   const auto axis = request.axis;
   if (!has_wide_identification && !request.preview.empty())
     throw std::runtime_error("当前控制栈不支持大行程摩擦辨识");
+  if (request.directional && (!has_directional_friction || !request.preview.empty()))
+    throw std::runtime_error("当前控制栈或行程不支持单侧往返");
   if (model.joint_names != arm_motion_joints() || velocities.size() != 6 || axis >= 6)
     throw std::runtime_error("摩擦辨识需要标准六轴模型");
   const auto seed = bounded_motion_start(positions, model);
@@ -43,6 +69,18 @@ inline TrajectoryCommand friction_trajectory(const FrictionRequest &request, con
   TrajectoryCommand command{"/arm_trajectory_controller/joint_trajectory", model.joint_names, {}};
   namespace id = microros_stm32h723_bridge::identification;
   const auto knots = [&] {
+#if defined(REBOTARM_HAS_DIRECTIONAL_FRICTION) && REBOTARM_HAS_DIRECTIONAL_FRICTION
+    if (request.directional) {
+      const auto [sign, urad] = *request.directional;
+      const double preview = urad / 1e6, actual = positions[axis];
+      const double lower = model.lower[axis], upper = model.upper[axis];
+      // A preview authorizes a direction only. Generate from raw feedback,
+      // never a clamped seed or a WebView-supplied target.
+      if (std::abs(preview - actual) > .003 + 1e-12 || id::friction_direction(preview, lower, upper) != sign)
+        throw std::runtime_error("单侧往返起点或方向与预览不符，请重新确认");
+      return id::friction_sweep_directional(actual, lower, upper, sign);
+    }
+#endif
 #if defined(REBOTARM_HAS_WIDE_IDENTIFICATION) && REBOTARM_HAS_WIDE_IDENTIFICATION
     if (!request.preview.empty())
       return id::friction_sweep_wide(seed[axis], model.lower[axis], model.upper[axis], request.preview);

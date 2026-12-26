@@ -18,6 +18,7 @@ export type MotionGroupProgress = { id: string; index: number; count: number; ph
 export type MotionCaptureResult = { id: string; name: string; path: string; imageStamp: number; jointStamp: number; thumbnail?: string };
 export type PositionMotionState = { jog?: JogStep; jogArrival?: JogArrival; elapsed?: number; commandId: string; label: string; phase: PositionMotionPhase; message: string; code?: number; recommendedDuration?: number; group?: MotionGroupProgress; capture?: MotionCaptureResult; arrivalErrors?: MotionArrivalError[]; holdFailure?: MotionHoldFailure; positionErrorCheckEnforced?: boolean; tcpGoal?: boolean; tcpArrival?: MotionTcpArrival };
 export const positionMotionBusy = (phase: PositionMotionPhase) => !["idle", "succeeded", "failed", "canceled"].includes(phase);
+type PositionTarget = Pick<CustomPosition, "name" | "positions" | "gripperPosition">;
 export type PositionMotionControls = {
   trajectoryDrive?: TrajectoryDriveStatus;
   logs: MotionLogEntry[];
@@ -31,7 +32,7 @@ export type PositionMotionControls = {
   busy: boolean;
   armed: boolean;
   setArmed(value: boolean): void;
-  execute(position: CustomPosition | "home"): Promise<void>;
+  execute(position: PositionTarget | "home"): Promise<void>;
   jointRotationReason: string;
   executeJoint(jointName: string, position: number): Promise<void>;
   jointTargetsReason: string;
@@ -267,7 +268,7 @@ export function usePositionMotion(bridge: Pick<BridgeClient, "request" | "onMess
     return () => { generation.current++; abort.abort(); releaseGripper(); window.clearInterval(timer); if (driveExpiry !== undefined) window.clearTimeout(driveExpiry); if (gripperExpiry !== undefined) window.clearTimeout(gripperExpiry); if (liveExpiry !== undefined) window.clearTimeout(liveExpiry); off(); };
   }, [bridge, connected, profileKey]);
 
-  async function execute(position: CustomPosition | "home" | { kind: "joint"; jointName: string; position: number } | { kind: "joints"; jog?: JogStep; targets: Record<string, number>; duration: number } | { kind: "tcp"; jog?: JogStep; pose: TcpPose; duration?: number; gripperPosition?: number } | { kind: "group"; group: MotionGroup }) {
+  async function execute(position: PositionTarget | "home" | { kind: "joint"; jointName: string; position: number } | { kind: "joints"; jog?: JogStep; targets: Record<string, number>; duration: number } | { kind: "tcp"; jog?: JogStep; pose: TcpPose; duration?: number; gripperPosition?: number } | { kind: "group"; group: MotionGroup }) {
     const value = context.current;
     if (locked.current || value.startBusy) { recordLog("rejected", "已有运动任务，未重复下发", "warn"); return; }
     const groupInput = typeof position === "object" && "kind" in position && position.kind === "group" ? position.group : undefined;

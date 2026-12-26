@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildWideRange, gravityWidePoses, sweepFitsCapture, wideStartIssue, wideSweepSeconds } from "./identificationRangeLogic";
+import { armLimits, matchesSweep, smallSweep, buildWideRange, gravityWidePoses, sweepFitsCapture, wideStartIssue, wideSweepSeconds } from "./identificationRangeLogic";
 
 const xml = "<robot>" + Array.from({ length: 6 }, (_, axis) =>
   `<joint name="joint${axis + 1}" type="revolute"><limit lower="-2" upper="2"/></joint>`).join("") + "</robot>";
@@ -43,5 +43,35 @@ describe("identification range preview", () => {
     expect(buildWideRange(xml, 6).preview).toBe("");
     expect(buildWideRange(xml.replace('lower="-2"', 'lower="1.9"'), 0).error).toContain("0.24");
     expect(buildWideRange(xml.replace('lower="-2"', 'lower="1.9"')).preview).toBe("");
+  });
+});
+
+describe("small friction sweeps", () => {
+  const limits = armLimits(xml.replaceAll('lower="-2" upper="2"', 'lower="-3.14" upper="0"'));
+  const plan = (q: number) => smallSweep(limits, 1, [0, q, 0, 0, 0, 0]);
+  it("prefers centered, otherwise turns back to the start from the free side", () => {
+    expect(plan(-.01).plan).toMatchObject({ startUrad: -10000, lower: -.13, upper: -.01, direction: "negative" });
+    expect(plan(-.13).plan).toMatchObject({ direction: "centered" });
+    expect(plan(-3.12).plan).toMatchObject({ direction: "positive", lower: -3.12, upper: -3 });
+    expect(plan(-.033761024).plan).toMatchObject({ direction: "negative", startUrad: -33761 });
+    expect(plan(-.1299999).error).toContain("分界");
+    expect(plan(-.0099999).suggestMiddle).toBe(true);
+    expect(plan(-3.131).suggestMiddle).toBe(true);
+    expect(plan(0).plan).toBeUndefined();
+  });
+  it("does not guess a direction when the model or measurement is invalid", () => {
+    expect(smallSweep(armLimits(""), 1, Array(6).fill(0)).plan).toBeUndefined();
+    expect(plan(NaN).plan).toBeUndefined();
+    expect(smallSweep(limits, 2, [0]).plan).toBeUndefined();
+    const narrow = armLimits(xml.replace('lower="-2" upper="2"', 'lower="-.1" upper=".1"'));
+    expect(smallSweep(narrow, 0, Array(6).fill(0)).error).toContain("两侧");
+  });
+  it("binds direction, joint and preview to the original confirmation", () => {
+    const saved = plan(-.033761).plan!;
+    expect(matchesSweep(saved, plan(-.036761).plan)).toBe(true);
+    expect(matchesSweep(saved, plan(-.036762).plan)).toBe(false);
+    expect(matchesSweep(saved, { ...saved, axis: 2 })).toBe(false);
+    expect(matchesSweep(saved, undefined)).toBe(false);
+    expect(matchesSweep(plan(-.129).plan!, plan(-.131).plan)).toBe(false);
   });
 });
