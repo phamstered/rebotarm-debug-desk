@@ -1,6 +1,7 @@
 .gravity-action {
   container: gravity-action / inline-size;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   min-width: 0;
   max-width: 1360px;
   margin: auto;
@@ -75,5 +76,10 @@
   .ga-grid:has(fieldset:disabled) .ga-monitor { order: -1; }
   .ga-card, .ga-bar { padding: 10px; }
   .ga-axes { gap: 8px; }
-  .ga-buttons { gap: 6px; }
+  .ga-buttons { gap: 6px; min-width: 0; }
+}
+@container gravity-action (width < 440px) {
+  .ga-bar > div:first-child, .ga-buttons { flex-basis: 100%; }
+  .ga-buttons button { flex: 1 1 0; min-width: 0; padding-inline: 4px; }
+  .ga-params { grid-template-columns: minmax(0, 1fr); }
 }

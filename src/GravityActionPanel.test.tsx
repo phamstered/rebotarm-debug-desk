@@ -1,8 +1,10 @@
 import { terminalOutput } from "./test/terminal";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GravityActionPanel } from "./GravityActionPanel";
+import { useGravityAction } from "./useGravityAction";
+import { defaultGravityIdGoalForm } from "./gravityIdentificationLogic";
 import type { BridgeEnvelope } from "./types";
 
 const doubles = vi.hoisted(() => ({
@@ -121,7 +123,8 @@ describe("GravityActionPanel", () => {
     expect(startButton()).toBeDisabled();
     emit({ op: "gravity_id_status", status: "awaiting_stop" });
     expect(screen.getByText("等待固件停稳")).toBeVisible();
-    expect(abortButton()).toBeEnabled();
+    expect(abortButton()).toBeDisabled();
+    expect(screen.getByRole("button", { name: "核验任务" })).toBeEnabled();
     emit(result);
     expect(screen.getByText("/tmp/g.yaml")).toBeVisible();
     expect(screen.getByText(/hot_reload deferred/)).toBeVisible();
@@ -159,7 +162,8 @@ describe("GravityActionPanel", () => {
     expect(screen.getByLabelText("J2")).toBeDisabled();
     await user.click(abortButton());
     await act(async () => resolve(ack(started())));
-    expect(screen.getByText("正在请求中止")).toBeVisible();
+    expect(screen.getByText("中止已受理，等待任务结束")).toBeVisible();
+    expect(abortButton()).toBeDisabled();
     emit({ op: "gravity_id_result", terminal: true, task_phase: "failed", success: false, message: "拒绝目标" });
     expect(screen.getByText("拒绝目标")).toBeVisible();
     expect(abortButton()).toBeDisabled();
@@ -283,6 +287,9 @@ it("does not recover or cancel a pending task on a different robot", async () =>
   const before = doubles.request.mock.calls.length;
   view.rerender(<GravityActionPanel connected bridge={bridge} connectionKey="other-robot" />);
   expect(screen.getByText(/请连接原机器人/)).toBeVisible();
+  expect(screen.getByRole("button", { name: "核验任务" })).toBeDisabled();
+  act(() => doubles.listener?.({ ...result, command_id }));
+  expect(screen.queryByText("拟合成功")).toBeNull();
   expect(abortButton()).toBeDisabled();
   expect(arm()).toBeDisabled();
   expect(doubles.request.mock.calls).toHaveLength(before);
@@ -309,4 +316,112 @@ it("keeps arming blocked until an inconsistent initial state has been rechecked"
   await user.click(screen.getByRole("button", { name: "核验任务" }));
   expect(arm()).toBeEnabled();
   expect(startButton()).toBeDisabled();
+});
+
+it("signals availability only after a verified idle or terminal state", async () => {
+  const user = userEvent.setup();
+  const available = vi.fn();
+  doubles.request.mockRejectedValueOnce(new Error("状态查询超时"));
+  const view = render(<GravityActionPanel bridge={bridge} onAvailabilityChange={available} />);
+  expect(await screen.findByText("状态查询超时")).toBeVisible();
+  expect(available).not.toHaveBeenCalledWith(true);
+  let reply!: (value: unknown) => void;
+  doubles.request.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  await user.click(screen.getByRole("button", { name: "核验任务" }));
+  expect(screen.getByRole("button", { name: "核验中…" })).toBeDisabled();
+  expect(available).toHaveBeenLastCalledWith(false);
+  await act(async () => reply(idle));
+  expect(available).toHaveBeenLastCalledWith(true);
+  await user.click(arm());
+  await user.dblClick(startButton());
+  expect(doubles.request.mock.calls.filter(([m]) => m.op === "gravity_id_send_goal")).toHaveLength(1);
+  expect(available).toHaveBeenLastCalledWith(false);
+  emit({ ...result, terminal: false });
+  expect(available).toHaveBeenLastCalledWith(false);
+  emit(result);
+  expect(available).toHaveBeenLastCalledWith(true);
+  view.unmount();
+  expect(available).toHaveBeenLastCalledWith(false);
+});
+
+it("allows abort to preempt verification, preserves its ACK across stale replies and rechecks after reconnect", async () => {
+  const { user, view } = await startTask();
+  const command_id = started().command_id;
+  const status = { op: "gravity_id_task_status", known: true, command_id, terminal: false, busy: true, status: "executing" };
+  let stale!: (value: unknown) => void;
+  doubles.request.mockImplementationOnce(() => new Promise(resolve => { stale = resolve; }));
+  await user.click(screen.getByRole("button", { name: "核验任务" }));
+  expect(abortButton()).toBeEnabled();
+  await user.dblClick(abortButton());
+  expect(doubles.request.mock.calls.filter(([m]) => m.op === "gravity_id_cancel")).toHaveLength(1);
+  await act(async () => stale(status));
+  expect(abortButton()).toBeDisabled();
+  expect(screen.getByText("中止已受理，等待任务结束")).toBeVisible();
+  doubles.request.mockRejectedValueOnce(new Error("查询超时"));
+  await user.click(screen.getByRole("button", { name: "核验任务" }));
+  expect(abortButton()).toBeDisabled();
+  view.rerender(<GravityActionPanel bridge={bridge} connected={false} />);
+  expect(screen.getByRole("button", { name: "核验任务" })).toBeDisabled();
+  doubles.request.mockResolvedValueOnce({ ...status, status: "awaiting_stop" });
+  view.rerender(<GravityActionPanel bridge={bridge} connected />);
+  expect(await screen.findByText("等待固件停稳")).toBeVisible();
+  expect(abortButton()).toBeDisabled();
+  expect(arm()).toBeDisabled();
+  emit(result);
+  expect(arm()).toBeEnabled();
+});
+
+it("retries an unconfirmed abort and keeps stop evidence when a late ACK arrives", async () => {
+  const { user } = await startTask();
+  doubles.request.mockRejectedValueOnce(new Error("取消超时"));
+  await user.click(abortButton());
+  expect(screen.getByText("取消超时")).toBeVisible();
+  expect(screen.getByText("任务状态未确认")).toBeVisible();
+  expect(abortButton()).toBeEnabled();
+  let reply!: (value: unknown) => void;
+  doubles.request.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  await user.click(abortButton());
+  expect(screen.getByRole("button", { name: "发送中…" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "核验任务" })).toBeDisabled();
+  emit({ op: "gravity_id_status", status: "awaiting_stop" });
+  await act(async () => reply({ op: "gravity_id_cancel_ack", accepted: true, command_id: started().command_id }));
+  expect(screen.getByText("等待固件停稳")).toBeVisible();
+  expect(abortButton()).toBeDisabled();
+  expect(arm()).toBeDisabled();
+});
+
+it("does not resend a cancellation accepted on the remote side", async () => {
+  doubles.request.mockResolvedValueOnce({ op: "gravity_id_status", busy: true, command_id: "task", status: "canceling" });
+  render(<GravityActionPanel bridge={bridge} />);
+  expect(await screen.findByText("中止已受理，等待任务结束")).toBeVisible();
+  expect(abortButton()).toBeDisabled();
+  expect(screen.getByRole("button", { name: "核验任务" })).toBeEnabled();
+  act(() => doubles.listener?.({ op: "gravity_id_result", terminal: true, command_id: "task",
+    task_phase: "canceled", success: false, message: "任务已取消" }));
+  expect(screen.getByText("已取消")).toBeVisible();
+  expect(arm()).toBeEnabled();
+});
+
+it("serializes same-batch calls and never lets a late cancellation overwrite the terminal result", async () => {
+  const { result: hook } = renderHook(() => useGravityAction(bridge, true, ""));
+  await waitFor(() => expect(hook.current.available).toBe(true));
+  act(() => hook.current.setArmed(true));
+  const form = defaultGravityIdGoalForm();
+  await act(async () => { await Promise.all([hook.current.start(form), hook.current.start(form)]); });
+  expect(doubles.request.mock.calls.filter(([m]) => m.op === "gravity_id_send_goal")).toHaveLength(1);
+  let reply!: (value: unknown) => void;
+  doubles.request.mockImplementationOnce(() => new Promise(resolve => { reply = resolve; }));
+  act(() => {
+    void hook.current.abort();
+    void hook.current.abort();
+    void hook.current.query();
+  });
+  expect(doubles.request.mock.calls.map(([m]) => m.op)).toEqual([
+    "gravity_id_status", "gravity_id_send_goal", "gravity_id_cancel",
+  ]);
+  emit(result);
+  await act(async () => reply({ op: "gravity_id_cancel_ack", accepted: true, command_id: started().command_id }));
+  expect(hook.current.state.status).toBe("succeeded");
+  expect(hook.current.available).toBe(true);
+  expect(hook.current.armed).toBe(false);
 });
