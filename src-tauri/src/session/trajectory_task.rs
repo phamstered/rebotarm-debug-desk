@@ -94,6 +94,38 @@ mod tests {
     }
 
     #[test]
+    fn directional_sweep_requires_a_complete_preview_and_no_other_trajectory_fields() {
+        let tasks = configured();
+        let submit = |value: &Value| tasks.admit(owner("page-gravity", 1), value, Instant::now());
+        let mut sweep = json!({"op":"trajectory_command","command_id":"direct-1","friction_joint":"joint2",
+            "confirmation":"ARMED","friction_direction":"negative","friction_start_urad":-10000});
+        for field in ["friction_direction", "friction_start_urad", "friction_joint", "confirmation"] {
+            let mut bad = sweep.clone();
+            bad.as_object_mut().unwrap().remove(field);
+            assert!(submit(&bad).is_err());
+        }
+        for (key, value) in [
+            ("friction_direction", json!("other")), ("friction_start_urad", json!("0")),
+            ("friction_start_urad", json!(0.5)), ("friction_start_urad", json!(9007199254740992_i64)),
+            ("friction_start_urad", Value::Null), ("trajectory_points", json!([])),
+        ] {
+            let mut bad = sweep.clone();
+            bad[key] = value;
+            assert!(submit(&bad).is_err());
+        }
+        let mut mixed = sweep.clone();
+        mixed["range_confirmation"] = json!("URDF_90");
+        mixed["range_preview"] = json!("-10000:0");
+        assert!(submit(&mixed).is_err());
+        assert!(tasks.admit(owner("page-motion", 1), &sweep, Instant::now()).is_err());
+        assert!(submit(&sweep).unwrap().permit.unwrap()());
+        tasks.observe(1, &proof("succeeded", "target_observed"));
+        sweep["friction_direction"] = json!("positive");
+        sweep["command_id"] = json!("direct-2");
+        assert!(submit(&sweep).is_ok());
+    }
+
+    #[test]
     fn identification_wide_sweep_needs_the_page_and_both_confirmations_without_custom_targets() {
         let tasks = configured();
         let submit = |label: &str, value: &Value| tasks.admit(owner(label, 1), value, Instant::now());

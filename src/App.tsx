@@ -920,6 +920,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           bridgeVersion: message.bridge_version,
           runtimeGateway: message.runtime_gateway,
           frictionSweepSupported: message.friction_sweep_supported,
+          frictionDirectionSupported: message.friction_direction_supported,
           wideIdentificationSupported: message.wide_identification_supported,
           bridgeBuildId: message.bridge_build_id,
           rosDistro: message.ros_distro,
@@ -1360,6 +1361,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       setSshOk(true); setBridgeUp(true); setError("");
       setBridgeHello({ bridgeVersion: hello.bridge_version, bridgeBuildId: hello.bridge_build_id,
         runtimeGateway: hello.runtime_gateway, frictionSweepSupported: hello.friction_sweep_supported,
+        frictionDirectionSupported: hello.friction_direction_supported,
         wideIdentificationSupported: hello.wide_identification_supported,
         rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported,
@@ -1431,7 +1433,9 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       setBridgeUp(true);
       setBridgeHello(current => ({ ...current, bridgeVersion: hello.bridge_version, bridgeBuildId: hello.bridge_build_id,
         rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
-        frictionSweepSupported: hello.friction_sweep_supported, wideIdentificationSupported: hello.wide_identification_supported,
+        frictionSweepSupported: hello.friction_sweep_supported,
+        frictionDirectionSupported: hello.friction_direction_supported,
+        wideIdentificationSupported: hello.wide_identification_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported }));
       const versionCheck = checkBridgeVersion(hello);
       setBridgeVersionCheck(versionCheck);
@@ -2196,6 +2200,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
             !hardwareStatus || hardwareStatus.fault_code !== 0 ? "硬件反馈缺失或有故障" :
             !(performance.now() - messages[profile.statusTopic]?.lastAt < 500) ? "硬件反馈已过期" : ""}
           sweepSupported={bridgeHello?.frictionSweepSupported === true}
+          directionSupported={bridgeHello?.frictionDirectionSupported === true}
           wideSupported={bridgeHello?.wideIdentificationSupported === true}
           onSessionActiveChange={setGravitySessionActive}
           onBusyChange={setPageBusy}
@@ -2444,6 +2449,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
             editRequest={positionEditRequest}
             store={positionStore} ready={positionsEditor.ready} saving={positionsEditor.saving} error={positionsEditor.error}
             urdfXml={urdf || previewUrdf}
+            liveUrdf={stage === "connected" ? urdf : ""}
             onUpdate={editPosition}
             onDelete={removePosition}
             motion={positionMotion}

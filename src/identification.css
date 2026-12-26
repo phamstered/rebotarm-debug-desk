@@ -101,6 +101,9 @@
 .id-card button.id-primary:hover:enabled { background: #7aefe1; color: #092426; }
 .id-card button.id-stop { background: #541f27; border-color: #c86762; color: #ffc1be; }
 .id-auto { border-top: 1px solid var(--line); padding-top: 14px; gap: 9px; }
+.id-sweep-preview { display: grid; gap: 5px; padding: 9px 11px; background: #0b232d; border-radius: 6px; }
+.id-sweep-preview strong { color: #74e3d3; }
+.id-sweep-path { display: flex; flex-wrap: wrap; gap: 2px 7px; font-size: 12px; color: #d9edf4; }
 .id-auto label { display: flex; gap: 8px; color: #f3c389; align-items: flex-start; }
 .id-auto input { width: 15px; height: 15px; margin: 2px 0; flex-shrink: 0; accent-color: var(--cyan); }
 .id-auto > button { background: #302519; color: #f4c789; border-color: #79593b; }

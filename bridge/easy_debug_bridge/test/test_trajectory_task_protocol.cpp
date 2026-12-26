@@ -13,6 +13,95 @@ template<class F> void rejects(F operation) {
   bool failed=false;try {operation();} catch (const std::exception &) {failed=true;}assert(failed);
 }
 
+void directional_friction() {
+  const auto home = json(R"({"friction_joint":"joint2","confirmation":"ARMED","friction_direction":"negative","friction_start_urad":-10000})");
+  for (const auto *key : {"friction_joint", "confirmation", "friction_direction", "friction_start_urad"}) {
+    auto bad = home;
+    bad.erase(key);
+    rejects([&]{ parse_friction_request(bad); });
+    bad = home;
+    bad.add(key, bad.get<std::string>(key));
+    rejects([&]{ parse_friction_request(bad); });
+  }
+  for (const auto *key : {"friction_direction", "friction_start_urad"}) {
+    auto gravity = json(R"({"confirmation":"ARMED"})");
+    gravity.put(key, home.get<std::string>(key));
+    rejects([&]{ parse_gravity_id_goal(gravity, true); });
+    auto nested = home;
+    nested.put_child(key, json("[1]"));
+    rejects([&]{ parse_friction_request(nested); });
+  }
+  for (const auto *value : {"", "0", "Negative", "symmetric", "positive "}) {
+    auto bad = home;
+    bad.put("friction_direction", value);
+    rejects([&]{ parse_friction_request(bad); });
+  }
+  for (const auto *value : {"", "+1", "-0", "-01", "-10000.0", "-1e4", "1000 ", "nan", "null",
+                            "9007199254740992", "-9007199254740992", "99999999999999999999"}) {
+    auto bad = home;
+    bad.put("friction_start_urad", value);
+    rejects([&]{ parse_friction_request(bad); });
+  }
+  auto mixed = home;
+  mixed.put("range_confirmation", "URDF_90");
+  mixed.put("range_preview", "-2983000:-157000");
+  rejects([&]{ parse_friction_request(mixed); });
+  const std::vector<double> zeros(6, 0.);
+  PositionMotionModel model{std::vector<double>(6, -1.), std::vector<double>(6, 1.), zeros};
+  model.lower[1] = -3.14;
+  model.upper[1] = 0.;
+  auto start = zeros;
+  start[1] = -.01;
+  // The original request never opts into an unconfirmed asymmetric motion.
+  rejects([&]{ friction_trajectory({1, {}}, model, start, zeros); });
+  if (!has_directional_friction) {
+    rejects([&]{ parse_friction_request(home); });
+    rejects([&]{ friction_trajectory({1, {}, FrictionDirection{-1, -300000}}, model,
+                                    std::vector<double>(6, -.3), zeros); });
+    return;
+  }
+  assert(has_friction_sweep);
+  const auto request = parse_friction_request(home);
+  assert(request.directional && request.directional->sign == -1 && request.directional->start_urad == -10000);
+  const auto vmax = std::vector<double>(6, .16), amax = std::vector<double>(6, .4);
+  for (double actual : {-.01, -.013}) {
+    start[1] = actual;
+    const auto path = friction_trajectory(request, model, start, zeros);
+    assert(path.points.size() == 33 && path.points.front().positions == start && path.points.back().positions == start);
+    assert(direct_trajectory_time_ns(path.points.back().time_from_start) == 15100000000LL);
+    for (size_t i = 0; i < 4; ++i) {
+      assert(path.points[8*i+1].velocities[1] == (i < 2 ? -.08 : -.16));
+      assert(path.points[8*i+3].positions[1] == actual - .12);
+      assert(path.points[8*i+5].velocities[1] == (i < 2 ? .08 : .16));
+      assert(path.points[8*i+8].positions == start);
+    }
+    validate_direct_trajectory(path, model, start, zeros, vmax, amax);
+  }
+  for (double invalid : {-.013001, -.009999, .001, std::numeric_limits<double>::quiet_NaN()}) {
+    start[1] = invalid;
+    rejects([&]{ friction_trajectory(request, model, start, zeros); });
+  }
+  // Crossing the symmetric threshold invalidates the preview even within 3 mrad.
+  for (const auto &[actual, preview] : std::vector<std::pair<double, int>>{
+       {-.131, -129000}, {-.129, -131000}, {-.01, -9999}}) {
+    auto fields = home;
+    fields.put("friction_start_urad", preview);
+    start[1] = actual;
+    rejects([&]{ friction_trajectory(parse_friction_request(fields), model, start, zeros); });
+  }
+  auto lower = home;
+  lower.put("friction_start_urad", -3120000);
+  start[1] = -3.12;
+  rejects([&]{ friction_trajectory(parse_friction_request(lower), model, start, zeros); });
+  lower.put("friction_direction", "positive");
+  const auto positive = parse_friction_request(lower);
+  const auto path = friction_trajectory(positive, model, start, zeros);
+  assert(path.points[3].positions[1] == start[1] + .12 && path.points.back().positions == start);
+  validate_direct_trajectory(path, model, start, zeros, vmax, amax);
+  rejects([&]{ friction_trajectory(positive, model, start, std::vector<double>(6, .021)); });
+  rejects([&]{ validate_direct_trajectory(path, model, start, zeros, std::vector<double>(6, .15), amax); });
+}
+
 void identification_ranges() {
   const std::string gravity_preview =
       "-1200000:1200000,-1600000:-157000,-1800000:-157000,-1000000:1000000,-1000000:1000000,-1500000:1500000";
@@ -128,6 +217,7 @@ void identification_ranges() {
 
 int main() {
   identification_ranges();
+  directional_friction();
   assert(parse_friction_request(json(R"({"friction_joint":"joint6","confirmation":"ARMED"})")).axis == 5);
   for (const auto &request : {R"({"friction_joint":"joint1"})",
         R"({"friction_joint":"joint7","confirmation":"ARMED"})",

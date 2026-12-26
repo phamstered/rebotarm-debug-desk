@@ -1213,6 +1213,9 @@ impl Runtime {
         if matches!(op, "visual_pick_start" | "visual_pick_cancel") && transport.hello.metadata["visual_pick_cancel_id_supported"] != true {
             return Err("请更新 Bridge：视觉抓取需要按原任务编号取消，避免迟到请求影响新任务".into());
         }
+        if super::identification::directional(&message) && transport.hello.metadata["friction_direction_supported"] != true {
+            return reject_before_dispatch(&message, "单侧摩擦往返需要新版 Bridge 和控制栈".into());
+        }
         if super::identification::needs_upgraded_stack(&message) && transport.hello.metadata["wide_identification_supported"] != true {
             return reject_before_dispatch(&message, "大行程或超过 10 N·m 的重力任务需要新版 Bridge 和控制栈".into());
         }
@@ -1687,6 +1690,8 @@ mod tests {
         seed_idle_activity(&hub).await;
         let (page, _) = hub.attach("page-gravity").unwrap();
         for msg in [
+            json!({"op":"trajectory_command","command_id":"side","confirmation":"ARMED",
+                "friction_direction":"negative","friction_start_urad":-10000,"friction_joint":"joint2"}),
             json!({"op":"trajectory_command","command_id":"sweep","confirmation":"ARMED",
                 "range_confirmation":"URDF_90","range_preview":"-1000000:1000000","friction_joint":"joint1"}),
             json!({"op":"gravity_id_send_goal","command_id":"wide","confirmation":"ARMED","mode":0,

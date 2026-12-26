@@ -1004,6 +1004,8 @@ class BridgeNode : public rclcpp::Node {
             ? ",\"resource_key\":" + json_quote(session->enable_resource_channel()) : "";
         const std::string preview = request.get<bool>("split_preview", false)
             ? ",\"preview_key\":" + json_quote(session->enable_preview_channel()) : "";
+        const bool friction = !runtime_mode_ && position_motion_->trajectory_supported() &&
+                              easy_debug_bridge::has_friction_sweep;
         session->send(std::string("{\"op\":\"hello\",\"bridge_version\":\"") +
                      EASY_DEBUG_BRIDGE_VERSION + "\"" + preview + resources +
                      (runtime_mode_ ? ",\"runtime_gateway\":true" : "") + ",\"bridge_build_id\":\"" +
@@ -1011,7 +1013,8 @@ class BridgeNode : public rclcpp::Node {
                      (controller_registry_->supported() ? "true" : "false") +
                      ",\"topic_unsubscribe_supported\":true,\"motor_control_supported\":" + (motor_control_->supported() ? "true" : "false") +
                      ",\"joint4_task_supported\":" + (joint4_calibration_->supported() ? "true" : "false") +
-                     ",\"friction_sweep_supported\":" + (!runtime_mode_ && position_motion_->trajectory_supported() && easy_debug_bridge::has_friction_sweep ? "true" : "false") +
+                     ",\"friction_sweep_supported\":" + (friction ? "true" : "false") +
+                     ",\"friction_direction_supported\":" + (friction && easy_debug_bridge::has_directional_friction ? "true" : "false") +
                      ",\"wide_identification_supported\":" + (wide_identification_supported() ? "true" : "false") +
                      ",\"trajectory_task_supported\":" + (position_motion_->trajectory_supported() ? "true" : "false") +
                      ",\"rgb_target_tracking_supported\":" + (!runtime_mode_ && easy_debug_bridge::rgb_target_supported() ? "true" : "false") +

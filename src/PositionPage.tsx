@@ -1,12 +1,12 @@
 import { useTerminalMessage, terminalPublish } from "./terminalLogLogic";
 import { ActionButton, IconButton } from "./ActionButton";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { positionFingerprint } from "./positionStore";
 import { useWorkspaceMenu } from "./WorkspaceMenu";
 import { MotionDivider, useMotionLayout } from "./MotionLayout";
 import { positionMotionBusy, type PositionMotionControls } from "./positionMotionLogic";
 import { UrdfPoseThumbnail } from "./UrdfPoseThumbnail";
-import { ARM_JOINT_NAMES, GRIPPER_JOINT_NAME, homeRow, type CustomPosition, type PositionDraft, type PositionStore } from "./positionLogic";
+import { ARM_JOINT_NAMES, GRIPPER_JOINT_NAME, armMidpoint, homeRow, type CustomPosition, type PositionDraft, type PositionStore } from "./positionLogic";
 
 const blankJoints = () => ["0", "0", "0", "0", "0", "0"];
 
@@ -21,6 +21,7 @@ type PositionPageProps = {
   profileKey: string;
   store: PositionStore;
   urdfXml: string;
+  liveUrdf?: string;
   onUpdate(id: string, draft: PositionDraft, expected: string): string | Promise<string>;
   onDelete(id: string, expected: string): void | string | Promise<string>;
   ready?: boolean; saving?: boolean; error?: string;
@@ -40,6 +41,7 @@ function PositionEditor({
   profileKey,
   store,
   urdfXml,
+  liveUrdf = "",
   onUpdate,
   onDelete,
   onBack,
@@ -76,6 +78,11 @@ function PositionEditor({
   const moveReason = motion?.reason || (!motion?.armed ? "请先确认工作区安全并解锁点位执行" : "");
   const disabled = !motion || Boolean(moveReason) || motion.busy;
   const homeReady = motion?.homePositions.length === 6;
+  const midpoint = useMemo(() => armMidpoint(liveUrdf), [liveUrdf]);
+  const midpointBlocked = disabled || working || !midpoint;
+  function moveToMidpoint() {
+    if (!midpointBlocked && midpoint) void motion?.execute({ name: "关节中点", positions: midpoint });
+  }
 
   const compact=useMotionLayout()?.compact ?? false;
   const [selectedId,setSelectedId]=useState(cached?.selectedId ?? "");
@@ -168,6 +175,26 @@ function PositionEditor({
               </div>
               <p>夹爪：保持当前</p>
               <p className="position-sync">{homeReady ? "SRDF arm/home" : home.sync === "pending" ? "待同步" : ""}</p>
+            </div>
+          </article>
+          <article className="position-card position-card-home" aria-label="内置关节中点">
+            <button type="button" className="position-target" aria-label="移动到内置关节中点"
+              key={midpoint?.join(",")} disabled={midpointBlocked}
+              title={!midpoint ? "等待当前机器人的完整六轴 URDF" : moveReason || "双击后由 MoveIt 规划六轴运动，也可用 Enter 或空格执行"}
+              onClick={event => { if (event.detail === 0) moveToMidpoint(); }}
+              onDoubleClick={moveToMidpoint}>
+              <UrdfPoseThumbnail xml={liveUrdf} label="关节中点" jointNames={[...ARM_JOINT_NAMES]} positions={midpoint} />
+              <span>双击移动</span>
+            </button>
+            <div className="position-card-body">
+              <div className="position-card-head">
+                <strong>关节中点</strong>
+                <span className="position-lock">内置</span>
+              </div>
+              <p className="position-sync">{midpoint ? "六轴行程中点（rad） · 夹爪保持当前" : "等待当前机器人的完整六轴 URDF"}</p>
+              {midpoint && <ul className="position-joint-chips" aria-label="关节中点目标">
+                {midpoint.map((value, i) => <li key={i}><span>J{i + 1}</span><b>{value.toFixed(3)}</b></li>)}
+              </ul>}
             </div>
           </article>
           {positions.map((position) => (

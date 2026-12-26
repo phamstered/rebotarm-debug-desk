@@ -3,6 +3,7 @@ import type { BridgeClient } from "./bridge";
 import { GravityActionPanel } from "./GravityActionPanel";
 import { IdentificationLivePlot } from "./IdentificationLivePlot";
 import { useIdentificationRange } from "./IdentificationRange";
+import { armLimits, matchesSweep, smallSweep, type SweepPlan } from "./identificationRangeLogic";
 import { IdentificationPlot } from "./IdentificationPlot";
 import { NativePageActions } from "./NativePageActions";
 import { operationFailureSummary, useTerminalMessage } from "./terminalLogLogic";
@@ -25,6 +26,7 @@ type Props = {
   connectionKey?: string;
   liveBlocked?: string;
   sweepSupported?: boolean;
+  directionSupported?: boolean;
   wideSupported?: boolean;
   onBack?(): void;
   onSessionActiveChange?(active: boolean): void;
@@ -40,14 +42,27 @@ const phases = {
 };
 const fileLabels = { import: "正在导入样本", samples: "正在导出样本", report: "正在导出报告" };
 
+function SweepPreview({ plan }: { plan: SweepPlan }) {
+  const centered = plan.direction === "centered";
+  const label = centered ? "双侧往返" : plan.direction === "negative" ? "向负方向往返" : "向正方向往返";
+  return <div className="id-sweep-preview" aria-label="小行程预览">
+    <div className="id-row"><strong>{label}</strong><small>约 {centered ? "16.7" : "15.1"} 秒</small></div>
+    <div className="id-sweep-path">
+      <span>起点 {fmt(plan.start)}</span><span>→ {fmt(plan.direction === "positive" ? plan.upper : plan.lower)}</span>
+      {centered && <span>↔ {fmt(plan.upper)}</span>}<span>→ 原位（rad）</span>
+    </div>
+    <small>0.08 和 0.16 rad/s 各往返{centered ? "一" : "两"}次。无避障规划。</small>
+  </div>;
+}
+
 export function GravityIdentificationPage({
-  bridge, connected, connectionKey, topic = "/stm32/joint_states", urdf = "", liveBlocked = "", sweepSupported, wideSupported,
+  bridge, connected, connectionKey, topic = "/stm32/joint_states", urdf = "", liveBlocked = "", sweepSupported, directionSupported, wideSupported,
   onSessionActiveChange, onBusyChange, onBack,
 }: Props) {
   const [tab, setTab] = useState<keyof typeof tabs>("gravity");
   const [remote, setRemote] = useState(false);
   const [axis, setAxis] = useState(1);
-  const [armed, setArmed] = useState(false);
+  const [confirmation, confirmSweep] = useState<{ plan?: SweepPlan }>();
   const [gravityAvailable, setGravityAvailable] = useState(false);
   const file = useRef<HTMLInputElement>(null);
   const model = useMemo(() => {
@@ -70,8 +85,21 @@ export function GravityIdentificationPage({
     inMotion ? "请等待六轴停稳，速度绝对值均须 ≤ 0.02 rad/s" : "");
   const range = useIdentificationRange({
     urdf, positions: capture.positions, axis, connected, supported: wideSupported && sweepSupported,
-    running: sweep, locked: busy, blocked: !!autoReason || busy || gravity, disarm: () => setArmed(false),
+    running: sweep, locked: busy, blocked: !!autoReason || busy || gravity, disarm: () => confirmSweep(undefined),
   });
+  const limits = useMemo(() => armLimits(urdf), [urdf]);
+  // A legacy Bridge without a desktop model still enforces its original symmetric sweep.
+  const small = range.wide || gravity || sweep || (!urdf && !directionSupported) ? undefined :
+    smallSweep(limits, axis, capture.positions);
+  const unsupported = small?.plan && small.plan.direction !== "centered" && !directionSupported;
+  const smallError = small?.error || (unsupported ? "单侧往返需要更新控制栈和 Bridge，当前版本仅支持双侧往返" : "");
+  const canArm = range.canArm && !smallError;
+  const armed = canArm && !!confirmation &&
+    (confirmation.plan ? matchesSweep(confirmation.plan, small?.plan) : !small);
+  const preview = progress?.small ?? (armed ? confirmation.plan : small?.plan);
+  useEffect(() => {
+    if (confirmation && !armed) confirmSweep(undefined);
+  }, [confirmation, armed]);
   const fits = useMemo(() => dataset && fitIdentification(kind, dataset.samples), [kind, dataset]);
   const fit = fits?.[axis];
   const valid = fits?.filter(item => !item.error).length ?? 0;
@@ -88,7 +116,7 @@ export function GravityIdentificationPage({
   useEffect(() => {
     if (remote && !sweep) setTab("action");
   }, [remote, sweep]);
-  useEffect(range.clear, [axis, tab, autoReason, busy, dataset, bridge, topic, connectionKey]);
+  useEffect(range.clear, [axis, tab, autoReason, busy, dataset, bridge, topic, connectionKey, directionSupported]);
   useEffect(() => {
     onSessionActiveChange?.(remote || !!progress?.id);
     return () => onSessionActiveChange?.(false);
@@ -121,7 +149,7 @@ export function GravityIdentificationPage({
   }
   function startSweep() {
     if (autoReason || busy || !armed || tab !== "friction") return;
-    range.submit(preview => capture.start(undefined, ARM_JOINT_NAMES[axis], preview));
+    range.submit(wide => capture.start(undefined, ARM_JOINT_NAMES[axis], wide, confirmation.plan));
   }
   const axes = <div className="id-axes" role="group" aria-label="分析关节">
     {ARM_JOINT_NAMES.map((joint, i) => <button key={joint} aria-pressed={i === axis}
@@ -195,14 +223,20 @@ export function GravityIdentificationPage({
             <div className="id-row"><h3>自动往返 · J{axis + 1}</h3><small>选择测试轴</small></div>
             {axes}
             {range.picker}
-            {!range.wide && <p>受管 MIT 轨迹将从当前位置先减小 0.12 rad，再以 0.08 和 0.16 rad/s 在 ±0.12 rad 内往返，约 16.7 秒后回到起点。无避障规划。</p>}
-            <label><input type="checkbox" checked={armed} disabled={!range.canArm}
-              onChange={e => setArmed(e.target.checked)} />已核对轴号与行程，工作区无障碍，机械臂有保护，急停可用</label>
-            <button disabled={!range.canArm || !armed} aria-describedby="id-sweep-reason"
+            {!range.wide && (preview && !unsupported ? <SweepPreview plan={preview} /> :
+              !smallError && <p>小行程双侧往返 ±0.12 rad，速度 0.08 和 0.16 rad/s，约 16.7 秒。无避障规划。</p>)}
+            {!autoReason && smallError && <small id="id-sweep-error" className="id-warning" role="status">
+              {small?.suggestMiddle && capture.positions && `J${axis + 1} 当前 ${fmt(capture.positions[axis])} rad，`}{smallError}
+            </small>}
+            {!autoReason && (small?.suggestMiddle || unsupported || range.outside) &&
+              <small className="id-warning">可选「Motion → 姿态库 → 关节中点」。该姿态会移动六轴，需另行核对净空并手动执行。</small>}
+            <label><input type="checkbox" checked={armed} disabled={!canArm}
+              onChange={e => confirmSweep(e.target.checked ? { plan: small?.plan } : undefined)} />已核对轴号与行程，工作区无障碍，机械臂有保护，急停可用</label>
+            <button disabled={!armed} aria-describedby={!autoReason && smallError ? "id-sweep-error" : "id-sweep-reason"}
               onClick={startSweep}>启动 J{axis + 1} 自动往返</button>
             <small id="id-sweep-reason">{sweep ? "任务 " + progress.id :
               progress ? "请先结束只读采样" : fileTask ? "请等待文件操作结束" :
-              (!connected ? "连接后可核验受管 MIT 轨迹模式" : autoReason) || (!range.canArm ? "请先核验并确认大行程" : armed ? "已确认本次运动，切换关节需重新确认" : "请核对行程并勾选安全确认")}</small>
+              (!connected ? "连接后可核验受管 MIT 轨迹模式" : autoReason) || (smallError ? "当前无法启动，请核对行程" : !range.canArm ? "请先核验并确认大行程" : armed ? "已确认本次运动，切换关节需重新确认" : "请核对行程并勾选安全确认")}</small>
           </div>}
           {connected && files}
         </section>

@@ -10,9 +10,7 @@ type Interval = { axis: number; lower: number; upper: number };
 export type WideRange = { ranges: Interval[]; preview: string; error: string };
 const invalid = (error: string): WideRange => ({ ranges: [], preview: "", error });
 
-/** Absence of a test axis means the full six-axis gravity motion, independent of the fit mask. */
-export function buildWideRange(urdf: string, axis?: number): WideRange {
-  if (axis !== undefined && !ARM_JOINT_NAMES[axis]) return invalid("测试轴无效");
+export function armLimits(urdf: string): Pick<WideRange, "ranges" | "error"> {
   const model = parseMotorUrdfRanges(urdf);
   if (model.error) return invalid(model.error);
   const ranges: Interval[] = [];
@@ -21,6 +19,18 @@ export function buildWideRange(urdf: string, axis?: number): WideRange {
     if (joint?.type !== "revolute") return invalid(`URDF 需要独立的旋转关节 ${name}（revolute）`);
     const { min, max, reason } = joint.range;
     if (min === null || max === null) return invalid(`J${i + 1} 未取得有效限位，${reason}`);
+    ranges.push({ axis: i, lower: min, upper: max });
+  }
+  return { ranges, error: "" };
+}
+
+/** Absence of a test axis means the full six-axis gravity motion, independent of the fit mask. */
+export function buildWideRange(urdf: string, axis?: number): WideRange {
+  if (axis !== undefined && !ARM_JOINT_NAMES[axis]) return invalid("测试轴无效");
+  const model = armLimits(urdf);
+  if (model.error) return invalid(model.error);
+  const ranges: Interval[] = [];
+  for (const { axis: i, lower: min, upper: max } of model.ranges) {
     if (axis !== undefined && axis !== i) continue;
     const margin = .05 * (max - min);
     const lower = Math.max(min + margin, axis === undefined ? gravityLower[i] : min + .01);
@@ -33,6 +43,50 @@ export function buildWideRange(urdf: string, axis?: number): WideRange {
   }
   const preview = ranges.map(({ lower, upper }) => `${microrad(lower)}:${microrad(upper)}`).join(",");
   return { ranges, preview, error: "" };
+}
+
+export type SweepPlan = Interval & {
+  start: number;
+  startUrad: number;
+  direction: "negative" | "positive" | "centered";
+};
+type SmallSweep = { plan?: SweepPlan; error: string; suggestMiddle?: boolean };
+
+function sweepDirection(start: number, min: number, max: number) {
+  if (start < min || start > max) return;
+  const negative = start - .12 >= min;
+  const positive = start + .12 <= max;
+  return negative && positive ? "centered" : negative ? "negative" : positive ? "positive" : undefined;
+}
+
+// Mirror friction_direction in the stack. Only the Bridge generates trajectory knots.
+export function smallSweep(limits: ReturnType<typeof armLimits>, axis: number, positions?: readonly number[]): SmallSweep {
+  const joint = limits.ranges[axis];
+  if (!joint) return { error: limits.error || "测试轴无效" };
+  if (positions?.length !== 6 || !positions.every(Number.isFinite)) return { error: "等待新鲜的六轴实测位置" };
+  const start = positions[axis], startUrad = microrad(start);
+  const min = joint.lower + .01, max = joint.upper - .01;
+  if (!Number.isSafeInteger(startUrad) || min <= joint.lower || max >= joint.upper || max - min < .12) {
+    return { error: "关节限位无法容纳小行程，请核对 URDF" };
+  }
+  const direction = sweepDirection(start, min, max);
+  if (!direction) return {
+    error: start < min || start > max ? "实测起点须距两端限位各至少 0.01 rad" : "两侧均不足以往返 0.12 rad",
+    suggestMiddle: max - min >= .24,
+  };
+  if (direction !== "centered" && sweepDirection(startUrad / 1e6, min, max) !== direction) {
+    return { error: "起点处于行程分界，请在区间内停稳后重新确认" };
+  }
+  return { error: "", plan: {
+    axis, direction, start, startUrad,
+    lower: direction === "positive" ? start : start - .12,
+    upper: direction === "negative" ? start : start + .12,
+  } };
+}
+
+export function matchesSweep(confirmed: SweepPlan, current?: SweepPlan) {
+  return current?.axis === confirmed.axis && current.direction === confirmed.direction &&
+    Math.abs(current.start - confirmed.startUrad / 1e6) <= .003 + 1e-12;
 }
 
 export function wideStartIssue(ranges: WideRange["ranges"], positions?: readonly number[]): string {

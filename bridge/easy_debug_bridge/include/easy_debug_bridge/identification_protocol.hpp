@@ -17,23 +17,26 @@ constexpr bool has_wide_identification = true;
 constexpr bool has_wide_identification = false;
 #endif
 
+// Signed, canonical integer microradians, exactly representable in the WebView.
+inline bool read_preview_urad(const char *&cursor, const char *end, int64_t &value) {
+  constexpr int64_t max_exact = 9007199254740991LL;
+  const auto parsed = std::from_chars(cursor, end, value);
+  if (parsed.ec != std::errc{} || value < -max_exact || value > max_exact ||
+      std::string_view(cursor, parsed.ptr - cursor) != std::to_string(value)) return false;
+  cursor = parsed.ptr;
+  return true;
+}
+
 // Preview values are compared for equality only. They never become motion targets.
 // The stack recomputes the allowed endpoints from its own model and limits.
 inline bool valid_range_preview(std::string_view text, size_t axes) {
-  constexpr int64_t max_exact = 9007199254740991LL;
   if (!axes || text.empty() || text.size() > axes * 36) return false;
   const char *cursor = text.data(), *end = cursor + text.size();
-  const auto number = [&](int64_t &value) {
-    const auto parsed = std::from_chars(cursor, end, value);
-    if (parsed.ec != std::errc{} || value < -max_exact || value > max_exact ||
-        std::string_view(cursor, parsed.ptr - cursor) != std::to_string(value)) return false;
-    cursor = parsed.ptr;
-    return true;
-  };
   for (size_t i = 0; i < axes; ++i) {
     int64_t low, high;
     if ((i && (cursor == end || *cursor++ != ',')) ||
-        !number(low) || cursor == end || *cursor++ != ':' || !number(high) || low >= high)
+        !read_preview_urad(cursor, end, low) || cursor == end || *cursor++ != ':' ||
+        !read_preview_urad(cursor, end, high) || low >= high)
       return false;
   }
   return cursor == end;

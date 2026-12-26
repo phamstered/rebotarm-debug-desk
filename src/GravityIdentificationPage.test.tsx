@@ -362,6 +362,82 @@ describe("wide identification plans", () => {
   const wideCheck = () => screen.getByRole("checkbox", { name: "大行程确认" });
   const sweepCheck = () => screen.getByRole("checkbox", { name: /已核对轴号/ });
 
+  const homeModel = rangeModel.replaceAll('lower="-2" upper="2"', 'lower="-3.14" upper="0"');
+  function homeFrame(api: ReturnType<typeof fixture>, sec: number, q: number) {
+    api.emit({ op: "topic_message", topic: "/stm32/joint_states", data: {
+      name: ARM_JOINT_NAMES, position: [0, q, -.01, 0, 0, 0], velocity: Array(6).fill(0),
+      effort: Array(6).fill(0), header: { stamp: { sec, nanosec: 0 } },
+    } });
+  }
+
+  it.each([[-.01, "negative", "向负方向往返"], [-3.12, "positive", "向正方向往返"]] as const)(
+    "binds the confirmed single-sided sweep to %s and freezes its preview", async (q, direction, label) => {
+      const api = fixture();
+      render(<GravityIdentificationPage bridge={api.bridge} connected sweepSupported directionSupported urdf={homeModel} />);
+      click("摩擦力辨识");
+      homeFrame(api, 101, q);
+      await refreshPosition();
+      expect(screen.getByText(label)).toBeVisible();
+      expect(button("启动 J2 自动往返")).toBeDisabled();
+      fireEvent.click(sweepCheck());
+      homeFrame(api, 102, q + (q > -1 ? -.001 : .001));
+      await refreshPosition();
+      click("启动 J2 自动往返");
+      expect(api.request.mock.calls.at(-1)![0]).toEqual({
+        op: "trajectory_command", command_id: expect.any(String), confirmation: "ARMED",
+        friction_joint: "joint2", friction_direction: direction, friction_start_urad: Math.round(q * 1e6),
+      });
+      homeFrame(api, 103, -.2);
+      await refreshPosition();
+      expect(screen.getByText(label)).toBeVisible();
+      expect(button("中止自动往返")).toBeEnabled();
+    });
+
+  it("blocks an unsupported or out-of-range start and offers the manual midpoint without moving", async () => {
+    const api = fixture();
+    const props = { bridge: api.bridge, connected: true, sweepSupported: true, urdf: homeModel };
+    const view = render(<GravityIdentificationPage {...props} />);
+    click("摩擦力辨识");
+    homeFrame(api, 10, -.03);
+    await refreshPosition();
+    expect(sweepCheck()).toBeDisabled();
+    expect(screen.getByText(/单侧往返需要更新/)).toBeVisible();
+    expect(screen.getByText(/姿态库 → 关节中点/)).toBeVisible();
+    view.rerender(<GravityIdentificationPage {...props} directionSupported />);
+    fireEvent.click(sweepCheck());
+    homeFrame(api, 11, -.034);
+    await refreshPosition();
+    expect(sweepCheck()).not.toBeChecked();
+    homeFrame(api, 12, 0);
+    await refreshPosition();
+    expect(sweepCheck()).toBeDisabled();
+    expect(screen.getByText(/距两端限位/)).toBeVisible();
+    view.rerender(<GravityIdentificationPage {...props} directionSupported urdf="" />);
+    expect(sweepCheck()).toBeDisabled();
+    expect(api.request.mock.calls.every(([m]) => m.op === "gravity_id_status")).toBe(true);
+  });
+
+  it("uses the latest frame before sending, even before the preview refreshes", async () => {
+    const api = fixture();
+    render(<GravityIdentificationPage bridge={api.bridge} connected sweepSupported directionSupported urdf={homeModel} />);
+    click("摩擦力辨识");
+    homeFrame(api, 10, -.129);
+    await refreshPosition();
+    fireEvent.click(sweepCheck());
+    homeFrame(api, 11, -.131);
+    click("启动 J2 自动往返");
+    expect(api.request.mock.calls.every(([m]) => m.op === "gravity_id_status")).toBe(true);
+    expect(sweepCheck()).not.toBeChecked();
+    await refreshPosition();
+    expect(screen.getByText("双侧往返")).toBeVisible();
+    fireEvent.click(sweepCheck());
+    click("启动 J2 自动往返");
+    expect(api.request.mock.calls.at(-1)![0]).toEqual({
+      op: "trajectory_command", command_id: expect.any(String), confirmation: "ARMED", friction_joint: "joint2",
+    });
+    await refreshPosition();
+  });
+
   it("requires a supported native connection and revokes both friction confirmations on edits or import", async () => {
     const { bridge, sample, request, emit } = fixture();
     const props = { bridge, connected: true, urdf: rangeModel, sweepSupported: true };
