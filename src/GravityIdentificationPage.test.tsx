@@ -134,7 +134,7 @@ describe("identification workspace", () => {
     expect(screen.getByText(/已核验停止/)).toBeVisible();
     expect(request.mock.calls.filter(([m]) => m.op === "trajectory_command")).toHaveLength(1);
   });
-  it("keeps the sweep locked until a matching target and fits only recorded feedback", async () => {
+  it.each(["target_observed", "jtc_succeeded"])("fits only recorded feedback after a matching %s result", async evidence => {
     mock.native = true;
     const { bridge, sample, emit, request } = fixture();
     render(<GravityIdentificationPage bridge={bridge} connected sweepSupported />);
@@ -145,12 +145,12 @@ describe("identification workspace", () => {
     fireEvent.click(arm);
     click("启动 J2 自动往返");
     const id = request.mock.calls.at(-1)![0].command_id;
-    await screen.findByText(/轨迹已发布/);
+    await screen.findByText(/轨迹请求已提交/);
     for (let i = 204; i < 408; i++) sample(i);
     const event = { op: "trajectory_task_state", command_id: id, terminal: true, task_phase: "succeeded" };
     emit({ ...event, evidence: "published" });
     expect(button("导出参数报告")).toBeDisabled();
-    emit({ ...event, evidence: "target_observed" });
+    emit({ ...event, evidence });
     expect(button("导出参数报告")).toBeEnabled();
     expect(within(screen.getAllByRole("row")[2]).getByText("已拟合")).toBeVisible();
     expect(screen.getByRole("heading", { name: /逐轴结果.*1 \/ 6/ })).toBeVisible();
@@ -250,31 +250,79 @@ describe("identification operation transitions", () => {
     fireEvent.click(abort);
     expect(abort).toBeDisabled();
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    expect(status()).toHaveTextContent("等待停稳核验");
+    expect(status()).toHaveTextContent("等待中止结果");
     expect(mock.invoke).toHaveBeenCalledTimes(2);
     await act(async () => resolve({ op: "trajectory_command_ack", command_id, accepted: true }));
-    expect(status()).toHaveTextContent("等待停稳核验");
-    expect(button("等待停稳核验")).toBeDisabled();
+    expect(status()).toHaveTextContent("等待中止结果");
+    expect(button("等待中止结果")).toBeDisabled();
     emit({ op: "trajectory_task_state", command_id, task_phase: "canceled", terminal: true, evidence: "hold_observed" });
     expect(status()).toHaveTextContent("已核验停止");
     expect(confirmation()).not.toBeChecked();
     expect(button("启动 J2 自动往返")).toBeDisabled();
   });
 
-  it("reflects a Bridge-initiated stop before a terminal and discards the interrupted samples", async () => {
+  it.each([
+    ["failed", "jtc_aborted", "JTC 中止了轨迹", "error_code=-5 终点误差超限"],
+    ["failed", "not_published", "轨迹未执行", "JTC 拒绝目标"],
+    ["canceled", "jtc_canceled", "JTC 已取消轨迹", "用户请求取消"],
+    ["canceled", "hold_observed", "驱动处于保持状态", "轨迹所属窗口续租超时"],
+    ["canceled", "output_disabled", "输出已关闭", "已收到 DISABLE"],
+  ])("discards a sweep and explains %s/%s even if the result precedes the ACK", async (task_phase, evidence, label, message) => {
+    const { request, sample, emit } = await ready();
+    let resolve!: (m: BridgeEnvelope) => void;
+    request.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+    fireEvent.click(confirmation());
+    click("启动 J2 自动往返");
+    const command_id = request.mock.calls.at(-1)![0].command_id;
+    sample(1);
+    emit({ op: "trajectory_task_state", command_id, terminal: true, task_phase, evidence, message });
+    await act(async () => resolve({ op: "trajectory_command_ack", command_id, accepted: true }));
+    expect(status()).toHaveTextContent(label);
+    expect(status()).toHaveTextContent(message);
+    expect(status()).toHaveTextContent("本轮未采用");
+    expect(button("导出样本")).toBeDisabled();
+    expect(button("自动重力任务")).toBeEnabled();
+  });
+
+  it.each(["target_observed", "jtc_succeeded"])("discards interrupted samples even when %s arrives after a remote stop", async evidence => {
     const { sample, emit, request } = await ready();
     fireEvent.click(confirmation());
     click("启动 J2 自动往返");
     await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-    expect(screen.getByText(/轨迹已发布/)).toBeVisible();
+    expect(screen.getByText(/轨迹请求已提交/)).toBeVisible();
     const command_id = request.mock.calls.at(-1)![0].command_id;
     sample(1);
     emit({ op: "trajectory_task_state", command_id, task_phase: "stopping", terminal: false });
     expect(status()).toHaveTextContent("远端已进入停止流程");
-    expect(button("等待停稳核验")).toBeDisabled();
-    emit({ op: "trajectory_task_state", command_id, task_phase: "succeeded", terminal: true, evidence: "target_observed" });
+    expect(button("等待中止结果")).toBeDisabled();
+    emit({ op: "trajectory_task_state", command_id, task_phase: "succeeded", terminal: true, evidence });
     expect(button("导出样本")).toBeDisabled();
     expect(status()).toHaveTextContent("未采用本次样本");
+  });
+
+  it("recovers an aborted JTC goal by ID after a missed terminal without replaying or fitting", async () => {
+    const { request, sample, emit } = await ready();
+    fireEvent.click(confirmation());
+    click("启动 J2 自动往返");
+    const command_id = request.mock.calls.at(-1)![0].command_id;
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    sample(1);
+    emit({ op: "trajectory_task_state", command_id, task_phase: "stopping", terminal: false, message: "等待 JTC 停止" });
+    expect(status()).toHaveTextContent("等待 JTC 停止");
+    const result = { op: "trajectory_task_state", command_id, terminal: true, task_phase: "failed",
+      evidence: "jtc_aborted", message: "error_code=-5 终点误差超限" };
+    request.mockImplementationOnce(async m => ({ ...m, known: true, terminal: true, busy: false, task_phase: "succeeded", result }))
+      .mockImplementationOnce(async m => ({ ...m, known: true, terminal: true, busy: false, task_phase: "failed", result }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(button("自动重力任务")).toBeDisabled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1100); });
+    expect(status()).toHaveTextContent("JTC 中止了轨迹");
+    expect(status()).toHaveTextContent(result.message);
+    expect(button("导出样本")).toBeDisabled();
+    expect(button("自动重力任务")).toBeEnabled();
+    expect(request.mock.calls.map(([m]) => m.op)).toEqual([
+      "gravity_id_status", "trajectory_command", "trajectory_task_status", "trajectory_task_status",
+    ]);
   });
 
   it("rejects late replies, a stale cancel snapshot and same-ID events after changing robot", async () => {

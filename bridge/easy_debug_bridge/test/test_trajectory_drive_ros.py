@@ -15,6 +15,10 @@ import uuid
 
 from ament_index_python.packages import get_package_prefix
 import rclpy
+from rclpy.action import ActionClient
+from builtin_interfaces.msg import Duration
+from control_msgs.action import FollowJointTrajectory
+from trajectory_msgs.msg import JointTrajectoryPoint
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
@@ -24,8 +28,7 @@ from std_srvs.srv import Trigger
 from controller_manager_msgs.msg import ControllerState
 from microros_stm32h723_bridge.msg import MotorControlStatus, JointCommand
 from test_gripper_motion_ros import MockRobot, WebSocket, wait_for, ARM, GRIPPER
-from test_trajectory_task_ros import Robot as DirectRobot
-from trajectory_msgs.msg import JointTrajectory
+from test_trajectory_task_ros import DirectJTC, Robot as DirectRobot
 from moveit_msgs.action import ExecuteTrajectory
 
 
@@ -82,8 +85,15 @@ class DriveRobot(MockRobot):
         self.create_service(Trigger, '/microros_stm32h723_hardware/hold', self.hold,
                             callback_group=self.drive_group)
         self.create_subscription(JointCommand, '/stm32/joint_commands', self.command, qos_profile_sensor_data)
-        self.create_subscription(JointTrajectory, '/arm_trajectory_controller/joint_trajectory',
-                                 lambda message: DirectRobot.trajectory(self, message), 10)
+        self.arm = DirectJTC(self, 'arm', self.jtcs[0])
+
+    def start_direct(self):
+        # MoveIt tests publish action status manually. For the direct cases only
+        # the ActionServer should own the controller's status publisher.
+        for node, publisher in zip(self.jtcs, self.status_pubs):
+            node.destroy_publisher(publisher)
+        self.direct_feedback = True
+        self.arm.start()
 
     def publish(self):
         # The direct fixture publishes fresh, stationary measured and desired
@@ -220,6 +230,7 @@ def main(binary):
                 except OSError:
                     return None
             ws = wait_for(connect)
+            assert ws.request('hello')['trajectory_action_supported'] is True
             info = lambda: ws.request('position_motion_observe')
             def ready(mode):
                 def check():
@@ -443,38 +454,70 @@ def main(binary):
             interrupt('POS_VEL', 'control_failed')
             interrupt('MIT', 'legacy')
 
-            # Direct JTC cancellation/lease loss must HOLD, never DISABLE.
+            # Ordinary JTC cancellation is goal-scoped. A failed cancellation
+            # or lost lease still requires protective HOLD, never DISABLE.
+            robot.start_direct()
             robot.configure_mode('POS_VEL')
-            robot.direct_feedback = True
             ready('POS_VEL')
             def direct(duration=10.):
                 command = str(uuid.uuid4())
                 start = [robot.positions[name] for name in ARM]
                 goal = list(start); goal[0] -= .01
-                answer = ws.request('trajectory_command', command_id=command,
+                answer = ws.request('trajectory_command', command_id=command, result_protocol='jtc_action_v1',
                     topic='/arm_trajectory_controller/joint_trajectory', joint_names=ARM,
                     trajectory_points=[dict(positions=start, velocities=[0.]*6, time_from_start=.1),
                                        dict(positions=goal, velocities=[0.]*6, time_from_start=duration)])
                 assert answer.get('accepted'), answer
                 return command
-            command = direct()
-            robot.motor_enabled = False
-            ws.request('trajectory_cancel', command_id=command)
-            wait_for(lambda: robot.holds > 0)
-            time.sleep(1.1)  # HOLD request without a new MCU readback is not proof.
-            assert not ws.request('trajectory_task_status', command_id=command)['terminal']
-            robot.motor_enabled = True
-            def held():
+            def finished():
                 value = ws.request('trajectory_task_status', command_id=command)
                 return value if value['terminal'] else None
-            result = wait_for(held)
+
+            holds = robot.holds
+            command = direct()
+            wait_for(lambda: len(robot.trajectories) == 1)
+            robot.feedback_speed = .08
+            time.sleep(.2)
+            assert ws.request('trajectory_cancel', command_id=command)['accepted']
+            wait_for(lambda: robot.arm.cancels)
+            assert robot.arm.cancels == [robot.arm.executing[-1]]
+            time.sleep(.4)
+            assert not finished(), 'CANCELED without physical standstill must retain the lock'
+            robot.feedback_speed = 0.
+            result = wait_for(finished)
+            assert result['result']['evidence'] == 'jtc_canceled', result
+            assert robot.holds == holds and not robot.disables and not robot.runtime['hold_for_switch']
+
+            # An aborted JTC result is a failure even at rest, never a success.
+            robot.arm.abort = True
+            command = direct()
+            result = wait_for(finished)
+            assert result['result']['task_phase'] == 'failed', result
+            assert result['result']['evidence'] == 'jtc_aborted', result
+            assert 'mock JTC goal tolerance' in result['result']['message'], result
+            assert robot.holds == holds and not robot.disables
+            robot.arm.abort = False
+
+            # A missing cancellation result forces fallback. A HOLD request
+            # without a new MCU readback cannot release the task.
+            robot.arm.delay_cancel = True
+            command = direct()
+            wait_for(lambda: len(robot.trajectories) == 3)
+            robot.motor_enabled = False
+            assert ws.request('trajectory_cancel', command_id=command)['accepted']
+            wait_for(lambda: robot.holds > holds)
+            robot.arm.delay_cancel = False
+            time.sleep(1.1)
+            assert not finished()
+            robot.motor_enabled = True
+            result = wait_for(finished)
             assert result['result']['evidence'] == 'hold_observed', result
             assert not robot.disables
             robot.configure_mode('MIT')
             ready('MIT')
             command = direct()
             # No heartbeat: the Bridge's own five-second lease expires.
-            result = wait_for(held, timeout=12)
+            result = wait_for(finished, timeout=12)
             assert result['result']['evidence'] == 'hold_observed', result
             assert not robot.disables
             # Explicit user DISABLE remains authoritative and can close a
@@ -482,9 +525,10 @@ def main(binary):
             robot.configure_mode('MIT')
             ready('MIT')
             command = direct(duration=1.2)
+            wait_for(lambda: len(robot.trajectories) == 5)
             stopped = ws.request('joint_command', mode=3)
             assert stopped.get('op') == 'joint_command_ack', stopped
-            result = wait_for(held)
+            result = wait_for(finished)
             assert result['result']['evidence'] == 'output_disabled', result
             assert robot.disables > 0
             robot.configure_mode('MIT')
@@ -496,7 +540,8 @@ def main(binary):
             assert capability is installed, (capability, installed)
             if installed:
                 def sweep(**changes):
-                    args = dict(command_id=str(uuid.uuid4()), confirmation='ARMED', friction_joint='joint2')
+                    args = dict(command_id=str(uuid.uuid4()), confirmation='ARMED', friction_joint='joint2',
+                                result_protocol='jtc_action_v1')
                     args.update(changes)
                     return ws.request('trajectory_command', **args)
 
@@ -518,11 +563,51 @@ def main(binary):
                 assert {p.velocities[1] for p in path.points} == {0., .08, -.08, .16, -.16}
                 assert all(p.positions[k] == robot.positions[ARM[k]]
                            for p in path.points for k in (0, 2, 3, 4, 5))
+                holds = robot.holds
+                disables = robot.disables
                 assert ws.request('trajectory_cancel', command_id=command)['accepted']
-                assert wait_for(held, timeout=22)['result']['evidence'] == 'hold_observed'
-                print('PASS friction sweep admission, 25-point MIT trajectory and verified HOLD', flush=True)
-                robot.configure_mode('MIT')
+                assert wait_for(finished)['result']['evidence'] == 'jtc_canceled'
+                assert robot.holds == holds and robot.disables == disables
+                assert not robot.runtime['hold_for_switch']
+                print('PASS friction sweep admission, 25-point MIT action and verified cancellation', flush=True)
                 ready('MIT')
+            # A second client owns a stationary goal on the same mock server.
+            # Delay the Bridge's goal response until after its user cancel ACK.
+            # A broadcast cancellation would incorrectly cancel both goals.
+            peer = ActionClient(robot, FollowJointTrajectory, robot.arm.prefix + 'follow_joint_trajectory')
+            assert peer.wait_for_server(timeout_sec=5)
+            stationary = FollowJointTrajectory.Goal()
+            stationary.trajectory.joint_names = ARM
+            stationary.trajectory.points = [JointTrajectoryPoint(
+                positions=[robot.positions[name] for name in ARM], velocities=[0.] * 6,
+                time_from_start=Duration(sec=20))]
+            submitted = peer.send_goal_async(stationary)
+            wait_for(submitted.done)
+            peer_goal = submitted.result()
+            assert peer_goal.accepted
+            peer_result = peer_goal.get_result_async()
+            peer_id = bytes(peer_goal.goal_id.uuid)
+            wait_for(lambda: robot.arm.executing[-1] == peer_id)
+            count, cancels = len(robot.arm.requests), len(robot.arm.cancels)
+            holds, disables = robot.holds, robot.disables
+            robot.arm.allow_response.clear()
+            try:
+                command = direct()
+                wait_for(lambda: len(robot.arm.requests) == count + 1)
+                assert ws.request('trajectory_cancel', command_id=command)['accepted']
+                assert not finished() and robot.arm.executing[-1] == peer_id
+            finally:
+                robot.arm.allow_response.set()
+            result = wait_for(finished)
+            assert result['result']['evidence'] == 'jtc_canceled', result
+            assert robot.arm.executing[-1] != peer_id and not peer_result.done()
+            assert robot.arm.cancels[cancels:] == [robot.arm.executing[-1]]
+            assert robot.holds == holds and robot.disables == disables
+            peer_goal.cancel_goal_async()
+            wait_for(peer_result.done)
+            assert peer_result.result().status == GoalStatus.STATUS_CANCELED
+            print('PASS cancel during delayed goal acceptance preserved the other goal', flush=True)
+            robot.arm.verify(ARM)
             robot.destroy_service(robot.drive_service)
             wait_for(lambda: not info()['trajectory_drive']['fresh'])
             status = info()['trajectory_drive']
@@ -539,6 +624,7 @@ def main(binary):
                 process.kill(); process.wait()
             log.seek(0)
             print(log.read()[-14000:])
+            robot.arm.shutdown = True
             executor.shutdown()
             for node in robot.jtcs:
                 node.destroy_node()

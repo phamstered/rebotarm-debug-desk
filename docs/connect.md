@@ -84,6 +84,8 @@ JointState topic: /stm32/joint_states
 - **不一致**时可选 **升级** 或 **跳过**。安装版默认使用[随应用提供的部署脚本和 Bridge 源码](./deploy-bridge)，按当前 SSH Profile 同步、构建并重启 Bridge。底部 Terminal 的 `Deploy` 来源显示进度和错误。升级不会烧录 STM32，也不会同步 ros2-stack 工作区。
 - **缺少 build id**：工具栏提示「无法确认版本」，不强制升级。
 
+使用直接轨迹或摩擦自动往返时，请按[桌面和 Bridge 的配套顺序](./deploy-bridge#trajectory-upgrade)升级。跳过升级会保留旧 Bridge 的执行方式。若旧桌面连接了新 Bridge，直接轨迹会在下发前被拒绝。
+
 期望 build id 变更时在仓库根执行 `npm run generate:bridge-build-id` 并提交生成文件。
 
 ## 会话建立后的验证

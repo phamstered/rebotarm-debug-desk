@@ -44,7 +44,7 @@ Manager 自建的机器人 TF 使用独立的只读关节反馈转发，不依�
 | **ROS 2** | Humble graph · Topics / Controllers / `package://` · URDF |
 | **固件** | micro-ROS Agent · STM32 · 电机（JointCommand / HardwareStatus） |
 
-数据流概要：Topics / HardwareStatus / JointState **入站** → App；`joint_command` / `trajectory_command` **出站** → ROS（含 ACK）；断开时若电机命令流在运行，先请求 **DISABLE**。
+Topics、HardwareStatus 和 JointState 经 Bridge 进入桌面。桌面通过 `joint_command` 发送电机命令，断开时若电机命令流仍在运行，先请求 **DISABLE**。直接轨迹（含摩擦自动往返）通过 `trajectory_command` 提交。Bridge 调用已激活的关节轨迹控制器（JTC）提供的 `FollowJointTrajectory` Action，任务结果以对应目标的回执为准。详见[轨迹协议](docs/protocol.md#direct-jtc)。
 
 安装版由 Rust 原生会话持有 Bridge WebSocket；WebView 通过有界二进制拉取接收预览，并通过独立请求通道取得 ACK。连接与消费者代次会阻止旧会话数据进入新连接。八个功能页面可拆出独立窗口，复用同一连接、订阅和任务协调；完整范围与实际验证边界见 [多窗口实现记录](docs/multiwindow-implementation.md)。
 
@@ -111,7 +111,7 @@ npm run install:mac
 
 会先构建 release 版 **Robot Console.app**，再原子安装到 `/Applications/Robot Console.app`；更新失败时恢复旧版本。仅需生成安装包时可运行 `npm run tauri build`。
 
-安装版自带部署脚本和配套的 Bridge 源码。连接页「升级 Bridge」无需保留构建时的项目目录，Mac 上仍需有 Node.js、`ssh` 和 `rsync`。如果提示内置部署资源缺失，请重新安装完整的 `Robot Console.app`。详见 [Bridge 部署](docs/deploy-bridge.md)。
+安装版自带部署脚本和配套的 Bridge 源码。连接页「升级 Bridge」无需保留构建时的项目目录，Mac 上仍需有 Node.js、`ssh` 和 `rsync`。如果提示内置部署资源缺失，请重新安装完整的 `Robot Console.app`。使用直接轨迹或摩擦自动往返时，先更新桌面，再升级并重启 Bridge。核对[版本配套与部署顺序](docs/deploy-bridge.md#trajectory-upgrade)。
 
 从 Finder/Dock 启动时，应用依次查找 `NODE_BINARY`、应用 PATH、`/opt/homebrew/bin/node` 和 `/usr/local/bin/node`，并在部署进度中显示实际路径。`NODE_BINARY` 无效时直接报错。仅通过 shell 初始化的版本管理器可在启动应用时提供 `NODE_BINARY` 绝对路径，应用不会执行 shell 启动文件。
 

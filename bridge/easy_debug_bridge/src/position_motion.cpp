@@ -1,5 +1,6 @@
 #include "easy_debug_bridge/position_motion.hpp"
 #include "moveit_cancel.hpp"
+#include "direct_jtc_action.hpp"
 #include "easy_debug_bridge/trajectory_drive_registry.hpp"
 #include "easy_debug_bridge/trajectory_task_protocol.hpp"
 #include "easy_debug_bridge/direct_trajectory_validation.hpp"
@@ -183,7 +184,9 @@ struct PositionMotion::Impl {
   std::string direct_model_signature, direct_last_phase, direct_drive_identity;
   bool direct_gripper{false};
   Clock::time_point direct_hold_requested{}, direct_dispatch_sample{};
-  rclcpp::Publisher<trajectory_msgs::msg::JointTrajectory>::SharedPtr arm_trajectory, gripper_trajectory;
+  DirectJtcAction::Client::SharedPtr arm_jtc, gripper_jtc;
+  DirectJtcAction direct_action;
+  bool direct_protection_logged{false};
   std::atomic<int64_t> rgb_stopped_until{0};
   Clock::time_point rgb_stopped_since{}, rgb_stopped_sample{};
   rclcpp_action::Client<Group>::SharedPtr action;
@@ -230,8 +233,8 @@ struct PositionMotion::Impl {
         cancel_monitor(n, registry->callback_group(), controller, gripper_controller),
         controller_registry(std::move(registry)), drive_registry(std::move(drive)) {
     callback_group = controller_registry->callback_group();
-    arm_trajectory=node.create_publisher<trajectory_msgs::msg::JointTrajectory>("/"+controller+"/joint_trajectory",rclcpp::QoS(10));
-    gripper_trajectory=node.create_publisher<trajectory_msgs::msg::JointTrajectory>("/"+gripper_controller+"/joint_trajectory",rclcpp::QoS(10));
+    arm_jtc=DirectJtcAction::client(node,callback_group,controller);
+    gripper_jtc=DirectJtcAction::client(node,callback_group,gripper_controller);
     action = rclcpp_action::create_client<Group>(node.get_node_base_interface(), node.get_node_graph_interface(),
         node.get_node_logging_interface(), node.get_node_waitables_interface(), "/move_action", callback_group);
     execute_action = rclcpp_action::create_client<Execute>(node.get_node_base_interface(), node.get_node_graph_interface(),
@@ -1238,6 +1241,12 @@ struct PositionMotion::Impl {
   static int64_t source_stamp(const builtin_interfaces::msg::Time &stamp) {
     return static_cast<int64_t>(stamp.sec)*1000000000LL+stamp.nanosec;
   }
+  bool direct_sources_current(const State &feedback) const {
+    const auto now=node.now().nanoseconds();
+    return TrajectoryTaskCore::valid_source(source_stamp(feedback.header.stamp),now,false) &&
+      TrajectoryTaskCore::valid_source(source_stamp(joints.header.stamp),now,true) &&
+      TrajectoryTaskCore::valid_source(source_stamp(hardware.header.stamp),now,true);
+  }
   bool direct_friction{false};
   void require_friction_feedback() const {
     if (!drive_registry->snapshot().verified_arm_mit())
@@ -1272,12 +1281,8 @@ struct PositionMotion::Impl {
     }
     command.joint_names=checked_model.joint_names;
     const auto &feedback=gripper ? gripper_state : state;
-    const auto ros_now=node.now().nanoseconds();
-    for (const auto &stamp:{feedback.header.stamp,joints.header.stamp,hardware.header.stamp}) {
-      const auto ns=source_stamp(stamp);
-      if (ns<=0 || ns>ros_now || ros_now-ns>=1000000000LL)
-        throw std::runtime_error("直接轨迹源时间戳缺失、超前或已过期");
-    }
+    if (!direct_sources_current(feedback))
+      throw std::runtime_error("直接轨迹源时间戳缺失、超前或已过期");
     const auto drive = drive_registry->snapshot();
     const auto drive_error = drive.error(gripper ? 0x40 : 0x3f);
     if (!drive_error.empty()) throw std::runtime_error(drive_error);
@@ -1293,9 +1298,14 @@ struct PositionMotion::Impl {
     // Only the independent raw STM32 preflight measurement gets the arm margin.
     validate_direct_trajectory(command,checked_model,measured(checked_model),
         measured(checked_model,true),vmax,amax,DirectSeed::RawMeasurement);
-    auto publisher=gripper ? gripper_trajectory : arm_trajectory;
-    if (!publisher->get_subscription_count()) throw std::runtime_error("轨迹控制器订阅不可用");
-    trajectory_msgs::msg::JointTrajectory message;
+    // The wire topic is a legacy selector, never a user-supplied Action name.
+    const auto &client=gripper ? gripper_jtc : arm_jtc;
+    if (!node.count_subscribers(command.topic)) throw std::runtime_error("轨迹控制器订阅不可用");
+    if (!client->action_server_is_ready()) throw std::runtime_error("JTC FollowJointTrajectory Action 服务器不可用");
+    // Zero start stamp, empty tolerances: the active controller owns timing
+    // and uses its configured path, goal and goal-time tolerances.
+    DirectJtcAction::Follow::Goal goal;
+    auto &message=goal.trajectory;
     message.joint_names=command.joint_names;
     for (const auto &point:command.points) {
       trajectory_msgs::msg::JointTrajectoryPoint out;out.positions=point.positions;out.velocities=point.velocities;
@@ -1303,37 +1313,33 @@ struct PositionMotion::Impl {
       out.time_from_start.sec=ns/1000000000LL;out.time_from_start.nanosec=ns%1000000000LL;
       message.points.push_back(std::move(out));
     }
-    std::vector<TrajectoryTaskCore::Limits> tolerances(command.joint_names.size(),{gripper ? .001 : .01,gripper ? .001 : .02});
-    direct.reserve(r.owner,id,command,tolerances,clock_snapshot().generation,Clock::now(),drive.drive.have && drive.drive.runtime.managed);
-    direct_hold_requested={};
+    const std::vector<double> stop_velocity(command.joint_names.size(),gripper ? .001 : .02);
+    direct.reserve(r.owner,id,command,stop_velocity,clock_snapshot().generation,Clock::now(),drive.drive.have && drive.drive.runtime.managed);
+    direct_hold_requested={};direct_protection_logged=false;
     direct_model=checked_model;direct_calibration=gripper_calibration;direct_model_signature=model_signature;
     direct_drive_identity=drive.identity();
     direct_friction = friction;
-    direct_gripper=gripper;direct_send=r.send;direct_last_phase.clear();in_direct.store(true);
+    direct_gripper=gripper;direct_send=r.send;direct_last_phase="running";in_direct.store(true);
     try {
       // DISABLE / disconnect / cancel revokes queued starts under this same
       // mutex. It cannot overtake this publication and leave a delayed start.
       std::lock_guard<std::mutex> lock(queue_mutex);
       if (!r.revoked || r.revoked->load()) throw std::runtime_error("直接轨迹已在发布前撤销");
-      // A nonzero publication stamp lets transport/update latency shorten
-      // the seed-to-first-point interval in JTC. Zero starts at consumption.
-      // Keep a separate publication clock baseline for terminal correlation.
       const auto final_drive = drive_registry->snapshot();
       const auto final_reason = final_drive.error(gripper ? 0x40 : 0x3f);
       if (!final_reason.empty() || final_drive.identity() != direct_drive_identity)
         throw std::runtime_error(final_reason.empty() ? "发布前轨迹驱动会话改变" : final_reason);
-      message.header.stamp.sec=0;message.header.stamp.nanosec=0;
       direct.sending(id,node.now().nanoseconds(),Clock::now());
       direct_dispatch_sample=joints_at;
-      publisher->publish(message);
+      direct_action.submit(client,goal);
     } catch (...) {
-      if (direct.active() && direct.active()->sent) direct.cancel(id);
+      if (direct.active() && direct.active()->sent) direct.protect("JTC 目标发送结果未知");
       throw;
     }
     r.send("{\"op\":\"trajectory_command_ack\",\"request_id\":"+quote(r.data.get<std::string>("request_id",""))+
       ",\"command_id\":"+quote(id)+",\"accepted\":true}");
     r.send(trajectory_task_event(id,"running",false));
-    log(r.owner,id,"trajectory_published","直接 JTC 已发布，等待独立反馈确认；topic="+command.topic);
+    log(r.owner,id,"trajectory_submitted","已提交 JTC 目标，等待执行结果 /"+(gripper ? gripper_controller : controller)+"/follow_joint_trajectory");
   }
   void direct_query(const Request &r) {
     const auto id=trajectory_control_id(r.data);
@@ -1344,7 +1350,7 @@ struct PositionMotion::Impl {
       const bool renewed=direct.renew(r.owner,id,Clock::now());
       r.send(prefix+",\"renewed\":"+(renewed ? "true}" : "false}"));
     } else if (op=="trajectory_cancel") {
-      const bool accepted=direct.cancel(id);
+      const bool accepted=direct.cancel(id,Clock::now());
       r.send(prefix+",\"accepted\":"+(accepted ? "true}" : "false}"));
     } else {
       const auto result=direct.result(id);const bool active=direct.matches(id);
@@ -1356,9 +1362,12 @@ struct PositionMotion::Impl {
   }
   void direct_tick() {
     if (!direct.busy()) {in_direct.store(false);return;}
-    const auto at=Clock::now();direct.tick(at);
+    const auto at=Clock::now();
     auto &task=*direct.active();
-    if (!task.stopping) {
+    const auto &feedback=direct_gripper ? gripper_state : state;
+    direct_action.poll(direct);
+    direct.tick(at);
+    if (!task.protective && task.goal!=TrajectoryTaskCore::Goal::Rejected) {
       auto reason=readiness(poll_arm_check(),false,false);
       if (reason.empty() && direct_gripper) reason=gripper_readiness(false,false);
       if (direct_friction && reason.empty()) {
@@ -1367,9 +1376,16 @@ struct PositionMotion::Impl {
       }
       if (drive_registry->snapshot().identity()!=direct_drive_identity) reason="直接轨迹期间驱动会话发生变化";
       if (model_signature!=direct_model_signature) reason="直接轨迹期间模型发生变化";
-      if (!reason.empty()) {direct.cancel(task.id);log(task.owner,task.id,"trajectory_stopping",reason,"warn");}
+      if (reason.empty() && !direct_sources_current(feedback)) reason="直接轨迹源时间戳缺失、超前或已过期";
+      if (!reason.empty()) direct.protect(reason);
     }
-    const auto &feedback=direct_gripper ? gripper_state : state;
+    if (task.protective) {
+      direct_action.poll(direct);
+      if (!direct_protection_logged) {
+        log(task.owner,task.id,"trajectory_stopping",task.message,"warn");
+        direct_protection_logged=true;
+      }
+    }
     const auto received=direct_gripper ? gripper_state_at : state_at;
     if (direct.disable_due(at)) {
       try {
@@ -1378,18 +1394,16 @@ struct PositionMotion::Impl {
       } catch (const std::exception &e) {log(task.owner,task.id,"trajectory_disable",e.what(),"error");}
     }
     const auto drive = drive_registry->snapshot();
-    if (task.stopping && task.hold_on_stop &&
+    if (task.protective && task.hold_on_stop &&
         (direct_hold_requested == Clock::time_point{} || at - direct_hold_requested >= std::chrono::seconds(1))) {
       drive_registry->request_hold(direct_drive_identity); direct_hold_requested = at;
       log(task.owner,task.id,"trajectory_hold","请求 plugin 中断轨迹并保持；等待独立反馈核验","warn");
     }
     TrajectoryTaskCore::Feedback f;
+    f.other_axes_stopped=!direct_gripper;
     f.hold_confirmed = drive.identity() == direct_drive_identity && drive.holding();
     const auto sync=clock_snapshot();f.ros_now=node.now().nanoseconds();f.clock_valid=sync.healthy();f.clock_epoch=sync.generation;
     f.reference={source_stamp(feedback.header.stamp),received,feedback.joint_names,feedback.desired.positions,feedback.desired.velocities};
-    const auto &elapsed=feedback.desired.time_from_start;
-    if (elapsed.sec>=0 && elapsed.nanosec<1000000000U)
-      f.reference.trajectory_elapsed_ns=static_cast<int64_t>(elapsed.sec)*1000000000LL+elapsed.nanosec;
     f.actual={source_stamp(feedback.header.stamp),received,feedback.joint_names,feedback.actual.positions,feedback.actual.velocities};
     f.status_stamp=source_stamp(hardware.header.stamp);f.status_received=hardware_at;f.mode=hardware.mode;f.sequence=hardware.last_command_sequence;
     try {
@@ -1397,13 +1411,13 @@ struct PositionMotion::Impl {
         measured(direct_model,false,&direct_calibration),measured(direct_model,true,&direct_calibration)};
       // A gripper-only task cannot release the shared arm slot while the arm
       // is moving. Missing/malformed feedback remains nonterminal.
-      if (direct_gripper && !motion_stopped(arm_motion_joints(),ordered_arm_values(joints.name,joints.velocity))) f.joint.velocities.clear();
+      if (direct_gripper) f.other_axes_stopped=motion_stopped(arm_motion_joints(),ordered_arm_values(joints.name,joints.velocity));
     } catch (...) {}
     if (const auto result=direct.observe(f,at)) {
-      in_direct.store(false);direct_send(trajectory_task_event(*result));
-      log(0,result->id,"trajectory_terminal",result->phase+" evidence="+result->evidence);
+      direct_action.reset();in_direct.store(false);direct_send(trajectory_task_event(*result));
+      log(0,result->id,"trajectory_terminal",result->phase+" evidence="+result->evidence+" "+result->message);
     } else if (direct.active()->phase!=direct_last_phase) {
-      direct_last_phase=direct.active()->phase;direct_send(trajectory_task_event(direct.active()->id,direct_last_phase,false));
+      direct_last_phase=direct.active()->phase;direct_send(trajectory_task_event(direct.active()->id,direct_last_phase,false,"",direct.active()->message));
     }
   }
   void process(const Request &r) {

@@ -46,6 +46,7 @@ def fixture(binary, robot, *params):
         wide = '#define REBOTARM_HAS_WIDE_IDENTIFICATION 1' in source
         directional = '#define REBOTARM_HAS_DIRECTIONAL_FRICTION 1' in source
         hello = ws.request('hello')
+        assert hello['trajectory_action_supported'] is True
         assert hello['wide_identification_supported'] is wide
         assert hello['friction_direction_supported'] is (directional and hello['friction_sweep_supported'])
         yield ws, wide, directional
@@ -58,6 +59,8 @@ def fixture(binary, robot, *params):
         except subprocess.TimeoutExpired:
             child.kill()
             child.wait()
+        if isinstance(robot, DriveRobot):
+            robot.arm.shutdown = True
         executor.shutdown()
         for node in reversed(nodes):
             node.destroy_node()
@@ -118,8 +121,12 @@ def gravity(binary):
 
 def friction(binary, directional=False):
     robot = DriveRobot()
-    robot.direct_feedback = True
+    robot.start_direct()
     if directional:
+        # Reproduce a healthy STM32 timestamp slightly ahead of Jetson.
+        # Controller and JSB stamps stay on Jetson time.
+        robot.raw_lead_ns = 6_000_000
+        robot.timer.timer_period_ns = 4_000_000
         # The mock arm's URDF limits are [-1, 1]. This pose rules out a centered sweep.
         robot.positions['joint2'] = .96
     with fixture(binary, robot, '-p', 'status_topic:=/stm32/status') as (ws, has_wide, has_direction):
@@ -130,8 +137,10 @@ def friction(binary, directional=False):
         wait_for(ready, timeout=20)
         wide = dict(range_confirmation='URDF_90', range_preview='-900000:900000')
 
-        def submit(**changes):
+        def submit(result_protocol='jtc_action_v1', **changes):
             fields = dict(command_id=str(uuid.uuid4()), confirmation='ARMED', friction_joint='joint2')
+            if result_protocol is not None:
+                fields['result_protocol'] = result_protocol
             fields.update(changes)
             return ws.request('trajectory_command', **fields)
 
@@ -147,11 +156,16 @@ def friction(binary, directional=False):
             invalid_options = [dict(range_preview=wide['range_preview']), dict(wide, trajectory_points=[]),
                                dict(wide, range_preview='-900000:900001'), dict(wide, confirmation='')]
             supported = has_wide
+        for protocol in (None, 'future_protocol'):
+            old = submit(result_protocol=protocol, **options)
+            assert old['accepted'] is False and old['evidence'] == 'not_published', old
+            retained = ws.request('trajectory_task_status', command_id=old['command_id'])['result']
+            assert retained['task_phase'] == 'failed' and retained['evidence'] == 'not_published', retained
         for invalid in invalid_options:
             assert submit(**invalid)['evidence'] == 'not_published', invalid
         if not supported:
             assert submit(**options)['evidence'] == 'not_published'
-        assert not robot.trajectories
+        assert not robot.trajectories and not robot.arm.requests and not robot.arm.topic_messages
         if not supported:
             return
         reply = submit(**options)
@@ -174,13 +188,33 @@ def friction(binary, directional=False):
         expected = 15.1 if directional else 94.7
         assert math.isclose(duration.sec + duration.nanosec * 1e-9, expected)
         command = reply['command_id']
-        assert ws.request('trajectory_cancel', command_id=command)['accepted']
+        if directional:
+            # Exercise the full 15.1 s action at the measured near-limit start.
+            # No plugin HOLD should occur, even beyond the old 1 s watchdog.
+            started = time.monotonic()
+            while True:
+                status = ws.request('trajectory_task_status', command_id=command)
+                if status['terminal']:
+                    assert status['result']['evidence'] == 'jtc_succeeded', status
+                    break
+                assert time.monotonic() - started < expected + 5, status
+                assert not robot.holds and not robot.disables
+                ws.request('trajectory_heartbeat', command_id=command)
+                time.sleep(.4)
+            assert time.monotonic() - started >= expected - .5
+            assert not robot.arm.cancels
+        else:
+            assert ws.request('trajectory_cancel', command_id=command)['accepted']
 
-        def held():
-            status = ws.request('trajectory_task_status', command_id=command)
-            return status['result'] if status['terminal'] else None
-        assert wait_for(held)['evidence'] == 'hold_observed'
-        print(f'PASS friction preview mismatch rejection, {expected}s JTC path and verified HOLD', flush=True)
+            def canceled():
+                status = ws.request('trajectory_task_status', command_id=command)
+                return status['result'] if status['terminal'] else None
+            assert wait_for(canceled)['evidence'] == 'jtc_canceled'
+            assert robot.arm.cancels == [robot.arm.executing[0]]
+        robot.arm.verify(ARM)
+        assert len(robot.arm.requests) == len(robot.trajectories) == 1
+        assert not robot.holds and not robot.disables and not robot.runtime['hold_for_switch']
+        print(f'PASS friction preview validation and {expected}s JTC Action without plugin HOLD', flush=True)
 
 
 if __name__ == '__main__':

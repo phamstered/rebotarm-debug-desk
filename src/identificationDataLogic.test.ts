@@ -60,6 +60,19 @@ describe("identification data exchange", () => {
     }
     expect(() => parseSamples(encodeSamples([a]).replace("joint1", "joint7"))).toThrow();
   });
+  it.each([
+    ["succeeded", "jtc_succeeded"], ["canceled", "jtc_canceled"], ["failed", "jtc_aborted"],
+    ["failed", "not_published"], ["canceled", "output_disabled"],
+  ])("requires both %s and %s on the matching terminal", (task_phase, evidence) => {
+    const result = { op: "trajectory_task_state", terminal: true, command_id: "s", task_phase, evidence };
+    expect(sweepOutcome(result, "s")).toBe(task_phase);
+    for (const other of ["succeeded", "failed", "canceled"].filter(phase => phase !== task_phase)) {
+      expect(sweepOutcome({ ...result, task_phase: other }, "s")).toBeUndefined();
+    }
+    expect(sweepOutcome(result, "different")).toBeUndefined();
+    expect(sweepOutcome({ ...result, terminal: false }, "s")).toBeUndefined();
+    expect(sweepOutcome({ ...result, op: "trajectory_command_ack", accepted: true }, "s")).toBeUndefined();
+  });
   it("requires a terminal paired with its exact proof and identifier", () => {
     const done = { op: "trajectory_task_state", terminal: true, command_id: "s", task_phase: "succeeded", evidence: "target_observed" };
     expect(sweepOutcome(done, "s")).toBe("succeeded");

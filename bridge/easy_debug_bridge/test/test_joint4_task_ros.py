@@ -221,7 +221,9 @@ def main(binary):
             assert observer.request('joint4_cancel', command_id=id_)['accepted'] is False
             assert client.request('position_move', command_id='conflict', target=[0.] * 6)['op'] == 'error'
             if hello.get('trajectory_task_supported'):
-                rejected = observer.request('trajectory_command', command_id='conflict-direct')
+                assert hello['trajectory_action_supported'] is True
+                rejected = observer.request('trajectory_command', command_id='conflict-direct',
+                                            result_protocol='jtc_action_v1')
                 assert rejected['accepted'] is False and rejected['evidence'] == 'not_published', rejected
                 assert observer.request('trajectory_task_status', command_id='conflict-direct')['terminal'] is True
             time.sleep(.15)  # allow the new controller status to follow Begin's response

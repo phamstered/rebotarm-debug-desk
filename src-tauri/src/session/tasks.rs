@@ -1,7 +1,7 @@
 //! Native ownership for Bridge's leased Position/Pick and Motor tasks. Request admission,
 //! the writer's final permission check, and page migration share one lock.
 //! Controller switches and leased direct trajectories share admission. Direct
-//! trajectory terminals require explicit verifier evidence, never a publish ACK.
+//! trajectories need a correlated terminal result to release ownership.
 use super::{command_queue::SendPermit, windows::WindowToken};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -287,7 +287,7 @@ impl Tasks {
         let task = inner.task.as_mut().filter(|task| task.snapshot.id == id
             && task.snapshot.kind == Kind::Trajectory && task.snapshot.command_id == command_id)
             .ok_or("直接轨迹任务已改变，请刷新状态")?;
-        stop(task, "已请求取消直接轨迹，等待停止证据");
+        stop(task, "已请求取消直接轨迹，等待原任务结果");
         Ok(())
     }
 
@@ -843,6 +843,9 @@ impl Tasks {
         }
         super::identification::validate(op, message)?;
         if op == "trajectory_command" {
+            if message.get("result_protocol").is_some() {
+                return Err("直接轨迹结果协议由原生会话协商，页面不能指定".into());
+            }
             if message.get("friction_joint").is_some() {
                 let axis = message["friction_joint"].as_str().unwrap_or("");
                 if owner.window.label != "page-gravity" || message["confirmation"] != "ARMED"
@@ -1397,7 +1400,11 @@ impl Tasks {
         }
         if matches!(task.snapshot.kind, Kind::Trajectory | Kind::Joint4) && message["task_phase"] == "stopping" && !stopped(task) {
             task.snapshot.phase = Phase::Stopping;
-            task.snapshot.message = "Bridge 正在停止任务，等待终态证据".into();
+            task.snapshot.message = message["message"]
+                .as_str()
+                .filter(|text| task.snapshot.kind == Kind::Trajectory && !text.is_empty())
+                .unwrap_or("Bridge 正在停止任务，等待终态证据")
+                .into();
             return;
         }
         if message["motion_phase"] == "stop_failed" || message["pick_phase"] == "stop_failed" {

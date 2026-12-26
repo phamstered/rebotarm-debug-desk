@@ -4,6 +4,7 @@
 An aged nonzero header reproduces first-segment compression. A zero header
 preserves the intended interval, and controller elapsed time identifies the
 consumed trajectory rather than the previous stationary reference.
+The same real JTC must report success and goal-scoped cancellation over Action.
 """
 import os, tempfile, subprocess, threading, time, json
 from pathlib import Path
@@ -11,10 +12,45 @@ assert os.environ['ROS_DOMAIN_ID']=='224'
 assert os.environ['ROS_LOCALHOST_ONLY']=='1'
 import rclpy
 from rclpy.node import Node
+from rclpy.action import ActionClient
+from action_msgs.msg import GoalStatus
+from control_msgs.action import FollowJointTrajectory
 from rclpy.executors import SingleThreadedExecutor
 from trajectory_msgs.msg import JointTrajectory, JointTrajectoryPoint
 from control_msgs.msg import JointTrajectoryControllerState
 from builtin_interfaces.msg import Duration
+
+def await_reply(future, timeout=5):
+    ready = threading.Event()
+    future.add_done_callback(lambda _: ready.set())
+    assert ready.wait(timeout), 'timed out waiting for a JTC Action reply'
+    return future.result()
+
+
+def check_action(client, states):
+    assert client.wait_for_server(timeout_sec=5)
+    for cancel in (False, True):
+        start = states[-1].actual.positions[0]
+        target = start + .002
+        goal = FollowJointTrajectory.Goal()
+        goal.trajectory.joint_names = ['probe_joint']
+        goal.trajectory.points = [
+            JointTrajectoryPoint(positions=[target], velocities=[0.], time_from_start=Duration(sec=3 if cancel else 1))]
+        handle = await_reply(client.send_goal_async(goal))
+        assert handle.accepted
+        result = handle.get_result_async()
+        if cancel:
+            time.sleep(.2)
+            response = await_reply(handle.cancel_goal_async())
+            assert [i.goal_id for i in response.goals_canceling] == [handle.goal_id], response
+            reply = await_reply(result)
+            assert reply.status == GoalStatus.STATUS_CANCELED, reply
+        else:
+            reply = await_reply(result)
+            assert reply.status == GoalStatus.STATUS_SUCCEEDED, reply
+            assert reply.result.error_code == FollowJointTrajectory.Result.SUCCESSFUL, reply
+    print('PASS real JTC FollowJointTrajectory success and goal-scoped cancellation', flush=True)
+
 
 urdf='''<robot name="delay_probe"><link name="base"/><link name="tip"/><joint name="probe_joint" type="prismatic"><parent link="base"/><child link="tip"/><axis xyz="1 0 0"/><limit lower="-1" upper="1" effort="1" velocity="1"/></joint><ros2_control name="probe_fake" type="system"><hardware><plugin>mock_components/GenericSystem</plugin></hardware><joint name="probe_joint"><command_interface name="position"/><command_interface name="velocity"/><state_interface name="position"><param name="initial_value">0.0</param></state_interface><state_interface name="velocity"/></joint></ros2_control></robot>'''
 rclpy.init(); node=Node('isolated_delay_probe')
@@ -22,6 +58,7 @@ executor=SingleThreadedExecutor(); executor.add_node(node)
 states=[]
 sub=node.create_subscription(JointTrajectoryControllerState,'/probe_controller/controller_state',lambda m:states.append(m),100)
 pub=node.create_publisher(JointTrajectory,'/probe_controller/joint_trajectory',10)
+client=ActionClient(node, FollowJointTrajectory, '/probe_controller/follow_joint_trajectory')
 thread=threading.Thread(target=executor.spin,daemon=True); thread.start()
 process=None
 with tempfile.TemporaryDirectory(prefix='260-jtc-delay-') as tmp:
@@ -70,6 +107,7 @@ with tempfile.TemporaryDirectory(prefix='260-jtc-delay-') as tmp:
         assert results[2]['peak_v'] <= .0165 and results[2]['peak_a'] <= .33, results
         assert results[1]['peak_v'] > results[2]['peak_v'] * 2., results
         assert results[1]['peak_a'] > results[2]['peak_a'] * 5., results
+        check_action(client, states)
         from ament_index_python.packages import get_package_share_directory
         import xml.etree.ElementTree as ET
         version = ET.parse(Path(get_package_share_directory('joint_trajectory_controller')) / 'package.xml').findtext('version')

@@ -191,6 +191,13 @@ export type RosbagPlayStatus = {
   message: string;
 };
 
+/** Only these phase/evidence pairs can finish a direct JTC task. Keep legacy Bridge results for recovery. */
+export const trajectoryTerminalEvidence = {
+  succeeded: ["jtc_succeeded", "target_observed"],
+  canceled: ["jtc_canceled", "hold_observed", "output_disabled"],
+  failed: ["jtc_aborted", "not_published"],
+} as const;
+
 export type TrajectoryPoint = {
   positions: number[];
   velocities?: number[];
@@ -441,6 +448,8 @@ export type BridgeEnvelope = {
   motion_observation_supported?: boolean;
   gravity_task_supported?: boolean;
   trajectory_task_supported?: boolean;
+  /** Native transport negotiates the result protocol after validating the page request. */
+  trajectory_action_supported?: boolean;
   friction_sweep_supported?: boolean;
   friction_direction_supported?: boolean;
   wide_identification_supported?: boolean;

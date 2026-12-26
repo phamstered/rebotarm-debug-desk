@@ -120,7 +120,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       if (!owns()) return;
       if (task?.kind !== "trajectory" || task.command_id !== run.id) throw new Error("原生任务尚未匹配");
       await invoke("native_trajectory_cancel", { id: task.id, commandId: run.id });
-      if (owns()) show(run, "awaiting_stop", reason + "，已请求停止，等待原任务停稳证据");
+      if (owns()) show(run, "awaiting_stop", reason + "，已请求中止，等待原任务结果");
     } catch (error) {
       if (!owns()) return;
       run.retryAt = performance.now() + 450;
@@ -131,17 +131,23 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
   function receive(run: Capture, message: BridgeEnvelope) {
     if (!run.id || message.command_id !== run.id || session.current !== run) return;
     const outcome = sweepOutcome(message, run.id);
-    if (outcome === "failed") finish(run, "轨迹未发布" + (message.message ? "，" + message.message : ""), true);
-    else if (outcome === "canceled" || (outcome === "succeeded" && run.interrupted)) {
-      finish(run, `已核验停止，未采用本次样本（${run.interrupted || "自动往返取消"}）`, true);
+    if (outcome === "failed") {
+      const reason = message.evidence === "jtc_aborted" ? "JTC 中止了轨迹" : "轨迹未执行";
+      finish(run, message.message ? `${reason}，${message.message}` : reason, true);
+    } else if (outcome === "canceled") {
+      const reason = message.evidence === "jtc_canceled" ? "JTC 已取消轨迹" :
+        message.evidence === "hold_observed" ? "已核验停止，驱动处于保持状态" : "已核验停止，输出已关闭";
+      const detail = message.message || run.interrupted;
+      finish(run, `${reason}，未采用本次样本` + (detail ? `（${detail}）` : ""), true);
     } else if (outcome === "succeeded") {
-      if (check.current || !run.samples.length || !latest.current || performance.now() - latest.current.at > 500) {
-        finish(run, "已核验停止，" + (check.current || "缺少有效反馈") + "，未采用本次样本", true);
-      } else finish(run, "已回到起点并核验停稳，已按实测速度配对");
+      const problem = run.interrupted || check.current ||
+        (!run.samples.length || !latest.current || performance.now() - latest.current.at > 500 ? "缺少有效反馈" : "");
+      if (problem) finish(run, `轨迹已完成，${problem}，未采用本次样本`, true);
+      else finish(run, "JTC 已完成往返，已按实测速度配对");
     } else if (message.op === "trajectory_task_state" && message.terminal === false &&
         (message.task_phase === "stopping" || message.task_phase === "uncertain")) {
       run.interrupted ||= "远端停止";
-      show(run, "awaiting_stop", "远端已进入停止流程，等待原任务停稳证据");
+      show(run, "awaiting_stop", message.message || "远端已进入停止流程，等待原任务结果");
     }
   }
 
@@ -312,7 +318,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
     };
     session.current = run;
     modelXml.current = urdf;
-    show(run, run.phase, run.id ? "等待 Jetson 核验并发布轨迹" : "正在记录实测反馈，停止后拟合");
+    show(run, run.phase, run.id ? "等待 Jetson 核验并提交轨迹" : "正在记录实测反馈，停止后拟合");
     if (!run.id) return;
     void bridge.request({
       op: "trajectory_command", command_id: run.id, friction_joint: axis, confirmation: "ARMED",
@@ -325,7 +331,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
         receive(run, reply);
         if (session.current !== run || run.interrupted) return;
         if (reply.op === "trajectory_command_ack" && reply.accepted === true && reply.command_id === run.id) {
-          show(run, "running", "轨迹已发布，等待往返完成与停稳证据");
+          show(run, "running", "轨迹请求已提交，等待 JTC 执行结果");
         } else void cancel("未收到匹配的轨迹回执");
       }).catch(error => {
         if (turn === epoch.current && session.current === run && !run.interrupted) void cancel(`受理结果未知，${String(error)}`);
