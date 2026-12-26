@@ -695,6 +695,57 @@ int main() {
     assert(rejected([&] { validate_position_target({0, 0, 0, 0, 0, 2}, model); }));
     assert(rejected([&] { validate_position_target({0, 0, 0, 0, 0, NAN}, model); }));
     validate_position_target(model.home, model);
+    // The measured start can be just outside the URDF range. Caller inputs
+    // and explicit targets must not inherit this allowance.
+    const PositionMotionModel arm{{-2.8,-3.14,-3.14,-1.87,-1.57,-3.14}, {2.8,0,0,1.57,1.57,3.14}, {}};
+    const std::vector<double> startup{0,.00438690185546875,.00133514404296875,0,0,0};
+    const std::vector<double> later{0,.00133514404296875,-.00553131103515625,0,0,0};
+    auto normalized = later;
+    normalized[1] = 0;
+    assert(bounded_motion_start(later, arm) == normalized);
+    assert(bounded_motion_start(normalized, arm) == normalized);
+    for (size_t i = 0; i < arm.joint_names.size(); ++i) {
+      for (const double sign : {-1., 1.}) {
+        const double bound = sign < 0 ? arm.lower[i] : arm.upper[i];
+        auto measurement = normalized;
+        measurement[i] = bound + sign * .01;
+        assert(bounded_motion_start(measurement, arm)[i] == bound);
+        assert(rejected([&] { validate_position_target(measurement, arm); }));
+        measurement[i] = std::nextafter(measurement[i], sign * INFINITY);
+        assert(rejected([&] { bounded_motion_start(measurement, arm); }));
+      }
+    }
+    assert(rejected([&] { bounded_motion_start({0,0}, arm); }));
+    assert(rejected([&] { bounded_motion_start({0,NAN,0,0,0,0}, arm); }));
+    assert(rejected([&] { bounded_motion_start({0,0,INFINITY,0,0,0}, arm); }));
+    auto malformed = arm;
+    malformed.upper[1] = NAN;
+    assert(rejected([&] { bounded_motion_start(startup, malformed); }));
+    malformed.upper[1] = -4.;
+    assert(rejected([&] { bounded_motion_start(startup, malformed); }));
+    malformed.lower.pop_back();
+    assert(rejected([&] { bounded_motion_start(startup, malformed); }));
+    const auto held = edited_motion_target(startup, {{"joint1", .1}}, arm);
+    assert((held == std::vector<double>{.1,0,0,0,0,0}));
+    assert(startup[1] > 0 && startup[2] > 0);
+    assert(joint_rotation_target(startup, "joint1", .1, arm) == held);
+    assert(combined_joint_target(startup, {{"joint1", .1}}, arm) == held);
+    assert(rejected([&] { joint_rotation_target(startup, "joint2", .0001, arm); }));
+    assert(rejected([&] { combined_joint_target(startup, {{"joint2", .0001}}, arm); }));
+    assert(rejected([&] { stretch_motion({{startup, {}, {}, {}, 0}, {held, {}, {}, {}, 1000000000}},
+                                         1., arm); }));
+    const std::vector<double> zero(6, 0.);
+    std::vector<TimedMotionPoint> inward{
+      {bounded_motion_start(startup, arm), zero, {}, {}, 0},
+      {{0,-.1,-.1,0,0,0}, zero, {}, {}, 1000000000}};
+    assert(stretch_motion(inward, 1., arm).size() == 2);
+    inward.front().velocities[1] = .01;  // Legal knots, outward cubic at the upper stop.
+    assert(rejected([&] { stretch_motion(inward, 1., arm); }));
+    assert(rejected([&] { validate_position_target(startup, arm); }));
+    assert(rejected([&] { edited_motion_target(startup, {{"joint2", .0001}}, arm); }));
+    assert(rejected([&] { edited_motion_target({0,.010001,0,0,0,0}, {{"joint2", -.1}}, arm); }));
+    assert(rejected([&] { edited_motion_target({0,0,0,0,0,0,.0501}, {{"joint1", .1}},
+        gripper_motion_model(arm, {-.008612826752, .004282757541, 0, .05}, true)); }));
     assert(position_target_reached(model.home, model.home, model.home));
     assert(!position_target_reached(model.home, {0, 0, 0, 0, 0, .03}, model.home));
     assert(!position_target_reached(model.home, model.home, {0, 0, 0, 0, 0, .1}));

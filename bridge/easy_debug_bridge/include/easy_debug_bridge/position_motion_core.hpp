@@ -69,13 +69,41 @@ struct PositionMotionModel {
   std::vector<double> lower, upper, home;
   std::vector<std::string> joint_names = arm_motion_joints();
 };
-inline void validate_position_target(const std::vector<double> &values, const PositionMotionModel &model) {
+inline void validate_position_dimensions(const std::vector<double> &values, const PositionMotionModel &model) {
   if (values.empty() || values.size() != model.joint_names.size() || model.lower.size() != values.size() || model.upper.size() != values.size())
-    throw std::runtime_error("目标关节与模型维度不匹配");
+    throw std::runtime_error("关节位置与模型维度不匹配");
+}
+inline void validate_position_target(const std::vector<double> &values, const PositionMotionModel &model,
+                                     const char *label = "目标") {
+  validate_position_dimensions(values, model);
   for (size_t i = 0; i < values.size(); ++i) {
-    if (!std::isfinite(values[i]) || values[i] < model.lower[i] || values[i] > model.upper[i])
-      throw std::runtime_error("目标超过限位或不是有限值：" + model.joint_names[i]);
+    if (!std::isfinite(model.lower[i]) || !std::isfinite(model.upper[i]) || model.lower[i] >= model.upper[i] ||
+        !std::isfinite(values[i]) || values[i] < model.lower[i] || values[i] > model.upper[i])
+      throw std::runtime_error(std::string(label) + "超过限位或不是有限值：" + model.joint_names[i]);
   }
+}
+// Match TrajectoryDrive::initial_targets for revolute arm measurements only.
+// Never alter telemetry, a caller-supplied target or a returned trajectory.
+constexpr double arm_start_margin_rad = 0.01;
+inline std::vector<double> bounded_motion_start(std::vector<double> measured, const PositionMotionModel &model) {
+  validate_position_dimensions(measured, model);
+  const auto &arm = arm_motion_joints();
+  for (size_t i = 0; i < measured.size(); ++i) {
+    const auto &name = model.joint_names[i];
+    const double lo = model.lower[i], hi = model.upper[i];
+    if (!std::isfinite(lo) || !std::isfinite(hi) || lo >= hi)
+      throw std::runtime_error("关节模型限位无效：" + name);
+    const bool revolute = std::find(arm.begin(), arm.end(), name) != arm.end();
+    const double margin = revolute ? arm_start_margin_rad : 0.;
+    if (!std::isfinite(measured[i]) || measured[i] < lo - margin || measured[i] > hi + margin) {
+      std::ostringstream reason;
+      reason << "实测起点超出限位容差或不是有限值：" << name << " actual=" << std::setprecision(12)
+             << measured[i] << " limits=[" << lo << "," << hi << "] margin=" << margin;
+      throw std::runtime_error(reason.str());
+    }
+    measured[i] = std::clamp(measured[i], lo, hi);
+  }
+  return measured;
 }
 inline size_t arm_joint_index(const std::string &name) {
   const auto &names = arm_motion_joints();
@@ -87,8 +115,7 @@ inline size_t arm_joint_index(const std::string &name) {
 // client snapshot. MoveIt additionally constrains those joints along the path.
 inline std::vector<double> joint_rotation_target(const std::vector<double> &actual,
     const std::string &name, double position, const PositionMotionModel &model) {
-  validate_position_target(actual, model);
-  auto target = actual;
+  auto target = bounded_motion_start(actual, model);
   target[arm_joint_index(name)] = position;
   validate_position_target(target, model);
   return target;
