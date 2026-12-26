@@ -8,8 +8,6 @@ import RobotViewDataFlow from '../components/RobotViewDataFlow.vue'
 import MotorControlFlow from '../components/MotorControlFlow.vue'
 import TcpTrajectoryFlow from '../components/TcpTrajectoryFlow.vue'
 import ToolbarOverview from '../components/ToolbarOverview.vue'
-import GravityIdentificationWireframe from '../components/GravityIdentificationWireframe.vue'
-import GravityIdentificationFlow from '../components/GravityIdentificationFlow.vue'
 import './diagrams.css'
 
 export default {
@@ -23,7 +21,5 @@ export default {
     app.component('MotorControlFlow', MotorControlFlow)
     app.component('TcpTrajectoryFlow', TcpTrajectoryFlow)
     app.component('ToolbarOverview', ToolbarOverview)
-    app.component('GravityIdentificationWireframe', GravityIdentificationWireframe)
-    app.component('GravityIdentificationFlow', GravityIdentificationFlow)
   },
 } satisfies Theme

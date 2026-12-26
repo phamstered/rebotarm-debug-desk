@@ -67,6 +67,32 @@ mod tests {
     fn proof(phase: &str, evidence: &str) -> Value {
         json!({"op":"trajectory_task_state","command_id":"direct-1","terminal":true,"task_phase":phase,"evidence":evidence})
     }
+    #[test]
+    fn sweep_is_confirmed_single_axis_only_and_holds_a_real_trajectory_lease() {
+        let tasks = configured();
+        let now = Instant::now();
+        let submit = |label: &str, value: &Value| tasks.admit(owner(label, 1), value, now);
+        let mut sweep = request();
+        sweep["friction_joint"] = json!("joint2");
+        assert!(submit("page-gravity", &request()).is_err());
+        assert!(submit("page-gravity", &sweep).is_err());
+        sweep["confirmation"] = json!("ARMED");
+        assert!(submit("page-motion", &sweep).is_err());
+        for (field, value) in [("friction_joint",json!("joint7")), ("trajectory_points",json!([])), ("topic",json!("/other"))] {
+            let mut bad = sweep.clone();
+            bad[field] = value;
+            assert!(submit("page-gravity", &bad).is_err());
+        }
+        let admission = submit("page-gravity", &sweep).unwrap();
+        assert!(admission.permit.unwrap()());
+        assert!(tasks.migration("page-gravity").is_err());
+        assert!(submit("page-motion", &request()).is_err());
+        tasks.observe(1, &proof("succeeded", "published"));
+        assert!(tasks.snapshot().is_some());
+        tasks.observe(1, &proof("succeeded", "target_observed"));
+        assert!(tasks.snapshot().is_none());
+    }
+
     fn started() -> (Arc<Tasks>, u64, Instant) {
         let tasks = configured();
         let now = Instant::now();

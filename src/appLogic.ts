@@ -473,6 +473,6 @@ export function isRosGatedPage(page: string): page is RosGatedPage {
 export function rosGatedNavReason(page: RosGatedPage, rosReady: boolean): string {
   if (rosReady) return "";
   if (page === "monitor") return "需先收到 JointState（ROS 就绪）后才能打开 Monitor";
-  if (page === "gravity") return "需先收到 JointState（ROS 就绪）后才能打开重力辨识";
+  if (page === "gravity") return "需先收到 JointState（ROS 就绪）后才能打开重力与摩擦力辨识";
   return "需先收到 JointState（ROS 就绪）后才能打开电机控制";
 }

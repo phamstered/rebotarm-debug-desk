@@ -73,6 +73,7 @@ class Robot(MockRobot):
         joint.name = names
         joint.position = [self.positions[j] for j in ARM] + [(self.positions[GRIPPER] - OFFSET) / SCALE]
         joint.velocity = [0.] * 7
+        joint.effort = [0.] * 7
         self.joints_pub.publish(joint)
         broadcast = JointState()
         broadcast.header.stamp = stamp

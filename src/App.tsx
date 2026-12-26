@@ -408,6 +408,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   const [navExpanded, setNavExpanded] = useState(() => localStorage.getItem("robot-console-nav-expanded") !== "false");
   const [profile, setProfile] = useState(loadProfile);
   const handeyeSession = useHandeyeSession(profile);
+  const [offlineIdentification, setOfflineIdentification] = useState(false);
   const [manageHandeye, setManageHandeye] = useState(false);
   const [offlineWorkspace, setOfflineWorkspace] = useState(false);
   const offlineEntry = useRef(false);
@@ -918,6 +919,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         setBridgeHello({
           bridgeVersion: message.bridge_version,
           runtimeGateway: message.runtime_gateway,
+          frictionSweepSupported: message.friction_sweep_supported,
           bridgeBuildId: message.bridge_build_id,
           rosDistro: message.ros_distro,
           topicUnsubscribeSupported: message.topic_unsubscribe_supported,
@@ -1356,7 +1358,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       setEffectiveLocalPort(sharedProfile.localPort);
       setSshOk(true); setBridgeUp(true); setError("");
       setBridgeHello({ bridgeVersion: hello.bridge_version, bridgeBuildId: hello.bridge_build_id,
-        runtimeGateway: hello.runtime_gateway,
+        runtimeGateway: hello.runtime_gateway, frictionSweepSupported: hello.friction_sweep_supported,
         rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported,
         rgbdSubscriptionIdSupported: hello.rgbd_subscription_id_supported,
@@ -1861,7 +1863,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     await openNativeOffline("handeye");
   }
 
-  async function openNativeOffline(page: "handeye" | "motion", tab?: "positions" | "groups") {
+  async function openNativeOffline(page: "handeye" | "gravity" | "motion", tab?: "positions" | "groups") {
     if (offlineEntry.current || connectBusy) return;
     offlineEntry.current = true; setOpeningOffline(true); setError("");
     try {
@@ -1911,6 +1913,12 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     return <div className="terminal-host"><NativeOfflineWorkspace page={appPage} snapshot={workspace.snapshot} onSelect={setAppPage}
       onConnection={() => setOfflineWorkspace(false)} onError={setError} error={workspace.error || error}
       onDismissError={() => { workspace.dismissError(); setError(""); }} />{terminal}</div>;
+  }
+  if (!hostedPage && stage !== "connected" && offlineIdentification) {
+    return <div className="terminal-host">
+      <GravityIdentificationPage bridge={bridge} connected={false} onBack={() => setOfflineIdentification(false)} />
+      {terminal}
+    </div>;
   }
   if (!hostedPage && stage !== "connected" && manageHandeye) {
     return <div className="terminal-host"><main className="handeye-offline"><ActionButton onClick={() => setManageHandeye(false)}>返回连接</ActionButton><HandeyeCalibrationPage session={handeyeSession} profile={profile} bridge={bridge} connected={false} active={windowVisible} onMotion={() => { setManageHandeye(false); setManagePositions(true); }} /></main>{terminal}</div>;
@@ -1985,6 +1993,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
                 setOfflineWorkspace(true);
               }}>返回已打开页面</ActionButton>}
               <ActionButton type="button" className="ghost" disabled={connectBusy} onClick={() => void openOfflineMotion("positions")}>管理姿态库</ActionButton>
+              <ActionButton type="button" className="ghost" disabled={connectBusy} onClick={() => nativeMain ? void openNativeOffline("gravity") : setOfflineIdentification(true)}>重力与摩擦力辨识</ActionButton>
               <ActionButton type="button" className="ghost" disabled={connectBusy} onClick={() => void openOfflineHandeye()}>手眼标定 / 离线样本</ActionButton>
               <ActionButton type="button" className="ghost" disabled={connectBusy} onClick={() => void openOfflineMotion("groups")}>管理动作组</ActionButton>
             </div>
@@ -2170,7 +2179,20 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         <GravityIdentificationPage
           bridge={bridge}
           connected={stage === "connected"}
+          urdf={urdf}
+          topic={profile.jointStateTopic}
+          connectionKey={JSON.stringify([positionProfileKey, profile.identityFile, profile.remotePort, profile.rosDomainId,
+            profile.rosSetupScript, profile.commandTopic, profile.statusTopic, profile.jointStateTopic])}
+          liveBlocked={!rosReady ? "等待 JointState" : !liveUpdates ? "实时显示已暂停" :
+            rosbagPlayStatus?.playing ? "回放时禁止采样和运动" :
+            nativeDesktop() && !rosbagPlayStatus ? "等待回放状态核验" :
+            clockSync.state !== "synchronized" ? "等待反馈时钟同步" :
+            clockSync.source_topic !== profile.jointStateTopic ? "关节反馈与时钟诊断来源不一致" :
+            !hardwareStatus || hardwareStatus.fault_code !== 0 ? "硬件反馈缺失或有故障" :
+            !(performance.now() - messages[profile.statusTopic]?.lastAt < 500) ? "硬件反馈已过期" : ""}
+          sweepSupported={bridgeHello?.frictionSweepSupported === true}
           onSessionActiveChange={setGravitySessionActive}
+          onBusyChange={setPageBusy}
        />
       ) : appPage === "monitor" ? (
         <MonitorPage externalMessagesLogged

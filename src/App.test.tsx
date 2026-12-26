@@ -1214,7 +1214,7 @@ describe("App workflow", () => {
     expect(await screen.findByLabelText("ROS Topic Graph")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Joint4 Calibration" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "手眼标定" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "重力辨识" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "重力与摩擦力辨识" })).toBeVisible();
     expect(doubles.request).not.toHaveBeenCalledWith(expect.objectContaining({
       op: "subscribe", topic: "/joint4_calibration_controller/status",
     }));

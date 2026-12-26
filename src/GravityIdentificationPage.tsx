@@ -1,421 +1,210 @@
-import { OperationLogNotice } from "./OperationLogNotice";
-import { useTerminalMessage } from "./terminalLogLogic";
-import { ActionButton } from "./ActionButton";
-import { NativePageActions } from "./NativePageActions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BridgeClient } from "./bridge";
+import { GravityActionPanel } from "./GravityActionPanel";
+import { IdentificationPlot } from "./IdentificationPlot";
+import { NativePageActions } from "./NativePageActions";
+import { useTerminalMessage } from "./terminalLogLogic";
+import { buildGravityModel } from "./identificationGravityLogic";
+import { fitIdentification } from "./identificationFitLogic";
+import { ARM_JOINT_NAMES } from "./positionLogic";
+import { nativeDesktop } from "./nativeWorkspaceLogic";
 import {
-  FIRMWARE_SAFETY_NOTES,
-  JOINT_BIT_LABELS,
-  MODE_FULL_ARM_GRAVITY,
-  MODE_PAYLOAD_SUBMODE,
-  PAYLOAD_MODE_UI_HINT,
-  STACK_BRINGUP_NOTES,
-  buildGravityIdCancelPayload,
-  buildGravityIdSendGoalPayload,
-  canAbortGravityId,
-  canSendGravityIdGoal,
-  defaultGravityIdGoalForm,
-  faultCodeLabel,
-  isPayloadModeBlocked,
-  isSessionRunningPhase,
-  jointBitsFromMask,
-  jointMaskFromBits,
-  parseGravityIdFeedback,
-  parseGravityIdResult,
-  phaseLabel,
-  type GravityIdFeedback,
-  type GravityIdGoalForm,
-  type GravityIdResult,
-} from "./gravityIdentificationLogic";
-import type { BridgeEnvelope } from "./types";
+  MAX_BYTES, MAX_SAMPLES, encodeReport, encodeSamples, exampleSamples, parseSamples,
+  saveIdentificationFile, type IdentificationKind,
+} from "./identificationDataLogic";
+import { useIdentificationCapture } from "./useIdentificationCapture";
+import "./identification.css";
 
-function fmt(value: number | undefined, digits = 4) {
-  return value === undefined || !Number.isFinite(value) ? "—" : value.toFixed(digits);
-}
+type Props = {
+  bridge: BridgeClient;
+  connected: boolean;
+  urdf?: string;
+  topic?: string;
+  connectionKey?: string;
+  liveBlocked?: string;
+  sweepSupported?: boolean;
+  onBack?(): void;
+  onSessionActiveChange?(active: boolean): void;
+  onBusyChange?(reason: string): void;
+};
 
-function EffortRow({
-  label,
-  values,
-}: {
-  label: string;
-  values: number[];
-}) {
-  return (
-    <tr>
-      <th scope="row">{label}</th>
-      {JOINT_BIT_LABELS.map((name, index) => (
-        <td key={`${label}-${name}`}>{fmt(values[index], 3)}</td>
-      ))}
-    </tr>
-  );
-}
+const fmt = (value?: number) => value === undefined ? "—" : value.toFixed(4);
+const tabs = { gravity: "重力辨识", friction: "摩擦力辨识", action: "自动重力任务" } as const;
 
 export function GravityIdentificationPage({
-  bridge,
-  onSessionActiveChange,
-  connected = true,
-}: {
-  bridge: BridgeClient;
-  connected?: boolean;
-  onSessionActiveChange?(active: boolean): void;
-}) {
-  const [form, setForm] = useState<GravityIdGoalForm>(() => defaultGravityIdGoalForm());
+  bridge, connected, connectionKey, topic = "/stm32/joint_states", urdf = "", liveBlocked = "", sweepSupported,
+  onSessionActiveChange, onBusyChange, onBack,
+}: Props) {
+  const [tab, setTab] = useState<keyof typeof tabs>("gravity");
+  const [remote, setRemote] = useState(false);
+  const [axis, setAxis] = useState(1);
   const [armed, setArmed] = useState(false);
-  const [session, setSession] = useState<"idle" | "running" | "canceling">("idle");
-  const [feedback, setFeedback] = useState<GravityIdFeedback | null>(null);
-  const [result, setResult] = useState<GravityIdResult | null>(null);
-  const [statusText, setStatusText] = useState("idle");
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  useTerminalMessage("Gravity", feedback?.message);
-  const [busy, setBusy] = useState<"start" | "abort" | "">("");
-  const commandRef = useRef("");
-  const operationRef = useRef(0);
+  const [fileBusy, setFileBusy] = useState(false);
+  const file = useRef<HTMLInputElement>(null);
+  const generation = useRef(0);
+  const model = useMemo(() => {
+    if (!urdf) return { error: "等待带惯性数据的 URDF" };
+    try { return { solve: buildGravityModel(urdf) }; }
+    catch (error) { return { error: String(error) }; }
+  }, [urdf]);
+  const kind: IdentificationKind = tab === "friction" ? "friction" : "gravity";
+  const gravity = kind === "gravity";
+  const blocked = !connected ? "未连接，可导入样本离线分析" : liveBlocked || (remote ? "自动重力任务占用中" : "");
+  const capture = useIdentificationCapture({ bridge, connected, topic, blocked, urdf, connectionKey });
+  const { progress, dataset, notice, feedback, setNotice, setDataset } = capture;
+  const busy = !!progress || fileBusy;
+  const reason = blocked || feedback || (gravity ? model.error : "");
+  const autoReason = reason || (!nativeDesktop() ? "自动往返需使用原生桌面" :
+    !sweepSupported ? "请更新 ROS 2 控制栈和 Bridge，或检查运行模式" : "");
+  const fits = useMemo(() => dataset && fitIdentification(kind, dataset.samples), [kind, dataset]);
+  const fit = fits?.[axis];
+  const valid = fits?.filter(item => !item.error).length ?? 0;
+  const count = progress?.count ?? dataset?.samples.length ?? 0;
+  const duration = progress?.duration ?? (dataset ? dataset.samples.at(-1)!.timeS - dataset.samples[0].timeS : 0);
 
-  const jointBits = useMemo(() => jointBitsFromMask(form.jointMask), [form.jointMask]);
-  const phase = feedback?.phase;
-  const running = session === "running" || session === "canceling" ||
-    (phase !== undefined && isSessionRunningPhase(phase));
+  useTerminalMessage("Gravity", notice);
   useEffect(() => {
-    const operation = ++operationRef.current;
-    setBusy("");
-    if (!connected) {setArmed(false); return;}
-    let disposed=false;
-    void bridge.request({op:"gravity_id_status"}).then(message => {
-      if (disposed || operationRef.current!==operation || message.op!=="gravity_id_status") return;
-      if (message.busy===true && typeof message.command_id==="string" && message.command_id) {
-        commandRef.current=message.command_id;
-        setSession("canceling");
-        setStatusText(String(message.status || "等待停止确认"));
-        setNotice("已恢复原生任务状态；可 Abort，等待停止确认");
-      }
-    }).catch(() => undefined);
-    return () => {disposed=true;};
-  }, [connected, bridge]);
-  const startAllowed = connected && canSendGravityIdGoal(armed ? "ARMED" : "", session) && !busy;
-  const abortAllowed = canAbortGravityId(session) || running;
-
+    if (remote) setTab("action");
+  }, [remote]);
+  useEffect(() => { setArmed(false); }, [axis, tab, autoReason, dataset]);
+  useEffect(() => () => { ++generation.current; }, [connected, bridge, topic]);
   useEffect(() => {
-    onSessionActiveChange?.(running || Boolean(busy));
+    onSessionActiveChange?.(remote || !!progress?.id);
     return () => onSessionActiveChange?.(false);
-  }, [running, busy, onSessionActiveChange]);
-
+  }, [remote, progress?.id, onSessionActiveChange]);
   useEffect(() => {
-    const unsubscribe = bridge.onMessage((message: BridgeEnvelope) => {
-      if (message.op.startsWith("gravity_id_") && (!commandRef.current || message.command_id!==commandRef.current)) return;
-      if (message.op === "gravity_id_feedback") {
-        const parsed = parseGravityIdFeedback(message);
-        if (parsed) {
-          setFeedback(parsed);
-          // Feedback DONE/FAILED may precede firmware HOLD and disarm.
-          setSession(current => current==="canceling" ? current : "running");
-          setError("");
-        }
-        return;
-      }
-      if (message.op === "gravity_id_result") {
-        if (message.terminal!==true || !["succeeded","failed","canceled"].includes(message.task_phase ?? "")) return;
-        const parsed = parseGravityIdResult(message);
-        if (parsed) {
-          setResult(parsed);
-          commandRef.current="";
-          setFeedback(null); setSession("idle"); setStatusText(message.task_phase!);
-          setNotice(parsed.success ? (parsed.message || "辨识完成") : (parsed.message || "辨识失败"));
-          if (!parsed.success) setError(parsed.message || "GravityIdentification 失败");
-        }
-        return;
-      }
-      if (message.op === "gravity_id_status" && typeof message.message !== "string") {
-        const status = String((message as BridgeEnvelope & { status?: string }).status ?? "");
-        if (status) {
-          setStatusText(status);
-          if (status === "canceling" || status === "awaiting_stop") setSession("canceling");
-          else if (status === "executing" || status === "accepted") setSession("running");
-        }
-      }
-      if (message.op === "disconnected") {
-        operationRef.current++;
-        setArmed(false); setFeedback(null); setBusy("");
-        if (commandRef.current) {setSession("canceling");setStatusText("连接中断，停止未确认");}
-      }
+    onBusyChange?.(busy ? "辨识采样或文件操作中" : "");
+    return () => onBusyChange?.("");
+  }, [busy, onBusyChange]);
+
+  async function fileOperation(fn: (turn: number) => Promise<void>) {
+    if (busy) return;
+    const turn = ++generation.current;
+    setFileBusy(true);
+    try { await fn(turn); }
+    catch (error) { if (turn === generation.current) setNotice(String(error)); }
+    finally { setFileBusy(false); }
+  }
+  function load(input: File) {
+    void fileOperation(async turn => {
+      if (input.size > MAX_BYTES) throw new Error("样本文件超过 5 MiB");
+      const rows = parseSamples(await input.text());
+      if (turn !== generation.current) return;
+      setDataset({ source: "import", label: input.name, samples: rows });
+      setNotice("导入成功，仅供离线复核");
     });
-    return unsubscribe;
-  }, [bridge]);
-
-  function updateForm<K extends keyof GravityIdGoalForm>(key: K, value: GravityIdGoalForm[K]) {
-    setForm((current) => ({ ...current, [key]: value }));
   }
-
-  async function start() {
-    const operation=++operationRef.current;
-    setBusy("start");
-    setError("");
-    setNotice("");
-    setResult(null);
-    try {
-      const built = buildGravityIdSendGoalPayload(
-        form,
-        armed ? "ARMED" : "",
-        crypto.randomUUID(),
-      );
-      if (!built.ok) throw new Error(built.error);
-      commandRef.current=String(built.payload.command_id);
-      const reply=await bridge.request(built.payload as never);
-      if (operationRef.current!==operation || commandRef.current!==built.payload.command_id) return;
-      if (reply.op!=="gravity_id_send_goal_ack" || reply.accepted!==true || reply.command_id!==commandRef.current) throw new Error("重力辨识受理响应不匹配");
-      setSession("running");
-      setNotice("Goal 已发送，等待 Feedback…");
-    } catch (reason) {
-      if (operationRef.current!==operation) return;
-      setSession("idle");
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      if (operationRef.current===operation) setBusy("");
-    }
+  function save(report: boolean) {
+    if (!dataset || !fits) return;
+    void fileOperation(async turn => {
+      const name = kind + (report ? "-report.json" : "-samples.json");
+      const content = report ? encodeReport(kind, dataset, fits) : encodeSamples(dataset.samples);
+      if (await saveIdentificationFile(name, content) && turn === generation.current) setNotice("已导出 " + name);
+    });
   }
-
-  async function abort() {
-    const commandId=commandRef.current;
-    if (!commandId) return;
-    const operation=++operationRef.current;
-    setBusy("abort");
-    setError("");
-    try {
-      const response=await bridge.request(buildGravityIdCancelPayload(crypto.randomUUID(), commandId) as never);
-      if (operationRef.current!==operation || commandRef.current!==commandId) return;
-      if (response.accepted!==true) throw new Error("取消未被受理，继续等待原任务终态");
-      setSession("canceling");
-      setNotice("已请求 Abort → 目标 HOLD（非 DISABLE）");
-    } catch (reason) {
-      if (operationRef.current!==operation) return;
-      setError(reason instanceof Error ? reason.message : String(reason));
-    } finally {
-      if (operationRef.current===operation) setBusy("");
-    }
+  function example() {
+    setDataset({ source: "example", label: "模拟样本", samples: exampleSamples(kind) });
+    setNotice("示例仅演示拟合过程，不能用于补偿");
   }
-
-  return (
-    <main className="calibration-page gravity-id-page">
-      <header className="calibration-header native-window-header">
-        <div>
-          <strong>重力辨识</strong>
-          <span>/StartGravityID · FULL_ARM（stack #24）</span>
-        </div>
-        <div className="calibration-connection">
-          <strong>SESSION</strong>
-          <small>{statusText}{phase !== undefined ? ` · ${phaseLabel(phase)}` : ""}</small>
-        </div>
-        <NativePageActions />
-      </header>
-
-      <div className="calibration-safety-banner" role="note">
-        <strong>固件约束</strong>
-        <span>
-          {FIRMWARE_SAFETY_NOTES.map((note) => (
-            <span key={note} className="gravity-id-note-line">{note}</span>
-          ))}
-        </span>
+  const running = !!progress;
+  return <main className="id-page">
+    <header className="id-header native-window-header">
+      <div><h1>重力与摩擦力辨识</h1><span>{connected ? topic : "离线分析"}</span></div>
+      {onBack && <button type="button" onClick={onBack}>返回连接</button>}
+      <NativePageActions />
+    </header>
+    <nav className="id-tabs" aria-label="辨识方式">
+      {(Object.keys(tabs) as (keyof typeof tabs)[]).map(key =>
+        <button key={key} aria-pressed={tab === key} disabled={remote || busy}
+          onClick={() => { setTab(key); setNotice(""); }}>{tabs[key]}</button>)}
+    </nav>
+    <div className="id-body">
+      <div hidden={tab !== "action"}>
+        <GravityActionPanel bridge={bridge} connected={connected} connectionKey={connectionKey} onSessionActiveChange={setRemote}
+          startBlocked={tab !== "action" ? "请先打开自动重力任务" : !nativeDesktop() ? "自动重力任务需使用原生桌面" : liveBlocked} />
       </div>
-
-      <div className="calibration-notice gravity-id-bringup" role="note">
-        <strong>Jetson bring-up（stack #24）</strong>
-        {STACK_BRINGUP_NOTES.map((note) => (
-          <span key={note} className="gravity-id-note-line">{note}</span>
-        ))}
-        <span className="gravity-id-note-line">
-          FULL_ARM：内置 12 姿态；TRACK@v≈0 + Pinocchio 前馈；YAML + gravity_compensation hot-reload 由编排器完成（Desk 只发 Goal）。
-        </span>
-      </div>
-
-      <OperationLogNotice source="Gravity" error={error} notice={notice} />
-
-      <div className="calibration-grid gravity-id-grid">
-        <section className="calibration-control-card">
-          <div className="calibration-card-title">
-            <div>
-              <strong>Goal</strong>
-              <span>IDL #23 · 编排 #24 FULL_ARM</span>
-            </div>
+      {tab !== "action" && <div className="id-content">
+        <section className="id-card id-source">
+          <div className="id-row"><h2>采样与复算</h2>
+            <span className="id-tag">{running ? progress.id ? "运动采样中" : "采样中" :
+              dataset ? ({ live: "在线记录", import: "离线导入", example: "模拟数据" })[dataset.source] : "未采样"}</span></div>
+          <p>{gravity ? "每个姿态静止至少 0.25 秒，记录至少 4 个不同姿态。力矩跨度不足的轴不会生成参数。"
+            : "其余五轴静止，待测轴沿相同路径正反向匀速运动。至少两档速度，每档至少 3 对有效样本。"}</p>
+          <div className="id-counters">
+            <div><small>采样帧数</small><b>{count.toLocaleString()} <small>/ {MAX_SAMPLES}</small></b></div>
+            <div><small>时长</small><b>{duration.toFixed(2)} <small>s</small></b></div>
           </div>
-
-          <div className="gravity-id-joint-mask" role="group" aria-label="关节掩码">
-            {JOINT_BIT_LABELS.map((label, index) => (
-              <label key={label}>
-                <input
-                  type="checkbox"
-                  checked={jointBits[index]}
-                  disabled={running}
-                  aria-label={label}
-                  onChange={(event) => {
-                    const next = [...jointBits];
-                    next[index] = event.target.checked;
-                    updateForm("jointMask", jointMaskFromBits(next));
-                  }}
-               />
-                {label}
-              </label>
-            ))}
+          <div className="id-row">
+            {progress?.id ? <button className="id-stop" onClick={() => void capture.cancel()}>中止自动往返</button> :
+              running ? <button className="id-primary" onClick={capture.stop}>停止采样并拟合</button> :
+                <button className="id-primary" disabled={!!reason || busy}
+                  onClick={() => capture.start(gravity ? model.solve : undefined)}>开始只读采样</button>}
           </div>
-          <small className="safety-note">默认全选 0x3F；全不选时 Bridge/action 按 0x3F。</small>
-
-          <label>模式
-            <select
-              value={form.mode}
-              disabled={running}
-              aria-label="辨识模式"
-              onChange={(event) => updateForm("mode", Number(event.target.value))}
-            >
-              <option value={MODE_FULL_ARM_GRAVITY}>FULL_ARM_GRAVITY（默认）</option>
-              <option value={MODE_PAYLOAD_SUBMODE}>PAYLOAD_SUBMODE（不支持）</option>
-            </select>
-          </label>
-
-          {form.mode === MODE_PAYLOAD_SUBMODE && (
-            <div className="gravity-id-payload-hint" role="status">
-              <p>{PAYLOAD_MODE_UI_HINT}</p>
-              <p className="gravity-id-note-line">与 stack 拒绝文案一致：v1 only supports FULL_ARM_GRAVITY。</p>
-            </div>
-          )}
-
-          <div className="command-grid shared-command-grid">
-            <label>settle_time_s
-              <input type="number" step="0.1" min="0" disabled={running} value={form.settleTimeS}
-                onChange={(e) => updateForm("settleTimeS", Number(e.target.value))} />
-            </label>
-            <label>capture_window_s
-              <input type="number" step="0.1" min="0" disabled={running} value={form.captureWindowS}
-                onChange={(e) => updateForm("captureWindowS", Number(e.target.value))} />
-            </label>
-            <label>max_effort_nm
-              <input type="number" step="0.1" min="0" disabled={running} value={form.maxEffortNm}
-                onChange={(e) => updateForm("maxEffortNm", Number(e.target.value))} />
-            </label>
-            <label>max_velocity_rad_s
-              <input type="number" step="0.01" min="0" disabled={running} value={form.maxVelocityRadS}
-                onChange={(e) => updateForm("maxVelocityRadS", Number(e.target.value))} />
-            </label>
-            <label>command_timeout_ms
-              <input type="number" step="1" min="0" disabled={running} value={form.commandTimeoutMs}
-                onChange={(e) => updateForm("commandTimeoutMs", Number(e.target.value))} />
-            </label>
-            <small className="safety-note">仅对齐 host/编排侧期望；MCU 仍为编译期约 100 ms HOLD / 500 ms fault 11，本字段不改固件超时。</small>
-            <label>output_yaml_path
-              <input type="text" disabled={running} value={form.outputYamlPath}
-                placeholder="空= stack 默认路径"
-                onChange={(e) => updateForm("outputYamlPath", e.target.value)} />
-            </label>
+          {!running && <small>{reason || "只记录反馈，采样时不会下发动作"}</small>}
+          <div className="id-tools">
+            <input ref={file} hidden type="file" aria-label="样本文件" accept=".json" disabled={busy}
+              onChange={event => { const selected = event.target.files?.[0]; event.target.value = ""; if (selected) load(selected); }} />
+            <button disabled={busy} onClick={() => file.current?.click()}>导入样本</button>
+            <button disabled={busy} onClick={example}>查看示例</button>
+            <button disabled={busy || !dataset} onClick={() => save(false)}>导出样本</button>
+            <button disabled={busy || !dataset} onClick={() => { setDataset(null); setNotice(""); }}>清空</button>
           </div>
-
-          <label className="arm-check">
-            <input type="checkbox" checked={form.writeYaml} disabled={running}
-              onChange={(e) => updateForm("writeYaml", e.target.checked)} />
-            write_yaml
-          </label>
-          <label className="arm-check">
-            <input type="checkbox" checked={form.hotReload} disabled={running}
-              onChange={(e) => updateForm("hotReload", e.target.checked)} />
-            hot_reload（stack #24：写 YAML 后 set_parameters → gravity_compensation_controller）
-          </label>
-          <label className="arm-check">
-            <input type="checkbox" checked={form.lockGripper} disabled={running}
-              onChange={(e) => updateForm("lockGripper", e.target.checked)} />
-            lock_gripper
-          </label>
-
-          <label className="arm-check">
-            <input
-              type="checkbox"
-              checked={armed}
-              disabled={running}
-              aria-label="安全确认"
-              onChange={(e) => setArmed(e.target.checked)}
-           />
-            我已确认机械臂周围安全，允许发送 GravityIdentification Goal（ARMED）
-          </label>
-
-          <div className="control-actions gravity-id-actions">
-            <ActionButton type="button" className="primary" disabled={!startAllowed || isPayloadModeBlocked(form.mode)} onClick={() => void start()}>
-              {busy === "start" ? "发送中…" : "Start"}
-            </ActionButton>
-            <ActionButton type="button" className="danger" disabled={!abortAllowed && busy !== "abort"} onClick={() => void abort()}>
-              {busy === "abort" ? "中止中…" : "Abort"}
-            </ActionButton>
-          </div>
-          {isPayloadModeBlocked(form.mode) && (
-            <small className="safety-note" role="status">{PAYLOAD_MODE_UI_HINT}</small>
-          )}
-          <small className="safety-note">
-            Abort 始终可用（运行中）；目标为固件 HOLD，不是 DISABLE。fault 11（命令丢失）同样 → HOLD。
-          </small>
+          {!gravity && !progress?.id && <div className="id-auto">
+            <h3>自动往返 · J{axis + 1}</h3>
+            <p>受管 MIT 轨迹将从当前位置先减小 0.12 rad，再以 0.08 和 0.16 rad/s 在 ±0.12 rad 内往返，约 16.7 秒后回到起点。无避障规划。</p>
+            <label><input type="checkbox" checked={armed} disabled={!!autoReason || busy}
+              onChange={e => setArmed(e.target.checked)} />已核对轴号与行程，工作区无障碍，机械臂有保护，急停可用</label>
+            <button disabled={!!autoReason || busy || !armed} onClick={() => {
+              setArmed(false);
+              capture.start(undefined, ARM_JOINT_NAMES[axis]);
+            }}>启动 J{axis + 1} 自动往返</button>
+            {autoReason && <small>{autoReason}</small>}
+          </div>}
+          {notice && <p role="status" className="id-note">{notice}</p>}
         </section>
-
-        <section className="calibration-status-card">
-          <div className="calibration-card-title">
-            <div>
-              <strong>Feedback</strong>
-              <span>Bridge 推送 ≤10 Hz</span>
-            </div>
+        <section className="id-card id-chart">
+          <div className="id-row"><h2>J{axis + 1} · {gravity ? "静态重力" : "库仑与黏性摩擦"}</h2>
+            <span className="id-legend">● 实测　<em>━ 拟合</em></span></div>
+          <div className="id-axes" role="group" aria-label="分析关节">
+            {ARM_JOINT_NAMES.map((joint, i) => <button key={joint} aria-pressed={i === axis}
+              disabled={busy} onClick={() => setAxis(i)}>J{i + 1}</button>)}
           </div>
-          <div className="calibration-metrics">
-            <div><span>phase</span><strong>{phase !== undefined ? phaseLabel(phase) : "—"}</strong></div>
-            <div><span>pose</span><strong>{feedback ? `${feedback.poseIndex}/${feedback.poseCount}` : "—"}</strong></div>
-            <div><span>rmse_running</span><strong>{fmt(feedback?.rmseRunning, 4)}</strong></div>
-            <div><span>fault</span><strong>{feedback ? faultCodeLabel(feedback.faultCode) : "—"}</strong></div>
+          <IdentificationPlot fit={fit} kind={kind} />
+          <div className="id-summary">
+            {fit && !fit.error ? <>
+              <span>{gravity ? "比例" : "黏性"} <b>{fmt(fit.slope)}</b>{gravity ? "" : " N·m·s/rad"}</span>
+              <span>{gravity ? "偏置" : "库仑"} <b>{fmt(fit.intercept)}</b> N·m</span>
+              <span>RMSE <b>{fmt(fit.rmse)}</b> N·m</span>
+              <span>{fit.count} {gravity ? "个姿态" : "对"} · 未采用 {fit.rejected} 帧</span>
+            </> : <span>{gravity ? "实测力矩 = 比例 × 模型力矩 + 偏置" : "力矩半差 = 库仑摩擦 + 黏性系数 × 速率"}</span>}
           </div>
-          {!feedback && <p className="gravity-id-message">等待 Feedback…</p>}
-          <div className="gravity-id-table-wrap">
-            <table className="gravity-id-table">
-              <thead>
-                <tr>
-                  <th scope="col"> </th>
-                  {JOINT_BIT_LABELS.map((name) => <th key={name} scope="col">{name}</th>)}
-                </tr>
-              </thead>
-              <tbody>
-                <EffortRow label="residual" values={feedback?.residualNm ?? []} />
-                <EffortRow label="measured" values={feedback?.measuredEffortNm ?? []} />
-                <EffortRow label="model" values={feedback?.modelEffortNm ?? []} />
-              </tbody>
-            </table>
-          </div>
+          {fit?.error && fit.count > 0 && <p className="id-warning">{fit.error}</p>}
         </section>
-      </div>
-
-      <section className="calibration-fit-card gravity-id-result-card">
-        <div className="calibration-card-title">
-          <div>
-            <strong>Result</strong>
-            <span>{result ? (result.success ? "success" : "failed") : "尚未结束"}</span>
+        <section className="id-card id-results">
+          <div className="id-row"><h2>逐轴结果　{valid} / 6</h2>
+            <small>{dataset?.label || "暂无数据"}{running && dataset ? " · 上一次结果" : ""}</small>
+            <button disabled={busy || !valid} onClick={() => save(true)}>导出参数报告</button>
           </div>
-        </div>
-        {result ? (
-          <>
-            <div className="calibration-metrics">
-              <div><span>rmse_total</span><strong>{fmt(result.rmseTotal, 4)}</strong></div>
-              <div><span>fault</span><strong>{faultCodeLabel(result.faultCode)}</strong></div>
-              <div><span>yaml_path</span><strong className="gravity-id-path">{result.yamlPath || "—"}</strong></div>
-            </div>
-            <div className="gravity-id-table-wrap">
-              <table className="gravity-id-table">
-                <thead>
-                  <tr>
-                    <th scope="col"> </th>
-                    {JOINT_BIT_LABELS.map((name) => <th key={name} scope="col">{name}</th>)}
-                  </tr>
-                </thead>
-                <tbody>
-                  <EffortRow label="scales" values={result.gravityScales} />
-                  <EffortRow label="biases" values={result.torqueBiasesNm} />
-                  <EffortRow label="rmse" values={result.rmsePerJoint} />
-                </tbody>
-              </table>
-            </div>
-          </>
-        ) : (
-          <p className="gravity-id-message">Start 成功结束后显示 scales / biases / per-joint RMSE。</p>
-        )}
-      </section>
-    </main>
-  );
+          <div className="id-scroll"><table>
+            <thead><tr><th>关节</th><th>{gravity ? "姿态" : "配对"}</th>
+              <th>跨度 ({gravity ? "N·m" : "rad/s"})</th>
+              <th>{gravity ? "比例" : "黏性 (N·m·s/rad)"}</th><th>{gravity ? "偏置" : "库仑"} (N·m)</th>
+              <th>RMSE (N·m)</th><th>判定</th></tr></thead>
+            <tbody>{ARM_JOINT_NAMES.map((joint, i) => {
+              const row = fits?.[i];
+              return <tr key={joint} aria-current={i === axis}>
+                <th scope="row">J{i+1}</th><td>{row?.count ?? "—"}</td><td>{fmt(row?.span)}</td>
+                <td>{fmt(row?.slope)}</td><td>{fmt(row?.intercept)}</td><td>{fmt(row?.rmse)}</td>
+                <td className={row?.error ? "id-warning" : row ? "id-good" : ""}>{row?.error || (row ? "已拟合" : "待采样")}</td>
+              </tr>;
+            })}</tbody>
+          </table></div>
+          <details><summary>如何应用到运行时补偿</summary>
+            <p>只使用在线实测报告。导出后将报告放在 Jetson，在已加载工作区的终端中预览所选轴。确认载荷、支撑、轴号和参数后再显式应用。默认不会写入任何控制器。</p>
+            <code>ros2 run microros_stm32h723_bridge apply_identification.py --report {kind}-report.json --joints joint{axis+1}</code>
+          </details>
+        </section>
+      </div>}
+    </div>
+  </main>;
 }

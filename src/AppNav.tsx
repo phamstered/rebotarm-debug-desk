@@ -47,7 +47,7 @@ const NAV_ITEMS: Array<{ page: AppPage; label: string; title: string; icon: () =
   { page: "collection", label: "数据采集", title: "LeRobot 数据采集", icon: CollectionIcon },
   { page: "handeye", label: "手眼标定", title: "Hand-eye Calibration", icon: CalibrationIcon },
   { page: "motor", label: "Motor", title: "Motor", icon: MotorIcon },
-  { page: "gravity", label: "重力辨识", title: "重力辨识 /StartGravityID", icon: GravityIcon },
+  { page: "gravity", label: "重力与摩擦力辨识", title: "重力与摩擦力辨识", icon: GravityIcon },
 ];
 
 export function AppNav({ page, expanded, iconRail = false, rosReady = true, detachedPages, onSelect, onToggle }: {
@@ -69,13 +69,12 @@ export function AppNav({ page, expanded, iconRail = false, rosReady = true, deta
             const gated = isRosGatedPage(item.page);
             const reason = gated ? rosGatedNavReason(item.page as RosGatedPage, rosReady) : "";
             const disabled = Boolean(reason);
-            const ariaLabel = item.page === "gravity" ? "重力辨识" : item.label;
             return (
               <div key={item.page} className="app-nav-item">
                 <button
                   className={page === item.page ? "active" : ""}
                   aria-current={page === item.page ? "page" : undefined}
-                  aria-label={ariaLabel}
+                  aria-label={item.label}
                   aria-disabled={disabled || undefined}
                   disabled={disabled}
                   title={disabled ? reason : detachedPages?.[item.page]?.detached ? `${item.title} · 前往独立窗口` : item.title}

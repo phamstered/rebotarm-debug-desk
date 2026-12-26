@@ -93,7 +93,7 @@ class WebSocket:
         self.socket.sendall(header + mask + bytes(x ^ mask[i % 4] for i, x in enumerate(data)))
         while True:
             reply = self.receive()
-            if reply.get('request_id') == request_id:
+            if reply.get('request_id') == request_id or (op == 'hello' and reply.get('op') == 'hello'):
                 return reply
 
 

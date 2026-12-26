@@ -67,19 +67,23 @@ struct Core {
     monitor: super::monitor::History,
 }
 
-// Only for local failures before request_guarded. Once handed to the
-// transport, a missing reply cannot prove that the command was not sent.
+// Only for local admission failures and an explicitly refused send permit.
+// A missing reply cannot prove that the command was not sent.
 fn reject_before_dispatch(message: &Value, reason: String) -> Result<WireFrame, String> {
-    let Some(op @ ("position_move" | "position_group_start")) = message["op"].as_str() else {
+    let Some(op @ ("position_move" | "position_group_start" | "gravity_id_send_goal" | "trajectory_command")) = message["op"].as_str() else {
+        return Err(reason);
+    };
+    if op == "trajectory_command" && message.get("friction_joint").is_none() {
         return Err(reason);
     };
     let Some(id) = message["command_id"].as_str().filter(|id| !id.is_empty() && id.len() <= 128) else {
         return Err(reason);
     };
-    let reply = json!({
+    let mut reply = json!({
         "op": format!("{op}_ack"), "command_id": id, "accepted": false,
         "message": format!("本次运动未下发，桌面端拦截原因：{reason}。请确认条件满足后手动重试"),
     });
+    if op == "trajectory_command" { reply["evidence"] = json!("not_published"); }
     WireFrame::parse(serde_json::to_vec(&reply).map_err(|e| e.to_string())?.into(), false)
 }
 
@@ -1209,11 +1213,16 @@ impl Runtime {
         if matches!(op, "visual_pick_start" | "visual_pick_cancel") && transport.hello.metadata["visual_pick_cancel_id_supported"] != true {
             return Err("请更新 Bridge：视觉抓取需要按原任务编号取消，避免迟到请求影响新任务".into());
         }
+        if op == "trajectory_command" && message.get("friction_joint").is_some()
+            && (transport.hello.metadata["friction_sweep_supported"] != true || transport.hello.metadata["trajectory_task_supported"] != true)
+        {
+            return reject_before_dispatch(&message, "请更新 ROS 2 控制栈和 Bridge，自动摩擦辨识不可用".into());
+        }
         if op == "trajectory_command" && transport.hello.metadata["trajectory_task_supported"] != true {
             return Err("请更新 Bridge：直接轨迹需要编号、租约与停止证据，不能仅凭发布 ACK 执行".into());
         }
         if op=="gravity_id_send_goal" && transport.hello.metadata["gravity_task_supported"]!=true {
-            return Err("请更新 Bridge：重力辨识需要编号、租约与停止确认".into());
+            return reject_before_dispatch(&message, "请更新 Bridge：重力辨识需要编号、租约与停止确认".into());
         }
         if matches!(
             op,
@@ -1434,7 +1443,12 @@ impl Runtime {
                 }
             }
         }
-        let reply = result?;
+        let reply = match result {
+            Err(error) if error == super::transport::EXPIRED_UNSENT => {
+                return reject_before_dispatch(&message, error);
+            }
+            other => other?,
+        };
         self.core
             .lock()
             .unwrap()
@@ -1643,6 +1657,16 @@ mod tests {
             "remotePort":8765,"rosDomainId":220,"rosSetupScript":"test/install/setup.bash",
             "commandTopic":"/cmd","statusTopic":"/status","jointStateTopic":"/joints",
             "rgbdRgbTopic":"/fixture/rgb", "rgbdMaxFps":30})
+    }
+
+    #[test]
+    fn identification_local_rejections_are_correlated_before_transport_only() {
+        let gravity = json!({"op":"gravity_id_send_goal", "command_id":"g"});
+        let sweep = json!({"op":"trajectory_command", "command_id":"f", "friction_joint":"joint1"});
+        let reply = reject_before_dispatch(&sweep,"busy".into()).unwrap();
+        assert_eq!(reply.metadata["evidence"],"not_published");
+        assert_not_submitted(reply,"trajectory_command","f");
+        assert_not_submitted(reject_before_dispatch(&gravity,"busy".into()).unwrap(),"gravity_id_send_goal","g");
     }
 
     fn assert_not_submitted(reply: WireFrame, op: &str, command: &str) {

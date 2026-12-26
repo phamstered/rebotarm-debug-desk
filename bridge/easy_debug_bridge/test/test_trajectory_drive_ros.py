@@ -3,6 +3,7 @@
 import json
 import math
 import os
+from pathlib import Path
 import signal
 import socket
 import subprocess
@@ -12,6 +13,7 @@ import threading
 import time
 import uuid
 
+from ament_index_python.packages import get_package_prefix
 import rclpy
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
@@ -477,6 +479,40 @@ def main(binary):
             assert robot.disables > 0
             robot.configure_mode('MIT')
             ready('MIT')
+            # Use the real Jetson generator, never a WebView-supplied path.
+            stack = 'microros_stm32h723_bridge'
+            installed = (Path(get_package_prefix(stack)) / 'include' / stack / 'friction_sweep.hpp').is_file()
+            capability = ws.request('hello').get('friction_sweep_supported')
+            assert capability is installed, (capability, installed)
+            if installed:
+                def sweep(**changes):
+                    args = dict(command_id=str(uuid.uuid4()), confirmation='ARMED', friction_joint='joint2')
+                    args.update(changes)
+                    return ws.request('trajectory_command', **args)
+
+                total = len(robot.trajectories)
+                for invalid in [dict(confirmation=''), dict(friction_joint='joint7'), dict(trajectory_points=[])]:
+                    assert sweep(**invalid)['evidence'] == 'not_published'
+                robot.configure_mode('POS_VEL')
+                ready('POS_VEL')
+                assert sweep()['evidence'] == 'not_published'
+                assert len(robot.trajectories) == total
+                robot.configure_mode('MIT')
+                ready('MIT')
+                reply = sweep()
+                assert reply['accepted'], reply
+                command = reply['command_id']
+                wait_for(lambda: len(robot.trajectories) == total + 1)
+                path = robot.trajectories[-1]
+                assert list(path.joint_names) == ARM and len(path.points) == 25
+                assert {p.velocities[1] for p in path.points} == {0., .08, -.08, .16, -.16}
+                assert all(p.positions[k] == robot.positions[ARM[k]]
+                           for p in path.points for k in (0, 2, 3, 4, 5))
+                assert ws.request('trajectory_cancel', command_id=command)['accepted']
+                assert wait_for(held, timeout=22)['result']['evidence'] == 'hold_observed'
+                print('PASS friction sweep admission, 25-point MIT trajectory and verified HOLD', flush=True)
+                robot.configure_mode('MIT')
+                ready('MIT')
             robot.destroy_service(robot.drive_service)
             wait_for(lambda: not info()['trajectory_drive']['fresh'])
             status = info()['trajectory_drive']

@@ -16,6 +16,7 @@ import {
   canSendGravityIdGoal,
   defaultGravityIdGoalForm,
   effectiveJointMask,
+  gravityActionReport,
   faultCodeLabel,
   isSessionRunningPhase,
   jointBitsFromMask,
@@ -82,10 +83,11 @@ describe("gravityIdentificationLogic ARMED gate", () => {
       op: "gravity_id_send_goal",
       request_id: "r2",
       confirmation: "ARMED",
-      joint_mask: DEFAULT_JOINT_MASK,
+      joint_mask: 0b011110,
       mode: MODE_FULL_ARM_GRAVITY,
       settle_time_s: 1.5,
-      write_yaml: true,
+      write_yaml: false,
+      hot_reload: false,
       lock_gripper: true,
     });
     expect(buildGravityIdCancelPayload("c1", "r2")).toEqual({ op: "gravity_id_cancel", request_id: "c1", command_id: "r2" });
@@ -117,9 +119,9 @@ describe("gravityIdentificationLogic parse feedback / result", () => {
       pose_index: 3,
       pose_count: 12,
       active_joint_mask: 63,
-      residual_nm: [0.1, 0.2],
-      measured_effort_nm: [1, 2],
-      model_effort_nm: [0.9, 1.8],
+      residual_nm: [0.1, 0.2, 0, 0, 0, 0],
+      measured_effort_nm: [1, 2, 0, 0, 0, 0],
+      model_effort_nm: [0.9, 1.8, 0, 0, 0, 0],
       rmse_running: 0.12,
       fault_code: 0,
       message: "capturing",
@@ -154,4 +156,39 @@ describe("gravityIdentificationLogic parse feedback / result", () => {
     expect(parseGravityIdResult(null)).toBeNull();
     expect(faultCodeLabel(11)).toContain("命令丢失");
   });
+});
+
+it("does not let blank or zero limits silently choose ROS defaults or send invalid float32 goals", () => {
+  for (const change of [{ jointMask: 0 }, { jointMask: 64 }, { jointMask: 1.2 }, { maxEffortNm: 10.01 },
+    { settleTimeS: 61 }, { captureWindowS: 61 }, { commandTimeoutMs: 0 }, { maxVelocityRadS: 0.0001 }, { captureWindowS: 0 }, { settleTimeS: 1e300 }]) {
+    expect(buildGravityIdSendGoalPayload({ ...defaultGravityIdGoalForm(), ...change }, "ARMED", "r").ok).toBe(false);
+  }
+  const form = { ...defaultGravityIdGoalForm(), jointMask: DEFAULT_JOINT_MASK, writeYaml: true, hotReload: true };
+  expect(buildGravityIdSendGoalPayload(form, "ARMED", "req", "cmd")).toMatchObject({
+    ok: true, payload: { request_id: "req", command_id: "cmd", joint_mask: 63, write_yaml: true, hot_reload: true },
+  });
+});
+
+it("checks six numeric axes and distinguishes failed action placeholders from fitted parameters", () => {
+  const zeros = [0, 0, 0, 0, 0, 0];
+  const frame = { phase: 5, pose_index: 0, pose_count: 12, active_joint_mask: 30, fault_code: 0, rmse_running: 0,
+    residual_nm: zeros, measured_effort_nm: zeros, model_effort_nm: zeros };
+  expect(parseGravityIdFeedback({ ...frame, pose_index: 12 })).toBeNull();
+  expect(parseGravityIdFeedback({ ...frame, phase: 200 })).toBeNull();
+  expect(parseGravityIdFeedback({ ...frame, phase: 3 })?.modelEffortNm).toEqual([]);
+  const result = { success: true, fault_code: 0, gravity_scales: [1, 2, 1, 1, 1, 1], torque_biases_nm: zeros,
+    rmse_per_joint: zeros, rmse_total: 0 };
+  for (const bad of [[1], [1, 2, 3, 4, "5", 6], [0, 0, 0, 0, 0, null], [1, 2, 3, 4, 5, Infinity]]) {
+    expect(parseGravityIdFeedback({ ...frame, residual_nm: bad })).toBeNull();
+    expect(parseGravityIdResult({ ...result, gravity_scales: bad })).toBeNull();
+  }
+  expect(parseGravityIdResult({ ...result, success: "true" })).toBeNull();
+  expect(parseGravityIdResult({ ...result, success: false })?.gravityScales).toEqual([]);
+  expect(parseGravityIdResult({ success: false, message: "rejected" })?.message).toBe("rejected");
+  const exported = gravityActionReport(parseGravityIdResult(result)!, 2, 12);
+  expect(exported.schema).toBe("rebotarm.identification.v1");
+  expect(exported.joints).toHaveLength(6);
+  expect(exported.joints[1]).toEqual({ name: "joint2", scale: 2, bias_nm: 0, rmse_nm: 0, count: 12, span: null, rejected: null });
+  expect(exported.joints[0]).toHaveProperty("error");
+  expect(exported.joints[0]).not.toHaveProperty("scale");
 });

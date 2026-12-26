@@ -97,7 +97,7 @@ Motor 的 POS_VEL「执行目标并保持」由 Bridge 在 ROS 侧每 20 ms 续�
 - 显示累计消息数和平均接收频率。
 - Topics 列表头部提供即时搜索框，可按 Topic 名称或消息类型进行大小写不敏感过滤，并显示匹配数/总数；过滤仅影响本地显示，不改变订阅状态。
 - Topics 列表默认每 30 秒重新请求 ROS graph，也可通过标题栏刷新按钮立即刷新；自动刷新周期可在应用设置中配置为 5–300 秒。刷新失败时保留现有列表并显示原因。
-- 页面导航只保留在左侧 Navigation，**Status** 为第一项，其后为控制模式、Topics、Motion、Monitor、数据采集、手眼标定、Motor 和重力辨识。Topics 集中 Graph / Inspector、Topic 列表与 Controller 只读浏览；Motion 提供 Robot View / 姿态库 / 动作组 三个局部 Tab、可折叠 Controllers 状态侧栏和共享运动日志。数值曲线在 Monitor 导航页。顶部工具栏不再重复品牌或导航。
+- 页面导航只保留在左侧 Navigation，**Status** 为第一项，其后为控制模式、Topics、Motion、Monitor、数据采集、手眼标定、Motor 和重力与摩擦力辨识。Topics 集中 Graph / Inspector、Topic 列表与 Controller 只读浏览；Motion 提供 Robot View / 姿态库 / 动作组 三个局部 Tab、可折叠 Controllers 状态侧栏和共享运动日志。数值曲线在 Monitor 导航页。顶部工具栏不再重复品牌或导航。
 - **Status** 页复用现有连接态并增强详情：SSH/隧道、Bridge WS + hello、micro-ROS Agent（`check_micro_ros_agent` / `restart_micro_ros_agent`）、HardwareStatus（成功时「无故障 · mode」、失败时 fault 描述）、JointState 冒烟与 Hz、`check_ros_controllers`、ROS_DOMAIN_ID；USB CDC 经 SSH `probe_jetson_usb`（MCU `0483:5740`、串口、D435i `8086:0b3a`）仅「刷新检测」；控制模式页的 Teleop / Trajectory经 `probe_arm_mode` / `start_arm_mode` 一键拉起（SSH BatchMode，优先从当前 ROS setup 目录定位工作区，可用 `LEADER_FOLLOWER_WS` 覆盖，并兼容旧 `leader_follower` 目录；启动前读取新鲜 HardwareStatus，拒绝未恢复的锁存故障；停止旧 Teleop / Trajectory 前调用现有硬件 safe_stop（按当前增益执行 RETURN → DISABLE），等待 STM32 DISABLE 确认后仅通知启动脚本清理，不发送孤立 HOLD；安全停止被拒绝或确认超时时保留命令进程并报错；SSH 侧互斥保护并等待脚本完整自检与非零命令确认后才报告启动成功，超时保留 PID 供「停止」处理）。回零停不下来时可选择「解除输出并停止」，确认现场支撑后由控制器 `~/disable` 服务持续发送零输出 DISABLE，收到 STM32 回执后才停进程（需要支持该服务的 ROS 控制插件）；服务缺失或回执失败时不会改用外部发布者或强杀。一键 Teleop 执行 `scripts/start_arm_teleop.sh --position-controller=teleop --gravity=true --gripper=true --clean=false --start-leader=true`。一键 Trajectory 执行 `scripts/start_arm_teleop.sh --position-controller=trajectory --gravity=true --clean=false`，并按新鲜硬件使能掩码的 bit0x40 选择 `--gripper=true/false`，默认同时启用独立的 `gravity_compensation_controller`；仍等待启动脚本完成控制器状态自检后才报告成功。**VLA** 卡片经 `switch_ros_controllers` 启停 `vla_position_controller`（互斥 `arm_teleop_controller` / `arm_trajectory_controller`，保持 `gravity_compensation_controller`）；启动时与 Teleop/Trajectory 一样，先安全回零、确认 DISABLE、清理并核验旧模式，再以 Trajectory+gravity 初始化新控制环境，在同一原生互斥锁内切到 VLA；不复用旧命令状态，初始化/清理失败则中止；成功后校验 controller active（及可用时的 TRACK）；`fault_code=11` 禁用启动类按钮。可选采样 `/vla/joint_chunk`（`VlaJointChunk`）。Monitor 提供 `+VLA` 模板（`positions[0..5]`）。完整用法见 [VLA 使用指南](./vla)。无一键升级全部或自动刷写 STM32。
 - Status 分为「连接 / 硬件健康 / 控制模式」三个 Tab；硬件健康包含 USB、Hardware、时钟同步和 RealSense，控制模式包含 ros2_control、ROS 就绪及当前运行模式卡片（未启用模式时仍显示前两张）；默认打开连接。Tab 按卡片状态聚合，异常优先于注意、未知、正常、空闲，隐藏分区仍持续更新汇总；支持左右方向键、Home/End。Fault 芯片会自动打开硬件 Tab 并高亮 Hardware，HOLD / 故障提示在所有 Tab 保留。
 - 从桌面启动的 Teleop 切换到 Trajectory 时，先选择 MIT 或 POS_VEL，然后点击「回零并退出控制」。若回零失败，可在可靠支撑机械臂和夹爪后展开「直接关闭输出…」，核对现场并确认退出。退出完成并确认输出关闭后，所选 Profile 保留，操作者再点击「启动 / 重建 Trajectory…」并确认现场支撑。
@@ -243,9 +243,11 @@ Robot View 左臂腕部点云默认使用 `/cameras/left_arm/wrist/` 下的彩�
 - App Logo 使用简化双关节机械臂、金属材质和单一青色状态光，适配深色界面与 macOS Dock 小尺寸显示。
 - 设计源文件位于 `assets/logo/robot-console-icon.png`，应用内品牌图和 Tauri macOS Bundle 共用同一视觉资源。
 
-## 9. 重力辨识（Bridge/UI；orchestrator pending）
+## 9. 重力与摩擦力辨识
 
-**不标完整「已实现」。** Desk 已提供「重力辨识」页与 Bridge op（`gravity_id_*` → `/StartGravityID`）。stack [#24](https://github.com/phamstered/rebotarm-ros2-stack/pull/24) 提供 FULL_ARM 编排（12 姿态、TRACK 前馈、YAML+hot-reload）；PAYLOAD 拒绝。Jetson 实机 E2E 前不写入「已实现」矩阵。Bring-up：`state_only` + `gravity_identification.launch.py`。见 [重力辨识](./gravity-identification)。
+- 连接前可用示例与样本文件离线复算。在线按源时间记录六轴实测值，检查时钟来源、硬件、回放和新鲜度。重力按 URDF 计算模型力矩并聚合静止姿态。摩擦按相近姿态、速率和运动方向配对，用实测编码器位置随时间的变化估计速度。异常轴给出原因并从可应用项排除。
+- 自动重力任务保留 `/StartGravityID`、原生任务登记、取消与停稳核验。默认拟合 J2–J5，六轴均会换姿。写入和热加载默认关闭。自动摩擦仅可提交确认过的单轴编号，由配套 ROS 2 控制栈生成有界双速轨迹，Bridge 使用受管 MIT JTC 校验并执行。
+- 测试覆盖六轴重排、时间异常、静稳窗口、重复姿态、离群值、激励不足、两类电机反馈量化、样本与报告往返、回执前取消、过期任务隔离、原生权限以及隔离 ROS 轨迹与停止。真实机械臂尚未验证。现场操作、停机注意事项和补偿撤回见[辨识说明](./gravity-identification)。
 
 ## 10. Joint4 标定已移除
 
@@ -255,7 +257,7 @@ Robot View 左臂腕部点云默认使用 `/cameras/left_arm/wrist/` 下的彩�
 
 ## 11. TCP 拖拽轨迹下发
 
-多窗口功能已给直接 JTC 下发增加原生任务编号、跨窗口占用、取消入口与终态证据校验。所属页面退出会请求取消，发布 / 取消 ACK 不解除占用；重连后仅查询原任务。此路径要求 Bridge 声明 `trajectory_task_supported`，已接入 arm/gripper 控制器的 ROS 发布与反馈；旧 Bridge 或缺少可选编译依赖时显示更新提示。取消会请求 DISABLE 并等待序列、JTC 末点和独立反馈确认。常用 MoveIt 点位和 Pose 执行仍使用原有入口；环境部署与实机验证记录见下文。详见[多窗口实现记录](./multiwindow-implementation)。
+多窗口功能已给直接 JTC 下发增加原生任务编号、跨窗口占用、取消入口与终态证据校验。所属页面退出会请求取消，发布 / 取消 ACK 不解除占用；重连后仅查询原任务。此路径要求 Bridge 声明 `trajectory_task_supported`，已接入 arm/gripper 控制器的 ROS 发布与反馈；旧 Bridge 或缺少可选编译依赖时显示更新提示。受管轨迹取消请求保持并核验，显式 DISABLE 或旧非受管轨迹取消则等待关闭输出的序列、JTC 末点和独立反馈确认。常用 MoveIt 点位和 Pose 执行仍使用原有入口；环境部署与实机验证记录见下文。详见[多窗口实现记录](./multiwindow-implementation)。
 
 ### Robot View 关节联合调整
 

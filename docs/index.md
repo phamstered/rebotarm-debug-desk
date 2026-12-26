@@ -25,7 +25,7 @@ features:
   - title: Topics · Graph · Inspector
     details: Topic 发现与只读订阅、近似 rqt_graph 的拓扑图、Inspector 原始 JSON / 元数据与 Image Canvas 预览。
   - title: URDF · 电机 · 轨迹
-    details: Three.js Robot View、MIT JointCommand 面板、Joint4 标定（重力辨识 UI 见设计草案），以及 active 轨迹控制器下的 TCP 拖拽下发。
+    details: Three.js Robot View、MIT JointCommand 面板、重力与摩擦力辨识，以及 active 轨迹控制器下的 TCP 拖拽下发。
 ---
 
 ## 这是什么
@@ -47,7 +47,7 @@ features:
 5. [部署 Bridge](./deploy-bridge) — `npm run deploy:bridge`
 6. [TODO / 待办列表](./todo) — 已讨论、尚未实现的方案与验收清单
 
-详细行为与测试覆盖见 [基本功能与测试覆盖](./basic-features)；WebSocket 字段见 [Bridge 协议](./protocol)。全臂重力辨识（Desk Bridge/UI 就绪，stack orchestrator E2E pending）见 [重力辨识](./gravity-identification)。
+详细行为与测试覆盖见 [基本功能与测试覆盖](./basic-features)；WebSocket 字段见 [Bridge 协议](./protocol)。离线复算、只读采样、自动任务和运行时参数应用见[重力与摩擦力辨识](./gravity-identification)。
 
 ## 本机开发
 

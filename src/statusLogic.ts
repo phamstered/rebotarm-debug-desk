@@ -33,6 +33,7 @@ import { D435I_OPTICAL_FRAME, D435I_RGB_TOPIC } from "./imageTopicLogic";
 export type StatusTone = "ok" | "warn" | "fail" | "idle" | "unknown";
 
 export type BridgeHelloInfo = {
+  frictionSweepSupported?: boolean;
   runtimeGateway?: boolean;
   controllersInfoSupported?: boolean;
   topicUnsubscribeSupported?: boolean;
