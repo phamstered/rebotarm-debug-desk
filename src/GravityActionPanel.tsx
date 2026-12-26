@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ActionButton } from "./ActionButton";
 import { TerminalLink } from "./TerminalLink";
 import { operationFailureSummary, useTerminalMessage } from "./terminalLogLogic";
@@ -14,7 +14,7 @@ import "./gravityAction.css";
 
 const STATUS = {
   offline: "未连接", checking: "正在核验任务", unavailable: "无法确认任务状态", ready: "等待启动",
-  submitting: "等待受理", executing: "执行中", canceling: "正在请求中止", awaiting_stop: "等待固件停稳",
+  submitting: "等待受理", executing: "执行中", canceling: "中止已受理，等待任务结束", awaiting_stop: "等待固件停稳",
   uncertain: "任务状态未确认", succeeded: "拟合成功", failed: "辨识失败", canceled: "已取消",
 };
 
@@ -24,20 +24,23 @@ function format(value?: number) {
 
 function Result({ result, mask, poses }: { result: GravityIdResult; mask?: number; poses?: number }) {
   const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
   const [saveStatus, setSaveStatus] = useState("");
   useTerminalMessage("Gravity", saveStatus);
   async function save() {
-    if (!mask || saving) return;
+    if (!mask || savingRef.current) return;
+    savingRef.current = true;
     setSaving(true);
     setSaveStatus("");
     try {
       const report = gravityActionReport(result, mask, poses);
       if (await saveIdentificationFile("gravity-action.json", JSON.stringify(report, null, 2))) {
         setSaveStatus("已导出拟合结果");
-      }
+      } else setSaveStatus("已取消导出");
     } catch (reason) {
       setSaveStatus("导出失败，" + String(reason));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }
@@ -74,22 +77,33 @@ function Result({ result, mask, poses }: { result: GravityIdResult; mask?: numbe
   </section>;
 }
 
-export function GravityActionPanel({ bridge, connected = true, connectionKey, startBlocked = "", onSessionActiveChange }: {
+export function GravityActionPanel({ bridge, connected = true, connectionKey, startBlocked = "", onSessionActiveChange, onAvailabilityChange }: {
   bridge: BridgeClient;
   connected?: boolean;
   connectionKey?: string;
   startBlocked?: string;
   onSessionActiveChange?(active: boolean): void;
+  onAvailabilityChange?(available: boolean): void;
 }) {
   const [form, setForm] = useState(defaultGravityIdGoalForm);
-  const { state, armed, setArmed, start, abort, query } = useGravityAction(bridge, connected, startBlocked, connectionKey);
+  const { state, armed, setArmed, start, abort, query, available, canQuery, canAbort } =
+    useGravityAction(bridge, connected, startBlocked, connectionKey);
   const { status, pending, feedback, capture, result, error, mask } = state;
   const running = Boolean(state.id);
   const taskId = state.id ?? state.resultId;
-  const online = connected && status !== "offline";
-  const checked = online && status !== "checking" && status !== "unavailable";
+  const wrongRobot = running && connected && state.connectionKey !== connectionKey;
+  const online = connected && !wrongRobot && status !== "offline";
   const issue = gravityGoalError(form);
-  const canArm = checked && !running && !issue && !startBlocked;
+  const canArm = available && !issue && !startBlocked;
+  const headline = wrongRobot ? "机器人不匹配，停止未确认" : !online && running ? "连接中断，停止未确认" :
+    pending === "cancel" ? "正在请求中止" : STATUS[status];
+  const hint = !online ? (running ? "请重连原配置，按任务编号核验。" : "连接后自动核验任务状态。") :
+    pending === "query" ? "正在读取远端任务状态…" :
+    pending === "cancel" ? "正在等待中止回执，请勿重复操作。" :
+    status === "unavailable" ? "请点击「核验任务」重试。" :
+    status === "uncertain" ? "请核验原任务，仍可请求中止。" :
+    status === "awaiting_stop" || status === "canceling" ? "停稳尚未确认，可核验原任务。" :
+    status === "submitting" ? "如需停止，现在即可请求中止。" : "";
   const phase = feedback?.phase;
   const total = feedback?.poseCount ?? 0;
   const pose = feedback && total ? Math.min(total, feedback.poseIndex + 1) : 0;
@@ -97,12 +111,14 @@ export function GravityActionPanel({ bridge, connected = true, connectionKey, st
   const rmse = result?.success ? result.rmseTotal :
     phase === PHASE_WRITING || phase === PHASE_DONE ? feedback?.rmseRunning : undefined;
 
+  useEffect(() => { onAvailabilityChange?.(available); }, [available, onAvailabilityChange]);
+  useEffect(() => () => onAvailabilityChange?.(false), [onAvailabilityChange]);
   useEffect(() => { onSessionActiveChange?.(running); }, [running, onSessionActiveChange]);
   useEffect(() => () => onSessionActiveChange?.(false), [onSessionActiveChange]);
   useTerminalMessage("Gravity", feedback?.message, undefined, taskId);
   useTerminalMessage("Gravity", result?.message, result && !result.success ? "error" : result?.message.includes("hot_reload deferred") ? "warn" : undefined, taskId);
   useTerminalMessage("Gravity", error, "error", taskId);
-  useTerminalMessage("Gravity", running ? STATUS[status] : "", "info", state.id);
+  useTerminalMessage("Gravity", running ? headline : "", "info", state.id);
 
   function update(change: Partial<GravityIdGoalForm>) {
     setArmed(false);
@@ -121,13 +137,15 @@ export function GravityActionPanel({ bridge, connected = true, connectionKey, st
   return <div className="gravity-action">
     <div className="ga-bar">
       <div>
-        <strong role="status">{!online && running ? "连接中断，停止未确认" : STATUS[status]}</strong>
+        <strong role="status" className={!online || error ? "ga-warning" : undefined}>{headline}</strong>
+        {hint && <small>{hint}</small>}
         {taskId && <small>任务 {taskId}</small>}
       </div>
       <div className="ga-buttons">
-        {(running || status === "unavailable") && <ActionButton type="button" disabled={!online || !!pending || status === "submitting"}
-          onClick={() => void query()}>{pending === "query" ? "核验中…" : "核验任务"}</ActionButton>}
-        <ActionButton type="button" className="danger" disabled={!running || !online || pending === "cancel"}
+        {(running || status === "unavailable" || status === "checking") && <ActionButton type="button"
+          disabled={!canQuery} aria-busy={pending === "query"} onClick={() => void query()}>
+          {pending === "query" ? "核验中…" : "核验任务"}</ActionButton>}
+        <ActionButton type="button" className="danger" disabled={!canAbort} aria-busy={pending === "cancel"}
           onClick={() => void abort()}>{pending === "cancel" ? "发送中…" : "中止辨识"}</ActionButton>
       </div>
     </div>
@@ -180,14 +198,14 @@ export function GravityActionPanel({ bridge, connected = true, connectionKey, st
         {issue && <p role="alert" className="ga-warning">{issue}</p>}
         <label className="ga-check"><input type="checkbox" aria-label="安全确认" disabled={!canArm} checked={armed}
           onChange={e => setArmed(e.target.checked)} />我已逐项核实，现场急停就绪，允许全臂运动</label>
-        <ActionButton type="button" className="primary" disabled={!canArm || !armed}
+        <ActionButton type="button" className="primary" disabled={!canArm || !armed} aria-busy={status === "submitting"}
           onClick={() => void start(form)}>启动自动辨识</ActionButton>
       </section>
       <div className="ga-monitor">
         <section className="ga-card">
           <div className="ga-row"><h3>执行进度</h3><TerminalLink source="Gravity">查看操作日志</TerminalLink></div>
           <div className="ga-row">
-            <strong>{phase !== undefined ? PHASE_NAMES[phase] : "等待动作反馈"}</strong>
+            <strong>{phase !== undefined ? "最近反馈 · " + PHASE_NAMES[phase] : running && online ? "等待动作反馈" : "暂无动作反馈"}</strong>
             {phase !== undefined && <small>{phaseLabel(phase)}</small>}
             <span>姿态 {pose ? pose + "/" + total : "—"}</span>
           </div>
@@ -202,7 +220,7 @@ export function GravityActionPanel({ bridge, connected = true, connectionKey, st
         </section>
         {result && <Result result={result} mask={mask} poses={total} />}
         <section className="ga-card">
-          <div className="ga-row"><h3>最近采样 · N·m</h3><small>{capture ? "姿态 " + (capture.poseIndex + 1) : "等待采样"}</small></div>
+          <div className="ga-row"><h3>最近采样 · N·m</h3><small>{capture ? "姿态 " + (capture.poseIndex + 1) : running && online ? "等待采样" : "暂无采样"}</small></div>
           <div className="ga-table">
             <table aria-label="最近一次采样力矩">
               <thead><tr><th>关节</th><th>实测</th><th>模型</th><th>残差</th></tr></thead>

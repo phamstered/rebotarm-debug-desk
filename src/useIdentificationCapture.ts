@@ -7,17 +7,19 @@ import { nativeDesktop } from "./nativeWorkspaceLogic";
 import { MAX_SAMPLES, readArmSample, sweepOutcome, type Dataset } from "./identificationDataLogic";
 import type { IdentificationSample } from "./identificationFitLogic";
 
+type Phase = "passive" | "submitting" | "running" | "canceling" | "retrying" | "awaiting_stop" | "offline";
 type Capture = {
   samples: IdentificationSample[];
   model?: (position: number[]) => number[];
   started: number;
   id?: string;
   connectionKey?: string;
+  phase: Phase;
   retryAt?: number;
   queryAt: number;
-  stopping?: boolean;
   interrupted?: string;
 };
+type FileTask = "import" | "samples" | "report";
 export type CaptureInputs = {
   bridge: BridgeClient;
   connected: boolean;
@@ -27,128 +29,199 @@ export type CaptureInputs = {
   connectionKey?: string;
 };
 
+const moving = (sample: IdentificationSample) => sample.velocity.some(v => Math.abs(v) > .02);
+
+function snapshot(run: Capture) {
+  const rows = run.samples;
+  const end = rows.at(-1)?.timeS ?? 0;
+  return {
+    id: run.id, phase: run.phase, count: rows.length, duration: end - (rows[0]?.timeS ?? 0),
+    recent: rows.slice(-301).filter(row => end - row.timeS <= 6),
+  };
+}
+
 export function useIdentificationCapture({ bridge, connected, topic, blocked, urdf, connectionKey }: CaptureInputs) {
   const session = useRef<Capture | null>(null);
+  const epoch = useRef(0);
+  const disconnected = useRef(false);
+  const file = useRef<FileTask | null>(null);
+  const [fileTask, setFileTask] = useState<FileTask | null>(null);
   const [dataset, setDataset] = useState<Dataset | null>(null);
+  const [previous, setPrevious] = useState(false);
   const [notice, setNotice] = useState("");
-  const [progress, setProgress] = useState<{ count: number; duration: number; id?: string }>();
+  const [progress, setProgress] = useState<ReturnType<typeof snapshot>>();
   const [feedback, setFeedback] = useState("等待六轴反馈");
+  const [inMotion, setInMotion] = useState(false);
   const latest = useRef<{ sample: IdentificationSample; at: number } | undefined>(undefined);
   const modelXml = useRef("");
   const check = useRef("");
   check.current = blocked;
+
+  function show(run: Capture, phase: Phase, message: string) {
+    run.phase = phase;
+    setProgress(snapshot(run));
+    setNotice(message);
+  }
+
+  function replaceDataset(data: Dataset | null, message: string) {
+    if (session.current || file.current) return;
+    setPrevious(false);
+    setDataset(data);
+    setNotice(message);
+  }
+
+  // Claim the operation before the first await. A stale dialog must never unlock
+  // the current connection's operation or replace its data.
+  async function fileOperation(task: FileTask, operation: () => Promise<{ data?: Dataset; message: string }>) {
+    if (session.current || file.current) return;
+    const turn = epoch.current;
+    file.current = task;
+    setFileTask(task);
+    setNotice("");
+    try {
+      const { data, message } = await operation();
+      if (turn !== epoch.current) return;
+      if (data) { setDataset(data); setPrevious(false); }
+      setNotice(message);
+    } catch (error) {
+      if (turn === epoch.current) setNotice((task === "import" ? "导入失败，" : "导出失败，") + String(error));
+    } finally {
+      if (turn === epoch.current) { file.current = null; setFileTask(null); }
+    }
+  }
 
   function finish(run: Capture, reason = "", discard = false) {
     if (session.current !== run) return;
     session.current = null;
     setProgress(undefined);
     if (!discard && run.samples.length) {
-      setDataset({ source: "live", label: run.id ? "自动往返" : "在线采样", samples: run.samples });
+      replaceDataset({ source: "live", label: run.id ? "自动往返" : "在线采样", samples: run.samples }, reason || "只读采样已结束");
+    } else {
+      setPrevious(true);
+      setNotice(reason || "未收到新样本，本轮未拟合");
     }
-    setNotice(reason || (run.samples.length ? "采样完成，已按关节重新拟合" : "没有可用样本"));
   }
 
   async function cancel(reason = "用户中止") {
     const run = session.current;
-    if (!run || run.stopping) return;
+    if (!run || run.phase === "canceling" || run.phase === "awaiting_stop" || run.phase === "offline") return;
     if (!run.id) { finish(run, reason + "，已丢弃中断的样本", true); return; }
+    const turn = epoch.current;
+    const owns = () => turn === epoch.current && session.current === run && run.phase === "canceling";
     run.interrupted = reason;
-    run.stopping = true;
-    setNotice(`${reason}，正在请求停止并等待核验`);
+    show(run, "canceling", reason + "，正在请求停止");
     try {
       const task = await invoke<NativeTaskSnapshot | null>("native_task_snapshot");
-      if (session.current !== run) return;
-      if (task?.kind !== "trajectory" || task.command_id !== run.id) throw new Error("原生任务尚未匹配，将自动重试取消");
+      if (!owns()) return;
+      if (task?.kind !== "trajectory" || task.command_id !== run.id) throw new Error("原生任务尚未匹配");
       await invoke("native_trajectory_cancel", { id: task.id, commandId: run.id });
+      if (owns()) show(run, "awaiting_stop", reason + "，已请求停止，等待原任务停稳证据");
     } catch (error) {
-      if (session.current !== run) return;
-      run.stopping = false;
+      if (!owns()) return;
       run.retryAt = performance.now() + 450;
-      setNotice(`停止未确认，${String(error)}`);
+      show(run, "retrying", `停止未确认，将自动重试。${String(error)}`);
     }
   }
 
-  function terminal(message: BridgeEnvelope) {
-    const run = session.current;
-    if (!run?.id) return;
+  function receive(run: Capture, message: BridgeEnvelope) {
+    if (!run.id || message.command_id !== run.id || session.current !== run) return;
     const outcome = sweepOutcome(message, run.id);
-    if (!outcome) return;
-    if (outcome === "failed") finish(run, message.message || "轨迹未发布", true);
-    else if (outcome === "canceled" || run.interrupted) {
+    if (outcome === "failed") finish(run, "轨迹未发布" + (message.message ? "，" + message.message : ""), true);
+    else if (outcome === "canceled" || (outcome === "succeeded" && run.interrupted)) {
       finish(run, `已核验停止，未采用本次样本（${run.interrupted || "自动往返取消"}）`, true);
-    } else if (check.current || !run.samples.length || !latest.current || performance.now() - latest.current.at > 500) {
-      finish(run, "已核验停止，" + (check.current || "缺少有效反馈") + "，未采用本次样本", true);
-    } else finish(run, "已回到起点并核验停稳，已按实测速度配对");
-  }
-
-  function reset() {
-    latest.current = undefined;
-    setFeedback("等待六轴反馈");
-    setDataset(current => current?.source === "live" ? null : current);
-    const run = session.current;
-    if (run?.id) {
-      run.samples = [];
-      run.interrupted = "连接中断";
-      setNotice("连接中断，原生任务正在核验停机");
-    } else {
-      session.current = null;
-      setProgress(undefined);
-      setNotice("");
+    } else if (outcome === "succeeded") {
+      if (check.current || !run.samples.length || !latest.current || performance.now() - latest.current.at > 500) {
+        finish(run, "已核验停止，" + (check.current || "缺少有效反馈") + "，未采用本次样本", true);
+      } else finish(run, "已回到起点并核验停稳，已按实测速度配对");
+    } else if (message.op === "trajectory_task_state" && message.terminal === false &&
+        (message.task_phase === "stopping" || message.task_phase === "uncertain")) {
+      run.interrupted ||= "远端停止";
+      show(run, "awaiting_stop", "远端已进入停止流程，等待原任务停稳证据");
     }
   }
 
   useEffect(() => {
-    reset();
-    if (!connected) return;
+    let active = connected;
     let issue = "";
-    let active = true;
     let querying = false;
-    // An event can arrive while the page is disconnected. Only a correlated
-    // terminal with the same evidence as the live event can close this run.
+
+    function reset() {
+      ++epoch.current;
+      const repeatedDisconnect = !active && disconnected.current;
+      disconnected.current = !active;
+      file.current = null;
+      setFileTask(null);
+      latest.current = undefined;
+      setFeedback("等待六轴反馈");
+      setInMotion(false);
+      setDataset(current => current?.source === "live" ? null : current);
+      const run = session.current;
+      if (run?.id) {
+        run.samples = [];
+        run.interrupted = "连接中断";
+        run.queryAt = 0;
+        if (!active || run.connectionKey !== connectionKey) {
+          show(run, "offline", "连接中断，停止未确认。请重连原机器人核验");
+        } else {
+          show(run, "retrying", "已重连，正在按原任务编号核验停止");
+        }
+      } else {
+        session.current = null;
+        setProgress(undefined);
+        // A disconnect event can precede the parent changing connected to false.
+        if (!repeatedDisconnect) {
+          setPrevious(!!run);
+          setNotice(run ? "连接中断，已丢弃本轮样本" : "");
+        }
+      }
+    }
+    reset();
+    if (!connected) return () => { ++epoch.current; };
+
+    // An event can arrive while disconnected. A status reply needs the same
+    // command ID, phase and terminal evidence as the corresponding live event.
     async function reconcile(run: Capture) {
       querying = true;
       try {
         const reply = await bridge.request({ op: "trajectory_task_status", command_id: run.id });
         if (!active || session.current !== run || reply.op !== "trajectory_task_status" ||
-            reply.command_id !== run.id || reply.known !== true || reply.terminal !== true ||
-            reply.busy !== false || reply.result?.op !== "trajectory_task_state" ||
-            reply.task_phase !== reply.result.task_phase) return;
-        terminal(reply.result);
+            reply.command_id !== run.id || reply.known !== true) return;
+        if (reply.terminal === true && reply.busy === false && reply.result?.op === "trajectory_task_state" &&
+            reply.result.task_phase === reply.task_phase && reply.result.terminal === true) {
+          receive(run, reply.result);
+        } else if (reply.terminal === false && reply.busy === true) {
+          receive(run, { ...reply, op: "trajectory_task_state" });
+        }
       } catch {
         // Keep the original task locked until the native owner or Bridge supplies proof.
       } finally { querying = false; }
     }
     const update = () => {
+      if (!active) return;
       const run = session.current;
       const last = latest.current;
       const now = performance.now();
       const error = issue || (!last ? "等待六轴反馈" : now - last.at > 500 ? "六轴反馈已过期" : "");
       setFeedback(error);
-      if (!run) return;
-      if (run.connectionKey !== connectionKey) {
-        setNotice("请连接原机器人以核验停止");
-        return;
-      }
-      if (run.interrupted && !run.stopping && now >= (run.retryAt ?? 0)) void cancel(run.interrupted);
+      if (!run || run.phase === "offline") return;
+      if (run.phase === "retrying" && now >= (run.retryAt ?? 0)) void cancel(run.interrupted);
       if (run.id && !querying && now >= run.queryAt) {
         run.queryAt = now + 1000;
         void reconcile(run);
       }
-      if (!run.interrupted && (check.current || error)) {
-        void cancel(check.current || error);
-        return;
-      }
-      const rows = run.samples;
-      setProgress({ id: run.id, count: rows.length, duration: (rows.at(-1)?.timeS ?? 0) - (rows[0]?.timeS ?? 0) });
+      if (run.interrupted) return;
+      if (check.current || error) { void cancel(check.current || error); return; }
+      setProgress(snapshot(run));
     };
     const stop = bridge.onMessage(message => {
-      if (message.op === "disconnected") { reset(); return; }
+      if (!active) return;
+      if (message.op === "disconnected") { active = false; reset(); return; }
+      const run = session.current;
       if (message.op === "trajectory_task_state") {
-        if (session.current?.connectionKey === connectionKey) terminal(message);
+        if (run && run.connectionKey === connectionKey) receive(run, message);
         return;
       }
       if (message.op !== "topic_message" || message.topic !== topic) return;
-      const run = session.current;
       try {
         const sample = readArmSample(message.data);
         const now = performance.now();
@@ -158,6 +231,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
           if (sample.timeS === latest.current.sample.timeS) return;
           throw new Error("关节源时间倒退，请重新采样");
         }
+        if (!latest.current || moving(latest.current.sample) !== moving(sample)) setInMotion(moving(sample));
         latest.current = { sample, at };
         issue = "";
         if (!run || run.interrupted || at < run.started) return;
@@ -173,45 +247,48 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       } catch (error) {
         latest.current = undefined;
         issue = error instanceof Error ? error.message : String(error);
+        setFeedback(issue);
         if (run && !run.interrupted) void cancel(issue);
       }
     });
     const timer = window.setInterval(update, 150);
-    return () => { active = false; stop(); clearInterval(timer); };
+    return () => { active = false; ++epoch.current; stop(); clearInterval(timer); };
   }, [bridge, connected, topic, connectionKey]);
 
-  // A changed model invalidates a static run even if the next frame is delayed.
   useEffect(() => {
     if (session.current?.model && modelXml.current !== urdf) void cancel("URDF 已变化");
   }, [urdf]);
 
   function start(model?: Capture["model"], axis?: string) {
+    if (session.current || file.current) return;
     const last = latest.current;
-    if (session.current || !connected || blocked || !last || performance.now() - last.at > 500) {
+    if (!connected || blocked || !last || performance.now() - last.at > 500) {
       setNotice(blocked || "无法开始，请检查新鲜反馈与任务状态");
       return;
     }
-    if (axis && (!nativeDesktop() || last.sample.velocity.some(v => Math.abs(v) > .02))) {
+    if (axis && (!nativeDesktop() || moving(last.sample))) {
       setNotice("自动往返需要原生桌面，且六轴须停稳");
       return;
     }
-    const run: Capture = { samples: [], started: performance.now(), connectionKey, queryAt: performance.now() + 1000, model, id: axis ? crypto.randomUUID() : undefined };
+    const turn = epoch.current;
+    const run: Capture = {
+      samples: [], started: performance.now(), connectionKey, queryAt: performance.now() + 1000,
+      model, id: axis ? crypto.randomUUID() : undefined, phase: axis ? "submitting" : "passive",
+    };
     session.current = run;
     modelXml.current = urdf;
-    setProgress({ count: 0, duration: 0, id: run.id });
-    setNotice(run.id ? "等待 Jetson 核验并发布轨迹" : "正在记录实测反馈");
+    show(run, run.phase, run.id ? "等待 Jetson 核验并发布轨迹" : "正在记录实测反馈，停止后拟合");
     if (!run.id) return;
     void bridge.request({ op: "trajectory_command", command_id: run.id, friction_joint: axis, confirmation: "ARMED" })
       .then(reply => {
-        if (session.current !== run) return;
-        terminal(reply);
-        if (session.current !== run) return;
-        if (run.interrupted) { void cancel(run.interrupted); return; }
+        if (turn !== epoch.current || session.current !== run) return;
+        receive(run, reply);
+        if (session.current !== run || run.interrupted) return;
         if (reply.op === "trajectory_command_ack" && reply.accepted === true && reply.command_id === run.id) {
-          setNotice("轨迹已发布，等待往返完成与停稳证据");
+          show(run, "running", "轨迹已发布，等待往返完成与停稳证据");
         } else void cancel("未收到匹配的轨迹回执");
       }).catch(error => {
-        if (session.current === run && !run.interrupted) void cancel(`受理结果未知，${String(error)}`);
+        if (turn === epoch.current && session.current === run && !run.interrupted) void cancel(`受理结果未知，${String(error)}`);
       });
   }
 
@@ -221,5 +298,5 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       if (check.current || !latest.current || performance.now() - latest.current.at > 500) void cancel(check.current || "六轴反馈已过期");
       else finish(run);
     }
-  }, progress, dataset, setDataset, notice, setNotice, feedback };
+  }, progress, dataset, previous, notice, setNotice, feedback, inMotion, fileTask, fileOperation, replaceDataset };
 }

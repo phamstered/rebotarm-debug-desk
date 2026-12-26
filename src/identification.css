@@ -51,8 +51,36 @@
 .id-row, .id-summary { justify-content: space-between; }
 .id-card p { color: #a1bdce; margin: 0; line-height: 1.7; overflow-wrap: anywhere; }
 .id-tag { background: #142e3b; color: #9fcede; border-radius: 4px; padding: 3px 8px; font-size: 11px; }
-.id-counters, .id-tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.id-counters { padding: 12px 14px; background: #081620; border-radius: 6px; }
+.id-counters, .id-tools, .id-controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.id-task {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 210px 280px;
+  gap: 12px 20px;
+  align-items: center;
+  padding: 12px 18px;
+  background: #0e222f;
+}
+.id-task[data-active=true] {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  border-color: #2e726e;
+  box-shadow: 0 4px 12px #030b12aa;
+}
+.id-state { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.id-state strong { color: #d4e6ef; font-size: 15px; }
+.id-state[data-warning=true] strong { color: #f3bb72; }
+.id-task[data-active=true] strong { color: var(--cyan); }
+.id-task .id-note { font-size: 12px; color: #a9c3d3; }
+.id-counters { grid-template-columns: 1.2fr 1fr; }
+.id-controls { grid-template-columns: 1fr 1.1fr; }
+.id-controls button { min-width: 0; }
+.id-files { display: grid; gap: 10px; }
+.id-files:first-child { border-bottom: 1px solid var(--line); padding-bottom: 12px; }
+.id-files:last-child { border-top: 1px solid var(--line); padding-top: 12px; }
+.id-source { gap: 10px; }
+.id-source small { overflow-wrap: anywhere; }
 .id-counters b { display: block; font-size: 21px; font-weight: 550; line-height: 1.4; }
 .id-counters small { font-weight: 400; }
 .id-card button, .id-header > button {
@@ -66,15 +94,17 @@
 }
 .id-card button:hover:enabled, .id-tabs button:hover:enabled { color: white; border-color: #4ca0b3; }
 .id-card button:disabled, .id-tabs button:disabled:not([aria-pressed=true]) { opacity: .5; cursor: not-allowed; }
-.id-source .id-row > button { flex: 1; }
+.id-card button:active:enabled { filter: brightness(.82); }
+.id-card button:focus-visible, .id-tabs button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.id-card .id-controls button { padding: 8px 4px; }
 .id-card button.id-primary { color: #092426; background: var(--cyan); border-color: transparent; }
 .id-card button.id-primary:hover:enabled { background: #7aefe1; color: #092426; }
 .id-card button.id-stop { background: #541f27; border-color: #c86762; color: #ffc1be; }
 .id-auto { border-top: 1px solid var(--line); padding-top: 14px; gap: 9px; }
 .id-auto label { display: flex; gap: 8px; color: #f3c389; align-items: flex-start; }
 .id-auto input { width: 15px; height: 15px; margin: 2px 0; flex-shrink: 0; accent-color: var(--cyan); }
-.id-auto button { background: #302519; color: #f4c789; border-color: #79593b; }
-.id-card .id-note { background: #122d39; padding: 8px 12px; border-radius: 6px; color: #badaea; }
+.id-auto > button { background: #302519; color: #f4c789; border-color: #79593b; }
+
 .id-summary b { color: #e1f1fa; font-weight: 600; }
 .id-axes { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
 .id-axes button { padding: 6px 0; }
@@ -101,11 +131,25 @@
 .id-results summary { color: #a6c7d8; cursor: pointer; }
 .id-results details p { margin-top: 6px; }
 .id-results code { display: block; overflow-wrap: anywhere; background: #081620; padding: 8px; }
+@container identification (max-width: 840px) {
+  .id-task { grid-template-columns: minmax(0, 1fr) 205px; gap: 8px 12px; }
+  .id-controls { grid-column: 1 / -1; }
+}
 @container identification (max-width: 750px) {
   .id-content { grid-template-columns: minmax(0, 1fr); }
   .id-body, .id-card { padding: 12px; }
+  .id-content { gap: 10px; }
+  .id-task[data-active=true] ~ .id-chart { grid-row: 2; }
   .id-header, .id-tabs { padding: 0 12px; }
   .id-header > div:first-child span { display: none; }
   .id-tabs { gap: 12px; font-size: 12px; }
   .id-card h2 { font-size: 14px; }
+}
+@container identification (max-width: 520px) {
+  .id-task { grid-template-columns: minmax(0, 1fr); }
+  .id-counters { grid-template-columns: 1.15fr 1fr; }
+  .id-counters b { display: inline; margin-left: 6px; font-size: 15px; }
+  .id-counters small { font-size: 11px; }
+  .id-task .id-note { max-height: 3.2em; overflow: auto; }
+  .id-task .id-controls button { font-size: 12px; }
 }
