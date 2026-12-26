@@ -74,9 +74,8 @@ inline PositionMotionModel gripper_motion_model(const PositionMotionModel &arm,
 }
 inline std::vector<double> edited_motion_target(const std::vector<double> &actual,
     const std::vector<std::pair<std::string, double>> &edits, const PositionMotionModel &model) {
-  validate_position_target(actual, model);
   if (edits.empty() || edits.size() > model.joint_names.size()) throw std::runtime_error("关节目标数量无效");
-  auto target = actual;
+  auto target = bounded_motion_start(actual, model);
   std::vector<std::string> seen;
   for (const auto &edit : edits) {
     const auto found = std::find(model.joint_names.begin(), model.joint_names.end(), edit.first);

@@ -66,6 +66,18 @@ int main() {
     PositionMotionModel model;model.joint_names={"joint1"};model.lower={-1.};model.upper={1.};
     TrajectoryCommand path{"/arm_trajectory_controller/joint_trajectory",{"joint1"},{{{0.},{0.},.1},{{.1},{0.},2.}}};
     validate_direct_trajectory(path,model,{0.},{0.},{1.},{1.});
+    auto boundary = path;
+    boundary.points[0].positions = {1.};
+    boundary.points[1].positions = {.95};
+    validate_direct_trajectory(boundary,model,{1.001},{0.},{1.},{1.},DirectSeed::RawMeasurement);
+    rejects([&]{validate_direct_trajectory(boundary,model,{1.001},{0.},{1.},{1.});});
+    rejects([&]{validate_direct_trajectory(boundary,model,{1.011},{0.},{1.},{100.},DirectSeed::RawMeasurement);});
+    // Zero nominal displacement after projection must not mask the raw dynamics.
+    rejects([&]{validate_direct_trajectory(boundary,model,{1.009},{0.},{1.},{1.},DirectSeed::RawMeasurement);});
+    for (auto &point:boundary.points) point.velocities.clear();
+    rejects([&]{validate_direct_trajectory(boundary,model,{1.009},{0.},{.05},{1.},DirectSeed::RawMeasurement);});
+    boundary.points[0].positions = {1.001};
+    rejects([&]{validate_direct_trajectory(boundary,model,{1.001},{0.},{1.},{1.},DirectSeed::RawMeasurement);});
     // Matching knots alone do not prove the seed-to-first segment safe.
     rejects([&]{validate_direct_trajectory(path,model,{.5},{0.},{1.},{1.});});
     auto bad=path;bad.points[1].positions={2.};

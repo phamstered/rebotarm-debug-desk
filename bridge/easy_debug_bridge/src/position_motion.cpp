@@ -149,6 +149,7 @@ struct PositionMotion::Impl {
     double duration{0}, recommended_duration{0};
     std::string validation_stage;
     Clock::time_point started{Clock::now()}, lease_at{Clock::now()}, result_at{}, settled_at{}, cancel_at{};
+    Clock::time_point dispatch_sample{};
     bool cancel_requested{false}, terminal{false}, no_motion{false}, explicit_disable{false};
     int code{0}; bool failed_result{false}, planning_finished{false};
     std::shared_ptr<GroupRun> group;
@@ -180,7 +181,7 @@ struct PositionMotion::Impl {
   GripperCalibration direct_calibration;
   std::string direct_model_signature, direct_last_phase, direct_drive_identity;
   bool direct_gripper{false};
-  Clock::time_point direct_hold_requested{};
+  Clock::time_point direct_hold_requested{}, direct_dispatch_sample{};
   rclcpp::Publisher<trajectory_msgs::msg::JointTrajectory>::SharedPtr arm_trajectory, gripper_trajectory;
   std::atomic<int64_t> rgb_stopped_until{0};
   Clock::time_point rgb_stopped_since{}, rgb_stopped_sample{};
@@ -455,7 +456,20 @@ struct PositionMotion::Impl {
       return "JointState Broadcaster /joint_states 源时间戳无效/已过期";
     return "";
   }
-  std::string readiness(bool starting = true, bool planner = true) {
+  enum class ArmCheck { Start, Planning, Running };
+  ArmCheck poll_arm_check() const {
+    if (direct.busy())
+      return joints_at == direct_dispatch_sample ? ArmCheck::Start : ArmCheck::Running;
+    if (!current || current->terminal) return ArmCheck::Start;
+    // A plan-only request cannot move hardware. Apply the start bounds at
+    // admission and again in execute_plan_checked, never on intermediate samples.
+    if (current->plan_only && !current->planning_finished && !current->execution_sent)
+      return ArmCheck::Planning;
+    // The dispatch poll can still see the admitted sample. The next new
+    // measurement is subject to the original hard limits without a grace timer.
+    return joints_at == current->dispatch_sample ? ArmCheck::Start : ArmCheck::Running;
+  }
+  std::string readiness(ArmCheck check = ArmCheck::Start, bool require_stopped = true, bool planner = true) {
     poll_controllers();
     const auto drive_reason = drive_registry->snapshot().error(0x3f);
     if (!drive_reason.empty()) return drive_reason;
@@ -473,12 +487,13 @@ struct PositionMotion::Impl {
     try {
       const auto actual = ordered_arm_values(joints.name, joints.position);
       const auto velocity = ordered_arm_values(joints.name, joints.velocity);
-      validate_position_target(actual, model);
+      if (check == ArmCheck::Running) validate_position_target(actual, model, "运行中实测位置");
+      else if (check != ArmCheck::Planning) bounded_motion_start(actual, model);
       const auto consistency = controller_feedback_consistency(arm_motion_joints(),
           broadcaster_joints.name, broadcaster_joints.position, state.joint_names, state.actual.positions, .02, "rad");
       if (!consistency.empty()) return consistency;
       for (size_t i = 0; i < 6; ++i) {
-        if (starting && std::abs(velocity[i]) > 0.05) return "机械臂尚未停稳";
+        if (require_stopped && std::abs(velocity[i]) > 0.05) return "机械臂尚未停稳";
       }
     } catch (const std::exception &e) { return e.what(); }
     return "";
@@ -520,7 +535,7 @@ struct PositionMotion::Impl {
     return ordered_motion_values(motion_model.joint_names, joints.name, values);
   }
   std::string motion_health(const Motion &m) {
-    auto reason = readiness(false);
+    auto reason = readiness(poll_arm_check(), false);
     if (reason.empty() && drive_registry->snapshot().identity() != m.drive_identity) reason = "运动期间轨迹驱动会话已改变";
     if (reason.empty() && clock_snapshot().generation != m.clock_generation) reason = "运动期间时钟基准改变";
     if (reason.empty() && (m.gripper || (m.group && m.group->spec.uses_gripper))) reason = gripper_readiness(false);
@@ -632,9 +647,11 @@ struct PositionMotion::Impl {
     if (has_gripper) { const auto why = gripper_readiness(); if (!why.empty()) throw std::runtime_error(why); }
     const auto motion_model = has_gripper ? gripper_motion_model(model, gripper_calibration, has_arm) : model;
     const auto actual = measured(motion_model);
-    auto target = pose_field ? actual : joint_targets || rotation_joint ? edited_motion_target(actual, edits, motion_model)
+    const auto raw_arm = ordered_arm_values(joints.name, joints.position);
+    const auto arm_start = bounded_motion_start(raw_arm, model);
+    auto target = pose_field ? arm_start : joint_targets || rotation_joint ? edited_motion_target(actual, edits, motion_model)
       : r.data.get<bool>("home", false) ? model.home : read_values(r.data);
-    if (gripper_position) { if (pose_field) target.back() = *gripper_position; else target.push_back(*gripper_position); }
+    if (gripper_position) target.push_back(*gripper_position);
     double duration = 0;
     if (r.data.get_child_optional("motion_duration_s")) {
       duration = r.data.get<double>("motion_duration_s"); validate_motion_duration(duration);
@@ -659,7 +676,7 @@ struct PositionMotion::Impl {
     m->send = r.send; m->duration = duration;
     // POS_VEL plans always pass through continuous-spline validation/retiming
     // with the firmware motor cap converted to robot joint units.
-    m->plan_only = bool(group) || duration > 0 || has_gripper || bool(pose_field) ||
+    m->plan_only = bool(group) || duration > 0 || has_gripper || bool(pose_field) || arm_start != raw_arm ||
         (drive.drive.have && drive.drive.runtime.managed);
     m->tcp = bool(pose_field); m->tcp_model = std::move(pose_model); m->tcp_target = pose_target;
     // Automated clients (including visual pick) use the same position_move
@@ -696,7 +713,7 @@ struct PositionMotion::Impl {
     goal.request.max_velocity_scaling_factor = 1.0; goal.request.max_acceleration_scaling_factor = 1.0;
     goal.request.start_state.is_diff = true;
     goal.request.start_state.joint_state.name = arm_motion_joints();
-    goal.request.start_state.joint_state.position = ordered_arm_values(joints.name, joints.position);
+    goal.request.start_state.joint_state.position = arm_start;
     if (has_gripper) {
       goal.request.start_state.joint_state.name.push_back(gripper_motion_joint());
       goal.request.start_state.joint_state.position.push_back(calibrated_gripper_value(joints.name, joints.position, gripper_calibration));
@@ -737,7 +754,7 @@ struct PositionMotion::Impl {
           !group->spec.steps.at(group->timeline.index).gripper_position;
       if (group_gripper_hold || ((joint_targets || rotation_joint) && std::none_of(edits.begin(), edits.end(),
           [&](const auto &edit) { return edit.first == c.joint_name; }))) {
-        c.position = actual[i];
+        c.position = group_gripper_hold ? actual[i] : target[i];
         c.tolerance_above = c.tolerance_below = motion_hold_tolerance(c.joint_name);
         goal.request.path_constraints.joint_constraints.push_back(c);
         m->held_axes.push_back(i);
@@ -939,10 +956,12 @@ struct PositionMotion::Impl {
     m->validation_stage = "start_and_goal";
     const auto actual = measured(m->model, false, &m->calibration);
     for (size_t i = 0; i < m->model.joint_names.size(); ++i) {
-      if (std::abs(points.front().positions[i] - actual[i]) > (m->model.joint_names[i] == gripper_motion_joint() ? .001 : start_tolerance))
+      const double tolerance = m->model.joint_names[i] == gripper_motion_joint() ? .001 : start_tolerance;
+      const double planned = points.front().positions[i];
+      if (actual[i] < planned - tolerance || actual[i] > planned + tolerance)
         throw std::runtime_error("规划后实测起点已变化，请重新规划 joint=" + m->model.joint_names[i] +
-            " planned=" + motion_number(points.front().positions[i]) + " actual=" + motion_number(actual[i]) +
-            " tolerance=" + motion_number(m->model.joint_names[i] == gripper_motion_joint() ? .001 : start_tolerance));
+            " planned=" + motion_number(planned) + " actual=" + motion_number(actual[i]) +
+            " tolerance=" + motion_number(tolerance));
       if ((!m->tcp || m->model.joint_names[i] == gripper_motion_joint()) && std::abs(points.back().positions[i] - m->target[i]) > motion_goal_tolerance(m->model.joint_names[i]) + 1e-9)
         throw std::runtime_error("规划轨迹终点与目标不匹配 joint=" + m->model.joint_names[i] +
             " planned=" + motion_number(points.back().positions[i]) + " target=" + motion_number(m->target[i]) +
@@ -1010,6 +1029,7 @@ struct PositionMotion::Impl {
     if (!dispatch_error.empty() || dispatch_drive.identity() != m->drive_identity)
       throw std::runtime_error(dispatch_error.empty() ? "执行前驱动会话已变化" : dispatch_error);
     m->execution_sent = true; // A submission exception is uncertain publication.
+    m->dispatch_sample = joints_at;
     try { execute_action->async_send_goal(goal, options); }
     catch (const std::exception &e) {
       m->cancel_requested = true; m->cancel_at = Clock::now();
@@ -1060,7 +1080,7 @@ struct PositionMotion::Impl {
       throw std::runtime_error("本会话没有可暂停/继续的动作组");
     auto &timeline = m->group->timeline;
     if (at_group_boundary(m)) {
-      const auto reason = readiness(false); if (!reason.empty()) throw std::runtime_error(reason);
+      const auto reason = readiness(ArmCheck::Running, false); if (!reason.empty()) throw std::runtime_error(reason);
       if (m->group->spec.uses_gripper) { const auto why = gripper_readiness(false); if (!why.empty()) throw std::runtime_error(why); }
       group_wait(m, false);
       if (m->cancel_requested) throw std::runtime_error("停留/暂停保持检查失败，已请求取消");
@@ -1227,7 +1247,7 @@ struct PositionMotion::Impl {
     auto command=parse_task_trajectory(r.data);
     const bool gripper=command.topic=="/"+gripper_controller+"/joint_trajectory";
     if (!gripper && command.topic!="/"+controller+"/joint_trajectory") throw std::runtime_error("直接轨迹只支持 arm/gripper 已核验控制器");
-    auto reason=readiness(true,false);
+    auto reason=readiness(ArmCheck::Start,true,false);
     if (reason.empty() && gripper) reason=gripper_readiness(true,false);
     if (!reason.empty()) throw std::runtime_error(reason);
     auto checked_model=gripper ? gripper_motion_model(model,gripper_calibration,false) : model;
@@ -1255,7 +1275,10 @@ struct PositionMotion::Impl {
         ordered_motion_values(command.joint_names,feedback.joint_names,seed->positions),
         ordered_motion_values(command.joint_names,feedback.joint_names,seed->velocities),vmax,amax);
     }
-    validate_direct_trajectory(command,checked_model,measured(checked_model),measured(checked_model,true),vmax,amax);
+    // The controller's actual and desired interpolation seeds above stay strict.
+    // Only the independent raw STM32 preflight measurement gets the arm margin.
+    validate_direct_trajectory(command,checked_model,measured(checked_model),
+        measured(checked_model,true),vmax,amax,DirectSeed::RawMeasurement);
     auto publisher=gripper ? gripper_trajectory : arm_trajectory;
     if (!publisher->get_subscription_count()) throw std::runtime_error("轨迹控制器订阅不可用");
     trajectory_msgs::msg::JointTrajectory message;
@@ -1286,6 +1309,7 @@ struct PositionMotion::Impl {
         throw std::runtime_error(final_reason.empty() ? "发布前轨迹驱动会话改变" : final_reason);
       message.header.stamp.sec=0;message.header.stamp.nanosec=0;
       direct.sending(id,node.now().nanoseconds(),Clock::now());
+      direct_dispatch_sample=joints_at;
       publisher->publish(message);
     } catch (...) {
       if (direct.active() && direct.active()->sent) direct.cancel(id);
@@ -1320,7 +1344,7 @@ struct PositionMotion::Impl {
     const auto at=Clock::now();direct.tick(at);
     auto &task=*direct.active();
     if (!task.stopping) {
-      auto reason=readiness(false,false);
+      auto reason=readiness(poll_arm_check(),false,false);
       if (reason.empty() && direct_gripper) reason=gripper_readiness(false,false);
       if (drive_registry->snapshot().identity()!=direct_drive_identity) reason="直接轨迹期间驱动会话发生变化";
       if (model_signature!=direct_model_signature) reason="直接轨迹期间模型发生变化";
@@ -1409,7 +1433,7 @@ struct PositionMotion::Impl {
             throw std::runtime_error("只读运动查询字段无效或重复");
       }
       if (!observing && current && current->owner == r.owner && !current->terminal) current->lease_at = Clock::now();
-      const auto reason = readiness();
+      const auto reason = readiness(poll_arm_check());
       const bool home = fresh(model_at, 10) && model.home.size() == 6 && model_error.empty();
       const auto gripper_reason = reason.empty() ? gripper_readiness() : reason;
       std::string gripper_sample;
@@ -1474,7 +1498,7 @@ struct PositionMotion::Impl {
           controller_reason.empty() ? "info" : "warn");
       controller_health_reason = controller_reason;
     }
-    const auto health = readiness(false);
+    const auto health = readiness(poll_arm_check(), false);
     if (health != health_reason) {
       // Controller failures already have a canonical transition above.
       if (health.empty() || health != controller_reason)
