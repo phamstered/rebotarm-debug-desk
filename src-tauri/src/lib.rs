@@ -984,6 +984,37 @@ async fn switch_ros_controllers(
     session::controller_task::start(app, window.label().into(), &hub, profile, activate, deactivate, remote).await
 }
 
+fn validate_identification_samples(window: &str, path: &str, content: &str) -> Result<(), String> {
+    let path = Path::new(path);
+    if !matches!(window, "main" | "page-gravity") || !path.is_absolute()
+        || path.extension().and_then(|s| s.to_str()) != Some("json")
+    {
+        return Err("仅允许辨识页向绝对路径导出 .json 样本".into());
+    }
+    if content.is_empty() || content.len() > 16 * 1_048_576 {
+        return Err("辨识样本为空或超过 16 MiB".into());
+    }
+    #[derive(serde::Deserialize)]
+    struct Samples {
+        schema: String,
+        joints: [String; 6],
+        samples: Vec<serde::de::IgnoredAny>,
+    }
+    let data: Samples = serde_json::from_str(content).map_err(|_| "辨识样本 JSON 无效")?;
+    if data.schema != "rebotarm.samples.v1" || !(1..=20_000).contains(&data.samples.len())
+        || !data.joints.iter().enumerate().all(|(i, joint)| *joint == format!("joint{}", i + 1))
+    {
+        return Err("请导出六轴辨识样本，最多 20,000 帧".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn save_identification_samples(window: tauri::Webview, local_path: String, content: String) -> Result<(), String> {
+    validate_identification_samples(window.label(), &local_path, &content)?;
+    std::fs::write(&local_path, content).map_err(|error| format!("辨识样本保存失败，{error}"))
+}
+
 #[tauri::command]
 fn save_diagnostics_snapshot(local_path: String, content: String) -> Result<(), String> {
     validate_diagnostics_snapshot(&local_path, &content)?;
@@ -1630,6 +1661,7 @@ pub fn run() {
             handeye::handeye_local,
             handeye::handeye_save,
             save_diagnostics_snapshot,
+            save_identification_samples,
             save_motion_log,
             get_rosbag_status,
             start_rosbag_recording,
@@ -2022,6 +2054,23 @@ mod tests {
         assert!(validate_diagnostics_snapshot("relative.json", "{}").is_err());
         assert!(validate_diagnostics_snapshot("/tmp/robot-diagnostics.txt", "{}").is_err());
         assert!(validate_diagnostics_snapshot("/tmp/robot-diagnostics.json", "").is_err());
+    }
+
+    #[test]
+    fn long_identification_samples_keep_the_diagnostics_and_window_boundaries() {
+        let path = "/tmp/motion-samples.json";
+        let sample = r#"{"schema":"rebotarm.samples.v1","joints":["joint1","joint2","joint3","joint4","joint5","joint6"],"samples":[{}]}"#;
+        let long = format!("{}{}", sample, " ".repeat(5 * 1_048_576));
+        assert!(validate_identification_samples("page-gravity", path, &long).is_ok());
+        assert!(validate_identification_samples("main", path, sample).is_ok());
+        assert!(validate_diagnostics_snapshot(path, &long).is_err());
+        assert!(validate_identification_samples("page-motion", path, sample).is_err());
+        assert!(validate_identification_samples("main", "x.json", sample).is_err());
+        assert!(validate_identification_samples("main", "/tmp/x.txt", sample).is_err());
+        assert!(validate_identification_samples("main", path, &sample.replace("joint6", "joint7")).is_err());
+        assert!(validate_identification_samples("main", path, &sample.replace("{}", "")).is_err());
+        assert!(validate_identification_samples("main", path, &sample.replace("{}", &vec!["{}"; 20_001].join(","))).is_err());
+        assert!(validate_identification_samples("main", path, &" ".repeat(16 * 1_048_576 + 1)).is_err());
     }
 
     #[test]

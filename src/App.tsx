@@ -920,6 +920,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           bridgeVersion: message.bridge_version,
           runtimeGateway: message.runtime_gateway,
           frictionSweepSupported: message.friction_sweep_supported,
+          wideIdentificationSupported: message.wide_identification_supported,
           bridgeBuildId: message.bridge_build_id,
           rosDistro: message.ros_distro,
           topicUnsubscribeSupported: message.topic_unsubscribe_supported,
@@ -1359,6 +1360,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       setSshOk(true); setBridgeUp(true); setError("");
       setBridgeHello({ bridgeVersion: hello.bridge_version, bridgeBuildId: hello.bridge_build_id,
         runtimeGateway: hello.runtime_gateway, frictionSweepSupported: hello.friction_sweep_supported,
+        wideIdentificationSupported: hello.wide_identification_supported,
         rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported,
         rgbdSubscriptionIdSupported: hello.rgbd_subscription_id_supported,
@@ -1427,7 +1429,10 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       activeStep = "bridge";
       const hello = await bridge.connect({ ...profile, localPort });
       setBridgeUp(true);
-      setBridgeHello(current => ({...current, bridgeVersion:hello.bridge_version,bridgeBuildId:hello.bridge_build_id,rosDistro:hello.ros_distro,controllersInfoSupported:hello.controllers_info_supported,topicUnsubscribeSupported:hello.topic_unsubscribe_supported}));
+      setBridgeHello(current => ({ ...current, bridgeVersion: hello.bridge_version, bridgeBuildId: hello.bridge_build_id,
+        rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
+        frictionSweepSupported: hello.friction_sweep_supported, wideIdentificationSupported: hello.wide_identification_supported,
+        topicUnsubscribeSupported: hello.topic_unsubscribe_supported }));
       const versionCheck = checkBridgeVersion(hello);
       setBridgeVersionCheck(versionCheck);
       if (versionCheck.status === "mismatch") {
@@ -2191,6 +2196,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
             !hardwareStatus || hardwareStatus.fault_code !== 0 ? "硬件反馈缺失或有故障" :
             !(performance.now() - messages[profile.statusTopic]?.lastAt < 500) ? "硬件反馈已过期" : ""}
           sweepSupported={bridgeHello?.frictionSweepSupported === true}
+          wideSupported={bridgeHello?.wideIdentificationSupported === true}
           onSessionActiveChange={setGravitySessionActive}
           onBusyChange={setPageBusy}
        />

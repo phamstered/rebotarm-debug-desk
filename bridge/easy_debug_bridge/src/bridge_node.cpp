@@ -983,6 +983,9 @@ class BridgeNode : public rclcpp::Node {
         admission_error="Joint4 标定持有任务锁，需等待释放确认";
       if (gravity_id_busy() && (op=="position_move" || op=="position_group_start" || op=="position_group_resume" || op=="visual_pick_start" || op=="trajectory_command" || (op=="joint_command" && request.get<int>("mode",-1)!=3)))
         admission_error="重力辨识持有运动锁，需等待停止确认";
+      if (op=="trajectory_command" && (request.count("range_confirmation") || request.count("range_preview")) &&
+          !wide_identification_supported())
+        admission_error="当前 Bridge 或控制栈不支持大行程辨识，请先更新";
       if (op=="trajectory_command" && visual_pick_->busy())
         admission_error="视觉抓取持有运动锁";
       if(!admission_error.empty()) {
@@ -1009,6 +1012,7 @@ class BridgeNode : public rclcpp::Node {
                      ",\"topic_unsubscribe_supported\":true,\"motor_control_supported\":" + (motor_control_->supported() ? "true" : "false") +
                      ",\"joint4_task_supported\":" + (joint4_calibration_->supported() ? "true" : "false") +
                      ",\"friction_sweep_supported\":" + (!runtime_mode_ && position_motion_->trajectory_supported() && easy_debug_bridge::has_friction_sweep ? "true" : "false") +
+                     ",\"wide_identification_supported\":" + (wide_identification_supported() ? "true" : "false") +
                      ",\"trajectory_task_supported\":" + (position_motion_->trajectory_supported() ? "true" : "false") +
                      ",\"rgb_target_tracking_supported\":" + (!runtime_mode_ && easy_debug_bridge::rgb_target_supported() ? "true" : "false") +
                      ",\"visual_pick_supported\":" + (runtime_mode_ ? "false" : "true") +
@@ -1739,27 +1743,13 @@ class BridgeNode : public rclcpp::Node {
   }
 #endif
 
-    easy_debug_bridge::GravityIdGoalFields parse_gravity_id_goal(
-      const boost::property_tree::ptree &request) const {
-    easy_debug_bridge::GravityIdGoalFields goal;
-    goal.joint_mask = request.get<uint32_t>("joint_mask", easy_debug_bridge::GRAVITY_ID_DEFAULT_JOINT_MASK);
-    goal.mode = static_cast<uint8_t>(request.get<int>("mode", 0));
-    goal.settle_time_s = request.get<double>("settle_time_s", 1.5);
-    goal.capture_window_s = request.get<double>("capture_window_s", 1.0);
-    goal.write_yaml = request.get<bool>("write_yaml", true);
-    goal.hot_reload = request.get<bool>("hot_reload", true);
-    goal.output_yaml_path = request.get<std::string>("output_yaml_path", "");
-    goal.max_effort_nm = request.get<double>("max_effort_nm", 1.0);
-    goal.max_velocity_rad_s = request.get<double>("max_velocity_rad_s", 0.15);
-    goal.command_timeout_ms = request.get<double>("command_timeout_ms", 100.0);
-    goal.lock_gripper = request.get<bool>("lock_gripper", true);
-    goal.confirmation = request.get<std::string>("confirmation", "");
-    if (const auto ids = request.get_child_optional("pose_set_id")) {
-      for (const auto &item : *ids) {
-        goal.pose_set_id.push_back(item.second.get_value<std::string>());
-      }
-    }
-    return goal;
+  bool wide_identification_supported() const {
+#ifdef EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
+    return !runtime_mode_ && position_motion_->trajectory_supported() &&
+           easy_debug_bridge::has_wide_identification;
+#else
+    return false;
+#endif
   }
 
   static std::string gravity_rejected_json(const std::string &id, const std::string &message) {
@@ -1863,14 +1853,8 @@ class BridgeNode : public rclcpp::Node {
   void gravity_id_send_goal(const std::shared_ptr<WebSocketSession> &session,
                             const boost::property_tree::ptree &request,
                             const std::string &request_id) {
-    const auto fields = parse_gravity_id_goal(request);
+    const auto fields = easy_debug_bridge::parse_gravity_id_goal(request, wide_identification_supported());
     if (position_motion_->busy() || visual_pick_->busy()) { session->send(error_message(request_id, "MoveIt 点位运动正在执行，请先取消")); return; }
-    const auto validation = easy_debug_bridge::validate_gravity_id_goal(fields);
-    if (validation != easy_debug_bridge::GravityIdGoalValidation::Ok) {
-      session->send(error_message(
-          request_id, easy_debug_bridge::gravity_id_goal_validation_message(validation)));
-      return;
-    }
 #if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
     const auto id=request.get<std::string>("command_id","");
     {

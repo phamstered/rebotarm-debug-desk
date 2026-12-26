@@ -372,6 +372,8 @@ export type BridgeEnvelope = {
   /** Bitmask of joints the UI wants to command; Bridge requires full firmware coverage. */
   active_joint_mask?: number;
   confirmation?: string;
+  range_confirmation?: "URDF_90";
+  range_preview?: string;
   sequence?: number;
   joint_names?: string[];
   trajectory_points?: TrajectoryPoint[];
@@ -440,6 +442,7 @@ export type BridgeEnvelope = {
   gravity_task_supported?: boolean;
   trajectory_task_supported?: boolean;
   friction_sweep_supported?: boolean;
+  wide_identification_supported?: boolean;
   friction_joint?: string;
   evidence?: string;
   joint4_task_supported?: boolean;

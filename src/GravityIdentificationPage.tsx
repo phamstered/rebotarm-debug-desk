@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { BridgeClient } from "./bridge";
 import { GravityActionPanel } from "./GravityActionPanel";
 import { IdentificationLivePlot } from "./IdentificationLivePlot";
+import { useIdentificationRange } from "./IdentificationRange";
 import { IdentificationPlot } from "./IdentificationPlot";
 import { NativePageActions } from "./NativePageActions";
 import { operationFailureSummary, useTerminalMessage } from "./terminalLogLogic";
@@ -10,7 +11,7 @@ import { fitIdentification } from "./identificationFitLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
 import { nativeDesktop } from "./nativeWorkspaceLogic";
 import {
-  MAX_BYTES, MAX_SAMPLES, encodeReport, encodeSamples, exampleSamples, parseSamples,
+  MAX_BYTES, encodeReport, encodeSamples, exampleSamples, parseSamples,
   saveIdentificationFile, type IdentificationKind,
 } from "./identificationDataLogic";
 import { useIdentificationCapture } from "./useIdentificationCapture";
@@ -24,6 +25,7 @@ type Props = {
   connectionKey?: string;
   liveBlocked?: string;
   sweepSupported?: boolean;
+  wideSupported?: boolean;
   onBack?(): void;
   onSessionActiveChange?(active: boolean): void;
   onBusyChange?(reason: string): void;
@@ -39,7 +41,7 @@ const phases = {
 const fileLabels = { import: "正在导入样本", samples: "正在导出样本", report: "正在导出报告" };
 
 export function GravityIdentificationPage({
-  bridge, connected, connectionKey, topic = "/stm32/joint_states", urdf = "", liveBlocked = "", sweepSupported,
+  bridge, connected, connectionKey, topic = "/stm32/joint_states", urdf = "", liveBlocked = "", sweepSupported, wideSupported,
   onSessionActiveChange, onBusyChange, onBack,
 }: Props) {
   const [tab, setTab] = useState<keyof typeof tabs>("gravity");
@@ -66,6 +68,10 @@ export function GravityIdentificationPage({
     !sweepSupported ? "请更新 ROS 2 控制栈和 Bridge，或检查运行模式" :
     !gravityAvailable ? "等待远端任务核验。如未恢复，请到自动重力任务页核验" :
     inMotion ? "请等待六轴停稳，速度绝对值均须 ≤ 0.02 rad/s" : "");
+  const range = useIdentificationRange({
+    urdf, positions: capture.positions, axis, connected, supported: wideSupported && sweepSupported,
+    running: sweep, locked: busy, blocked: !!autoReason || busy || gravity, disarm: () => setArmed(false),
+  });
   const fits = useMemo(() => dataset && fitIdentification(kind, dataset.samples), [kind, dataset]);
   const fit = fits?.[axis];
   const valid = fits?.filter(item => !item.error).length ?? 0;
@@ -82,7 +88,7 @@ export function GravityIdentificationPage({
   useEffect(() => {
     if (remote && !sweep) setTab("action");
   }, [remote, sweep]);
-  useEffect(() => { setArmed(false); }, [axis, tab, autoReason, busy, dataset, bridge, topic, connectionKey]);
+  useEffect(range.clear, [axis, tab, autoReason, busy, dataset, bridge, topic, connectionKey]);
   useEffect(() => {
     onSessionActiveChange?.(remote || !!progress?.id);
     return () => onSessionActiveChange?.(false);
@@ -93,16 +99,16 @@ export function GravityIdentificationPage({
   }, [busy, onBusyChange]);
 
   function load(input: File) {
-    setArmed(false);
+    range.clear();
     void fileOperation("import", async () => {
-      if (input.size > MAX_BYTES) throw new Error("样本文件超过 5 MiB");
+      if (input.size > MAX_BYTES) throw new Error(`样本文件超过 ${MAX_BYTES / 1024 / 1024} MiB`);
       const rows = parseSamples(await input.text());
       return { data: { source: "import", label: input.name, samples: rows }, message: "导入成功，仅供离线复核" };
     });
   }
   function save(report: boolean) {
     if (!dataset || !fits || (report && !valid)) return;
-    setArmed(false);
+    range.clear();
     void fileOperation(report ? "report" : "samples", async () => {
       const name = kind + (report ? "-report.json" : "-samples.json");
       const content = report ? encodeReport(kind, dataset, fits) : encodeSamples(dataset.samples);
@@ -115,8 +121,7 @@ export function GravityIdentificationPage({
   }
   function startSweep() {
     if (autoReason || busy || !armed || tab !== "friction") return;
-    setArmed(false);
-    capture.start(undefined, ARM_JOINT_NAMES[axis]);
+    range.submit(preview => capture.start(undefined, ARM_JOINT_NAMES[axis], preview));
   }
   const axes = <div className="id-axes" role="group" aria-label="分析关节">
     {ARM_JOINT_NAMES.map((joint, i) => <button key={joint} aria-pressed={i === axis}
@@ -128,7 +133,7 @@ export function GravityIdentificationPage({
     <div className="id-tools">
       <input ref={file} hidden type="file" aria-label="样本文件" accept=".json" disabled={busy}
         onChange={event => { const selected = event.target.files?.[0]; event.target.value = ""; if (selected) load(selected); }} />
-      <button disabled={busy} onClick={() => { setArmed(false); file.current?.click(); }}>{fileTask === "import" ? "导入中…" : "导入样本"}</button>
+      <button disabled={busy} onClick={() => { range.clear(); file.current?.click(); }}>{fileTask === "import" ? "导入中…" : "导入样本"}</button>
       <button disabled={busy} onClick={example}>查看示例</button>
       <button disabled={busy || !dataset} onClick={() => save(false)}>{fileTask === "samples" ? "导出中…" : "导出样本"}</button>
       <button disabled={busy || !dataset} onClick={() => replaceDataset(null, "样本已清空")}>清空</button>
@@ -149,24 +154,26 @@ export function GravityIdentificationPage({
     <div className="id-body">
       <div hidden={tab !== "action"}>
         <GravityActionPanel bridge={bridge} connected={connected} connectionKey={connectionKey} onSessionActiveChange={setRemote}
-          onAvailabilityChange={setGravityAvailable}
+          onAvailabilityChange={setGravityAvailable} urdf={urdf} wideSupported={wideSupported}
+          positions={feedback ? undefined : capture.positions} inMotion={inMotion}
+          latestStationaryPositions={capture.latestStationaryPositions}
           startBlocked={tab !== "action" ? "请先打开自动重力任务" : !nativeDesktop() ? "自动重力任务需使用原生桌面" : liveBlocked} />
       </div>
       {tab !== "action" && <div className="id-content">
         <section className="id-card id-task" aria-label="当前任务" data-active={!!progress}>
           <div className="id-state" role="status" data-warning={!!(previous || (dataset && !valid)) && !busy}>
-            <strong>{sweep && `J${axis + 1} 自动往返 · `}{status}</strong>
+            <strong>{sweep && range.wide && "大行程 · "}{sweep && `J${axis + 1} 自动往返 · `}{status}</strong>
             <span className="id-note">{hint}</span>
           </div>
           <div className="id-counters">
-            <div><small>采样帧数</small><b>{count.toLocaleString()} <small>/ {MAX_SAMPLES}</small></b></div>
+            <div><small>采样帧数</small><b>{count.toLocaleString()} <small>/ {capture.maxSamples}</small></b></div>
             <div><small>时长</small><b>{duration.toFixed(2)} <small>s</small></b></div>
           </div>
           <div className="id-controls">
             <button className="id-primary" disabled={!!reason || busy}
               aria-describedby="id-readiness" onClick={() => {
                 if (reason || busy) return;
-                setArmed(false);
+                range.clear();
                 capture.start(gravity ? model.solve : undefined);
               }}>开始只读采样</button>
             {sweep ? <button className="id-stop" disabled={!canCancel} onClick={() => void capture.cancel()}>
@@ -187,14 +194,15 @@ export function GravityIdentificationPage({
           {!gravity && <div className="id-auto">
             <div className="id-row"><h3>自动往返 · J{axis + 1}</h3><small>选择测试轴</small></div>
             {axes}
-            <p>受管 MIT 轨迹将从当前位置先减小 0.12 rad，再以 0.08 和 0.16 rad/s 在 ±0.12 rad 内往返，约 16.7 秒后回到起点。无避障规划。</p>
-            <label><input type="checkbox" checked={armed} disabled={!!autoReason || busy}
+            {range.picker}
+            {!range.wide && <p>受管 MIT 轨迹将从当前位置先减小 0.12 rad，再以 0.08 和 0.16 rad/s 在 ±0.12 rad 内往返，约 16.7 秒后回到起点。无避障规划。</p>}
+            <label><input type="checkbox" checked={armed} disabled={!range.canArm}
               onChange={e => setArmed(e.target.checked)} />已核对轴号与行程，工作区无障碍，机械臂有保护，急停可用</label>
-            <button disabled={!!autoReason || busy || !armed} aria-describedby="id-sweep-reason"
+            <button disabled={!range.canArm || !armed} aria-describedby="id-sweep-reason"
               onClick={startSweep}>启动 J{axis + 1} 自动往返</button>
             <small id="id-sweep-reason">{sweep ? "任务 " + progress.id :
               progress ? "请先结束只读采样" : fileTask ? "请等待文件操作结束" :
-              (!connected ? "连接后可核验受管 MIT 轨迹模式" : autoReason) || (armed ? "已确认本次运动，切换关节需重新确认" : "请核对行程并勾选安全确认")}</small>
+              (!connected ? "连接后可核验受管 MIT 轨迹模式" : autoReason) || (!range.canArm ? "请先核验并确认大行程" : armed ? "已确认本次运动，切换关节需重新确认" : "请核对行程并勾选安全确认")}</small>
           </div>}
           {connected && files}
         </section>

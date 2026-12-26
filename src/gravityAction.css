@@ -83,3 +83,17 @@
   .ga-buttons button { flex: 1 1 0; min-width: 0; padding-inline: 4px; }
   .ga-params { grid-template-columns: minmax(0, 1fr); }
 }
+
+.ga-effort {
+  display: grid;
+  grid-template-columns: auto repeat(2, minmax(0, 1fr));
+  gap: 4px 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: #081620;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.ga-effort > div { display: contents; }
+.ga-effort > span { color: #99b3c2; }
+.ga-effort strong { color: #7de4d7; font-weight: 600; }

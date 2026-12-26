@@ -1,15 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { buildWideRange, wideStartIssue, wideSweepSeconds } from "./identificationRangeLogic";
+import { ARM_JOINT_NAMES } from "./positionLogic";
 import type { BridgeClient } from "./bridge";
 import type { BridgeEnvelope, NativeTaskSnapshot } from "./types";
 import { bridgeReceivedAt } from "./nativeBridgeLogic";
 import { nativeDesktop } from "./nativeWorkspaceLogic";
-import { MAX_SAMPLES, readArmSample, sweepOutcome, type Dataset } from "./identificationDataLogic";
+import { MAX_SAMPLES, MAX_WIDE_SAMPLES, readArmSample, sweepOutcome, type Dataset } from "./identificationDataLogic";
 import type { IdentificationSample } from "./identificationFitLogic";
 
 type Phase = "passive" | "submitting" | "running" | "canceling" | "retrying" | "awaiting_stop" | "offline";
 type Capture = {
   samples: IdentificationSample[];
+  wide: boolean;
   model?: (position: number[]) => number[];
   started: number;
   id?: string;
@@ -35,7 +38,7 @@ function snapshot(run: Capture) {
   const rows = run.samples;
   const end = rows.at(-1)?.timeS ?? 0;
   return {
-    id: run.id, phase: run.phase, count: rows.length, duration: end - (rows[0]?.timeS ?? 0),
+    id: run.id, wide: run.wide, phase: run.phase, count: rows.length, duration: end - (rows[0]?.timeS ?? 0),
     recent: rows.slice(-301).filter(row => end - row.timeS <= 6),
   };
 }
@@ -51,6 +54,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
   const [notice, setNotice] = useState("");
   const [progress, setProgress] = useState<ReturnType<typeof snapshot>>();
   const [feedback, setFeedback] = useState("等待六轴反馈");
+  const [positions, setPositions] = useState<number[]>();
   const [inMotion, setInMotion] = useState(false);
   const latest = useRef<{ sample: IdentificationSample; at: number } | undefined>(undefined);
   const modelXml = useRef("");
@@ -95,7 +99,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
     session.current = null;
     setProgress(undefined);
     if (!discard && run.samples.length) {
-      replaceDataset({ source: "live", label: run.id ? "自动往返" : "在线采样", samples: run.samples }, reason || "只读采样已结束");
+      replaceDataset({ source: "live", label: run.wide ? "大行程往返" : run.id ? "自动往返" : "在线采样", samples: run.samples }, reason || "只读采样已结束");
     } else {
       setPrevious(true);
       setNotice(reason || "未收到新样本，本轮未拟合");
@@ -154,6 +158,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       latest.current = undefined;
       setFeedback("等待六轴反馈");
       setInMotion(false);
+      setPositions(undefined);
       setDataset(current => current?.source === "live" ? null : current);
       const run = session.current;
       if (run?.id) {
@@ -203,6 +208,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       const now = performance.now();
       const error = issue || (!last ? "等待六轴反馈" : now - last.at > 500 ? "六轴反馈已过期" : "");
       setFeedback(error);
+      setPositions(error ? undefined : last?.sample.position);
       if (!run || run.phase === "offline") return;
       if (run.phase === "retrying" && now >= (run.retryAt ?? 0)) void cancel(run.interrupted);
       if (run.id && !querying && now >= run.queryAt) {
@@ -240,7 +246,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
         if (last && sample.timeS - last.timeS < .019999) return;
         if (run.model) sample.gravity = run.model(sample.position);
         run.samples.push(sample);
-        if (run.samples.length >= MAX_SAMPLES) {
+        if (run.samples.length >= (run.wide ? MAX_WIDE_SAMPLES : MAX_SAMPLES)) {
           if (run.id) void cancel("已达采样上限");
           else finish(run, "已达采样上限，已停止并重新拟合");
         }
@@ -248,6 +254,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
         latest.current = undefined;
         issue = error instanceof Error ? error.message : String(error);
         setFeedback(issue);
+        setPositions(undefined);
         if (run && !run.interrupted) void cancel(issue);
       }
     });
@@ -256,11 +263,16 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
   }, [bridge, connected, topic, connectionKey]);
 
   useEffect(() => {
-    if (session.current?.model && modelXml.current !== urdf) void cancel("URDF 已变化");
+    if ((session.current?.model || session.current?.wide) && modelXml.current !== urdf) void cancel("URDF 已变化");
   }, [urdf]);
 
-  function start(model?: Capture["model"], axis?: string) {
+  function start(model?: Capture["model"], axis?: string, widePreview?: string) {
     if (session.current || file.current) return;
+    const wide = widePreview !== undefined;
+    if (wide && (!axis || !widePreview)) {
+      setNotice("大行程缺少测试轴或有效的行程预览");
+      return;
+    }
     const last = latest.current;
     if (!connected || blocked || !last || performance.now() - last.at > 500) {
       setNotice(blocked || "无法开始，请检查新鲜反馈与任务状态");
@@ -270,16 +282,34 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       setNotice("自动往返需要原生桌面，且六轴须停稳");
       return;
     }
+    if (wide) {
+      // The displayed position refreshes at UI cadence. Check the newest source
+      // frame again before sending, even when the checkbox is still enabled.
+      const index = ARM_JOINT_NAMES.findIndex(name => name === axis);
+      const plan = buildWideRange(urdf, index);
+      const issue = plan.error || wideStartIssue(plan.ranges, last.sample.position);
+      if (issue || plan.preview !== widePreview) {
+        setNotice(issue || "行程预览已变化，请重新确认");
+        return;
+      }
+      if (wideSweepSeconds(plan.ranges[0], last.sample.position[index]) * 50 >= MAX_WIDE_SAMPLES) {
+        setNotice("预计行程超出采样容量，未发送轨迹");
+        return;
+      }
+    }
     const turn = epoch.current;
     const run: Capture = {
-      samples: [], started: performance.now(), connectionKey, queryAt: performance.now() + 1000,
+      samples: [], wide, started: performance.now(), connectionKey, queryAt: performance.now() + 1000,
       model, id: axis ? crypto.randomUUID() : undefined, phase: axis ? "submitting" : "passive",
     };
     session.current = run;
     modelXml.current = urdf;
     show(run, run.phase, run.id ? "等待 Jetson 核验并发布轨迹" : "正在记录实测反馈，停止后拟合");
     if (!run.id) return;
-    void bridge.request({ op: "trajectory_command", command_id: run.id, friction_joint: axis, confirmation: "ARMED" })
+    void bridge.request({
+      op: "trajectory_command", command_id: run.id, friction_joint: axis, confirmation: "ARMED",
+      ...(wide ? { range_confirmation: "URDF_90", range_preview: widePreview } : {}),
+    })
       .then(reply => {
         if (turn !== epoch.current || session.current !== run) return;
         receive(run, reply);
@@ -292,7 +322,14 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       });
   }
 
-  return { start, cancel, stop: () => {
+  const maxSamples = progress?.wide || (!progress && (dataset?.samples.length ?? 0) > MAX_SAMPLES) ? MAX_WIDE_SAMPLES : MAX_SAMPLES;
+  function latestStationaryPositions() {
+    const last = latest.current;
+    if (!connected || !last || performance.now() - last.at > 500 || moving(last.sample)) return;
+    return last.sample.position;
+  }
+
+  return { start, cancel, positions, latestStationaryPositions, maxSamples, stop: () => {
     const run = session.current;
     if (run && !run.id) {
       if (check.current || !latest.current || performance.now() - latest.current.at > 500) void cancel(check.current || "六轴反馈已过期");

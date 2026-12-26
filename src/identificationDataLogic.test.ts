@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  encodeReport, encodeSamples, exampleSamples, MAX_SAMPLES, parseSamples, readArmSample, sweepOutcome,
+  encodeReport, encodeSamples, exampleSamples, MAX_BYTES, MAX_WIDE_SAMPLES, parseSamples, readArmSample, sweepOutcome,
 } from "./identificationDataLogic";
 import { fitIdentification } from "./identificationFitLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
@@ -38,10 +38,24 @@ describe("identification data exchange", () => {
       }
     }
   });
+  it("round trips a full 50 Hz long sweep beyond the old file limit and enforces both caps", () => {
+    const samples = Array.from({ length: MAX_WIDE_SAMPLES }, (_, i) => {
+      const series = ARM_JOINT_NAMES.map((_, j) => Math.sin(i / 100 + j));
+      return { timeS: i / 50, position: series, velocity: series, effort: series };
+    });
+    const file = encodeSamples(samples);
+    expect(file.length).toBeGreaterThan(5 * 1024 * 1024);
+    expect(file.length).toBeLessThan(MAX_BYTES);
+    const rows = parseSamples(file);
+    expect(rows).toHaveLength(MAX_WIDE_SAMPLES);
+    expect(rows.at(-1)).toEqual(samples.at(-1));
+    expect(() => parseSamples(encodeSamples([...samples, { ...samples[0], timeS: 500 }]))).toThrow("20000");
+    expect(() => parseSamples(" ".repeat(MAX_BYTES + 1))).toThrow("16 MiB");
+  });
   it("rejects duplicate time, mixed models, missing values, wrong order and excessive inputs", () => {
     const [a,b] = exampleSamples("gravity");
     for (const bad of [[a, a], [a, { ...b, gravity: undefined }], [{ ...a, position: [0] }],
-      [{ ...a, effort: [1,1,1,1,1,null] }], [], Array(MAX_SAMPLES + 1).fill({})]) {
+      [{ ...a, effort: [1,1,1,1,1,null] }], [], Array(MAX_WIDE_SAMPLES + 1).fill({})]) {
       expect(() => parseSamples(JSON.stringify({ schema: "rebotarm.samples.v1", joints: ARM_JOINT_NAMES, samples: bad }))).toThrow();
     }
     expect(() => parseSamples(encodeSamples([a]).replace("joint1", "joint7"))).toThrow();

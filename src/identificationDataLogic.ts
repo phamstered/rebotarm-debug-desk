@@ -12,7 +12,10 @@ export type Dataset = {
   samples: IdentificationSample[];
 };
 export const MAX_SAMPLES = 8000;
-export const MAX_BYTES = 5 * 1024 * 1024;
+// The longest supported stock sweep (J6) takes up to ~358 s including
+// the approach and return. Keep passive and small-sweep capture bounded separately.
+export const MAX_WIDE_SAMPLES = 20000;
+export const MAX_BYTES = 16 * 1024 * 1024;
 const SAMPLE_SCHEMA = "rebotarm.samples.v1";
 
 function six(values: unknown): values is number[] {
@@ -46,13 +49,13 @@ export function encodeSamples(samples: IdentificationSample[]) {
 }
 
 export function parseSamples(text: string): IdentificationSample[] {
-  if (text.length > MAX_BYTES) throw new Error("样本文件超过 5 MiB");
+  if (text.length > MAX_BYTES) throw new Error("样本文件超过 16 MiB");
   const data = JSON.parse(text);
   if (data?.schema !== SAMPLE_SCHEMA || JSON.stringify(data.joints) !== JSON.stringify(ARM_JOINT_NAMES)) {
     throw new Error("请导入 rebotarm.samples.v1 样本，按 joint1 至 joint6 排列");
   }
-  if (!Array.isArray(data.samples) || !data.samples.length || data.samples.length > MAX_SAMPLES) {
-    throw new Error(`文件须含 1 至 ${MAX_SAMPLES} 帧`);
+  if (!Array.isArray(data.samples) || !data.samples.length || data.samples.length > MAX_WIDE_SAMPLES) {
+    throw new Error(`文件须含 1 至 ${MAX_WIDE_SAMPLES} 帧`);
   }
   let last = -Infinity;
   const modeled = data.samples[0]?.gravity !== undefined;
@@ -82,11 +85,12 @@ export function encodeReport(kind: IdentificationKind, data: Dataset, fits: Join
 
 export async function saveIdentificationFile(filename: string, content: string): Promise<boolean> {
   const blob = new Blob([content], { type: "application/json" });
-  if (blob.size > MAX_BYTES) throw new Error("导出文件超过 5 MiB");
+  if (blob.size > MAX_BYTES) throw new Error("导出文件超过 16 MiB");
   if (nativeDesktop()) {
     const localPath = await save({ defaultPath: filename, filters: [{ name: "JSON", extensions: ["json"] }] });
     if (!localPath) return false;
-    await invoke("save_diagnostics_snapshot", { localPath, content });
+    const command = filename.endsWith("-samples.json") ? "save_identification_samples" : "save_diagnostics_snapshot";
+    await invoke(command, { localPath, content });
   } else {
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);

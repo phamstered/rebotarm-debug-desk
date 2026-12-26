@@ -44,7 +44,7 @@ function actions(task: Session, connected: boolean, connectionKey?: string) {
   };
 }
 
-export function useGravityAction(bridge: BridgeClient, connected: boolean, startBlocked: string, connectionKey?: string) {
+export function useGravityAction(bridge: BridgeClient, connected: boolean, startBlocked: string, connectionKey?: string, wideSupported = false) {
   const [armed, setArmedState] = useState(false);
   const armedRef = useRef(false);
   function setArmed(value: boolean) {
@@ -176,17 +176,23 @@ export function useGravityAction(bridge: BridgeClient, connected: boolean, start
     return () => { active = false; ++version.current; unsubscribe(); };
   }, [bridge, connected, connectionKey]);
 
-  async function start(form: GravityIdGoalForm) {
+  async function start(form: GravityIdGoalForm, widePreview?: string) {
     const task = current.current;
     if (startBlocked || !armedRef.current || !actions(task, connected, connectionKey).available) return;
     const id = crypto.randomUUID();
-    const built = buildGravityIdSendGoalPayload(form, "ARMED", crypto.randomUUID(), id);
+    const built = buildGravityIdSendGoalPayload(form, "ARMED", crypto.randomUUID(), id, wideSupported);
     if (!built.ok) { patch({ error: built.error }); return; }
+    if (widePreview !== undefined && (!wideSupported || !widePreview || !(form.maxVelocityRadS >= .001 && form.maxVelocityRadS <= .15))) {
+      patch({ error: "大行程限位或换姿速度无效" });
+      return;
+    }
     setArmed(false);
     const turn = ++version.current;
     replace({ status: "submitting", id, connectionKey, requestId: built.payload.request_id, mask: form.jointMask });
     try {
-      const reply = await bridge.request(built.payload);
+      const reply = await bridge.request(widePreview === undefined ? built.payload : {
+        ...built.payload, range_confirmation: "URDF_90", range_preview: widePreview,
+      });
       if (current.current.id !== id || current.current.status === "offline" || current.current.connectionKey !== connectionKey) return;
       if (reply.op === "gravity_id_send_goal_ack" && reply.command_id === id && reply.accepted === false &&
           current.current.requestId === built.payload.request_id) {
