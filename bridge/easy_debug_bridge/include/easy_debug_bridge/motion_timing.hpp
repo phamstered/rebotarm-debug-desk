@@ -43,12 +43,12 @@ class MotionDynamicLimitError : public std::runtime_error {
  public:
   using std::runtime_error::runtime_error;
 };
-// A prismatic finger must remain within calibrated travel between knots too.
+// Check the interpolated positions, not just the knots.
 inline void bounded_position_spline(const std::vector<double> &b, double lower, double upper, int depth = 0) {
   const auto within = [&](double x) { return std::isfinite(x) && x >= lower - 1e-9 && x <= upper + 1e-9; };
-  if (!within(b.front()) || !within(b.back())) throw std::runtime_error("夹爪样条轨迹超过标定行程");
+  if (!within(b.front()) || !within(b.back())) throw std::runtime_error("样条轨迹超过关节限位");
   if (std::all_of(b.begin(), b.end(), within)) return;
-  if (depth >= 12) throw std::runtime_error("无法确认夹爪样条位于标定行程内");
+  if (depth >= 12) throw std::runtime_error("无法确认样条轨迹位于关节限位内");
   auto row = b; std::vector<double> left{b.front()}, right{b.back()};
   while (row.size() > 1) {
     for (size_t i = 0; i + 1 < row.size(); ++i) row[i] = (row[i] + row[i+1]) / 2;
@@ -129,7 +129,9 @@ inline std::vector<TimedMotionPoint> stretch_motion(std::vector<TimedMotionPoint
             q-2*w*h/5+y.accelerations[k]*h*h/20,q-w*h/5,q}
         : std::vector<double>{p,p+v*h/3,q-w*h/3,q};
       bounded_spline(controls,h,velocity_limits[k],acceleration_limits[k]);
-      if (model.joint_names[k] == gripper_motion_joint())
+      // A start projected to a hard stop must not interpolate farther outward.
+      if (model.joint_names[k] == gripper_motion_joint() ||
+          (i == 1 && (p == model.lower[k] || p == model.upper[k])))
         bounded_position_spline(controls, model.lower[k], model.upper[k]);
       } catch (const std::exception &e) {
         const auto value = [&](const std::vector<double> &values) { return values.empty() ? std::string("missing") : motion_number(values[k]); };
@@ -176,9 +178,8 @@ inline AutomaticMotionTiming automatic_motion_timing(const std::vector<TimedMoti
 }
 inline std::vector<double> combined_joint_target(const std::vector<double> &actual,
     const std::vector<std::pair<std::string, double>> &edits, const PositionMotionModel &model) {
-  validate_position_target(actual, model);
   if (edits.empty() || edits.size() > 6) throw std::runtime_error("请指定 1–6 个关节目标");
-  auto target = actual;
+  auto target = bounded_motion_start(actual, model);
   std::vector<std::string> names;
   for (const auto &edit : edits) {
     if (std::find(names.begin(), names.end(), edit.first) != names.end()) throw std::runtime_error("关节目标名称重复");

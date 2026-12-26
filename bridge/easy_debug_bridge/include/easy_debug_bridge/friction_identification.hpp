@@ -27,15 +27,15 @@ inline TrajectoryCommand friction_trajectory(size_t axis, const PositionMotionMo
     const std::vector<double> &positions, const std::vector<double> &velocities) {
   if (model.joint_names != arm_motion_joints() || velocities.size() != 6 || axis >= 6)
     throw std::runtime_error("摩擦辨识需要标准六轴模型");
-  validate_position_target(positions, model);
+  const auto seed = bounded_motion_start(positions, model);
   for (double speed : velocities)
     if (!std::isfinite(speed) || std::abs(speed) > .02)
       throw std::runtime_error("摩擦辨识开始前必须六轴停稳");
 #if __has_include(<microros_stm32h723_bridge/friction_sweep.hpp>)
   TrajectoryCommand command{"/arm_trajectory_controller/joint_trajectory", model.joint_names, {}};
   for (const auto &knot : microros_stm32h723_bridge::identification::friction_sweep(
-           positions[axis], model.lower[axis], model.upper[axis])) {
-    TrajectoryPointSpec point{positions, std::vector<double>(6, 0.), knot.time_s};
+           seed[axis], model.lower[axis], model.upper[axis])) {
+    TrajectoryPointSpec point{seed, std::vector<double>(6, 0.), knot.time_s};
     point.positions[axis] = knot.position;
     point.velocities[axis] = knot.velocity;
     command.points.push_back(std::move(point));

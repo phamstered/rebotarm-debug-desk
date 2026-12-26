@@ -72,6 +72,7 @@ class Robot(MockRobot):
         joint.header.stamp = stamp
         joint.name = names
         joint.position = [self.positions[j] for j in ARM] + [(self.positions[GRIPPER] - OFFSET) / SCALE]
+        joint.position[1] += self.raw_arm_offset
         joint.velocity = [0.] * 7
         joint.effort = [0.] * 7
         self.joints_pub.publish(joint)
@@ -236,6 +237,42 @@ def main(binary):
             wait_for(lambda: query(leased['command_id'])['terminal'], timeout=4)
             assert query(leased['command_id'])['result']['evidence'] == 'output_disabled'
             assert len(robot.trajectories) == 5
+
+            # Only the independent STM32 measurement has a start margin. Both
+            # controller interpolation seeds and the published points stay legal.
+            robot.mode = HardwareStatus.MODE_TRACK
+            robot.follow = True
+            robot.reference_goal.clear()
+            robot.positions['joint2'] = -1.
+            robot.raw_arm_offset = -.01001
+            time.sleep(.2)
+            _, reply = request()
+            assert reply.get('evidence') == 'not_published' and '实测起点' in reply['message'], reply
+            robot.raw_arm_offset = -.00133514404296875
+            robot.reference_goal['joint2'] = -1.001
+            time.sleep(.2)
+            _, reply = request()
+            assert reply.get('evidence') == 'not_published' and '插值起点' in reply['message'], reply
+            assert len(robot.trajectories) == 5
+            robot.reference_goal.clear()
+            time.sleep(.2)
+            inward, reply = request()
+            assert reply.get('accepted'), reply
+            wait_for(lambda: query(inward['command_id'])['terminal'])
+            assert query(inward['command_id'])['result']['evidence'] == 'target_observed'
+            assert len(robot.trajectories) == 6
+            assert [p.positions[1] for p in robot.trajectories[-1].points] == [-1., -.98]
+            # A fresh post-publication out-of-range sample is a runtime fault,
+            # even if the deviation would have been acceptable at admission.
+            robot.follow = False
+            robot.raw_arm_offset = 0.
+            time.sleep(.2)
+            running, reply = request(duration=2.)
+            assert reply.get('accepted'), reply
+            wait_for(lambda: len(robot.trajectories) == 7)
+            robot.raw_arm_offset = -.021
+            wait_for(lambda: query(running['command_id'])['terminal'], timeout=4)
+            assert query(running['command_id'])['result']['evidence'] == 'output_disabled'
             assert not robot.groups and not robot.executions
             print('Direct JTC ROS adapter: admission, parser, bounds, feedback, gripper units, cancellation, disconnect, lease, retention PASS')
         finally:

@@ -45,7 +45,7 @@ For a default AI `subscribe_rgbd` request without detection, the desktop may sel
 Hello response:
 
 ```json
-{"op":"hello","bridge_version":"0.1.0","bridge_build_id":"e0699dd70a45","ros_distro":"humble","controllers_info_supported":true,"gravity_task_supported":true,"trajectory_task_supported":true,"friction_sweep_supported":true}
+{"op":"hello","bridge_version":"0.1.0","bridge_build_id":"bd651e589984","ros_distro":"humble","controllers_info_supported":true,"gravity_task_supported":true,"trajectory_task_supported":true,"friction_sweep_supported":true}
 ```
 
 `bridge_version` comes from `bridge/easy_debug_bridge/package.xml`. `bridge_build_id` is a short content hash of the Bridge package sources (generated into `bridge_build_id.hpp` / `src/bridgeVersion.ts` by `npm run generate:bridge-build-id`). Older Bridges may omit `bridge_build_id`.
@@ -207,7 +207,7 @@ JointTrajectory command (published to the `JointTrajectoryController`'s `~/joint
 
 - 必须指定 `joint1` 至 `joint6` 中的一个关节和 `confirmation:"ARMED"`。只允许上述字段。原生 `page-gravity` 不能提交自定义轨迹、Topic 或速度，`page-motion` 仍走原有的完整轨迹请求。
 - Bridge 要求受管 MIT 驱动读回、六轴有限力矩、起始实测速度绝对值均 ≤0.02 rad/s，并检查选中轴距两侧模型限位各至少 0.13 rad。受管驱动、控制器状态、反馈及模型持续受监测。丢失准入条件会请求停止。
-- Jetson 从六轴实测位置生成完整样条，固定发送到已激活的 `/arm_trajectory_controller/joint_trajectory`。其余五轴目标不变。选中轴先到起点减 0.12 rad，再依次以 0.08 和 0.16 rad/s 在起点 ±0.12 rad 之间正反往返，最后回到起点。含 0.5 秒起始段、0.4 秒加减速段和每段后 0.3 秒停留，计划时长约 16.7 秒。沿用直接 JTC 的订阅者、限位和连续样条校验，不做避障规划。
+- Jetson 从六轴实测位置生成完整样条，固定发送到已激活的 `/arm_trajectory_controller/joint_trajectory`。其余五轴保持经起点检查的目标，原始测量最多容许 0.01 rad 越界并钳到硬限内，控制器插值种子与所有轨迹点仍严格限位。选中轴先到起点减 0.12 rad，再依次以 0.08 和 0.16 rad/s 在起点 ±0.12 rad 之间正反往返，最后回到起点。含 0.5 秒起始段、0.4 秒加减速段和每段后 0.3 秒停留，计划时长约 16.7 秒。沿用直接 JTC 的订阅者、限位和连续样条校验，不做避障规划。
 - `trajectory_command_ack`、`trajectory_task_state`、取消、租约及断线恢复沿用下文直接 JTC 任务协议。桌面收到匹配的 `succeeded/target_observed` 后才采用未中断的自动往返样本。终态只证明轨迹任务结果，样本仍需通过正反向配对及拟合质量检查。反馈采集沿用 JointState，Bridge 不接收桌面传入的补偿参数。
 
 ### Controller 列表与查询状态
@@ -542,13 +542,15 @@ Bridge 取得写锁后、发出首个分片前检查二进制预览的剩余写�
 - `{"op":"position_move","request_id":"...","command_id":"UUID","label":"取料位","confirmation":"ARMED","home":false,"positions":[0,-0.2,-0.3,0,0,0]}`。positions 固定按 joint1–joint6，目标为点击时快照。`home:true` 时在 Bridge 读取当前 SRDF HOME，忽略客户端 positions。
 - `position_motion_info` 另返回 `joint_rotation_supported:true` 表示支持单关节目标。字段缺失时客户端必须禁用此功能，不能回退为普通点位请求。
 - 单关节请求：`{"op":"position_move","request_id":"...","command_id":"UUID","label":"joint2 旋转","confirmation":"ARMED","joint_name":"joint2","joint_position":-0.3}`，角度单位 rad。`joint_name` 支持 joint1–joint6（rad）及具备夹爪能力时的 `gripper_finger_left_joint`（m），`joint_position` 必须有限且在有效模型/标定限位内。不能与 `home:true` 或任何 `positions` 字段混用；缺少配对字段时拒绝。
-- 单关节受理时由 Bridge 从当前 STM32 JointState 取得其他五轴的目标值，在 MoveIt 请求 `path_constraints.joint_constraints` 中约束其围绕起点 ±0.001 rad；选中轴使用现有关节目标约束。保持原碰撞规划、速度/加速度缩放、会话和取消保护。此约束不构成物理跟踪误差为零的保证。
+- 单关节受理时由 Bridge 从当前 STM32 JointState 取得其他五轴的目标值，在 MoveIt 请求 `path_constraints.joint_constraints` 中约束其围绕已限制在模型范围内的保持目标 ±0.001 rad。选中轴使用现有关节目标约束。保持原碰撞规划、速度/加速度缩放、会话和取消保护。此约束不构成物理跟踪误差为零的保证。
 - 联合关节请求：`{"op":"position_move","request_id":"...","command_id":"UUID","confirmation":"ARMED","joint_targets":{"joint1":0.1,"joint2":-0.3},"motion_duration_s":5}`。`joint_targets` 必须为包含 1–7 个唯一受控关节键的对象，六轴值为有限 rad，可选 `gripper_finger_left_joint` 值为有限 m，不能与 `positions`、`home:true` 或旧单关节字段混用。未编辑轴由 Bridge 实测反馈补齐，并添加 ±0.001 rad 路径保持约束；全部六轴指定时不加保持约束。旧 `joint_name` / `joint_position` 仍兼容。
-- `motion_duration_s` 可选，须为有限正数，精度至少 1 ns、最大 2147483647 秒（ROS 时间表示边界）；无 0.1–120 秒业务门禁。指定时 plan-only 规划的速度/加速度缩放为 1.0，原始时长通过 `position_motion.recommended_duration_s` 返回界面，仅供参考。时间可统一伸长或压缩，速度/加速度按倍率缩放；校验整段样条速度/加速度不超过当前每轴 MoveIt 上限（配置必须启用且不超过 2 rad/s、2 rad/s²），超限时 failed 并且不发送 ExecuteTrajectory。压缩时缺少导数数据不能验证则拒绝。省略且仅涉及六轴时保持原 MoveGroup 直接执行。含夹爪的请求始终先 plan-only，省略时长则采用规划推荐时长，再校验并通过 ExecuteTrajectory 执行。总运动 watchdog 为 max(180, 指定时长+60) 秒；心跳仍为 5 秒。
+- `motion_duration_s` 可选，须为有限正数，精度至少 1 ns、最大 2147483647 秒（ROS 时间表示边界）；无 0.1–120 秒业务门禁。指定时 plan-only 规划的速度/加速度缩放为 1.0，原始时长通过 `position_motion.recommended_duration_s` 返回界面，仅供参考。时间可统一伸长或压缩，速度/加速度按倍率缩放；校验整段样条速度/加速度不超过当前每轴 MoveIt 上限（配置必须启用且不超过 2 rad/s、2 rad/s²），超限时 failed 并且不发送 ExecuteTrajectory。压缩时缺少导数数据不能验证则拒绝。省略时长的独立六轴关节请求仅在非受管驱动且起点无需边界修正时保留原 MoveGroup 直接执行。此兼容路径自提交起沿用执行期检查。含夹爪的请求始终先 plan-only，省略时长则采用规划推荐时长，再校验并通过 ExecuteTrajectory 执行。总运动 watchdog 为 max(180, 指定时长+60) 秒；心跳仍为 5 秒。
 - Motion 日志新增诊断阶段 `pick_frame` / `pick_config` / `pick_geometry` / `pick_state` / `pick_segment` / `pick_step` / `pick_result` 及 `plan_joint_goal` / `plan_tcp_goal` / `plan_point`；沿用 owner 隔离与父/子 command_id，消息为诊断文本，不新增可调用的诊断操作。坐标位置为 m，姿态四元数 xyzw。单点轨迹仍拒绝执行。
 - 自动执行时长：未指定 `motion_duration_s` 的 plan-only 路径允许 Bridge 在连续样条动态限幅验证失败时有界延长时长并重新校验；显式指定时长不自动调整。`recommended_duration_s` 仍为 MoveIt 原始推荐时长，最终执行时长及调整原因通过既有 Motion 日志 `plan_retime` / `plan_timing` 返回，不新增协议字段。
 - `position_motion_info` 广告 `joint_targets_supported:true`、`motion_duration_supported:true`。客户端缺少任一能力时不能提交联合定时运动，不能静默丢弃时长或降级为旧点位请求。`motion_duration_message` 非空表示定时执行入口未就绪（例如 `/execute_trajectory` 缺失），客户端显示该原因。规划/执行两个阶段共享 command_id、互斥、心跳与取消状态；断线或取消后不启动下一阶段。
-- 执行前要求 active JTC 认领六关节 `position+velocity`、实测速度 ≤0.05 rad/s、JTC actual 与 JointState Broadcaster `/joint_states` 中对应六轴位置偏差 ≤0.02 rad，并校验反馈新鲜、完整、有限、硬件 TRACK/无故障及六轴使能；不满足时 `available:false` / `accepted:false` 的 `message` 说明原因。点位与单关节请求均已移除启动连续性检查，不再以 JTC desired/reference 的位置偏差、参考速度、字段存在性或连续稳定 200 ms 作为门禁。MoveIt 仍使用真实实测起点，自身起点容差、限位与碰撞检查保持有效。
+- 执行前要求 active JTC 认领六关节 `position+velocity`、实测速度 ≤0.05 rad/s、JTC actual 与 JointState Broadcaster `/joint_states` 中对应六轴位置偏差 ≤0.02 rad，并校验反馈新鲜、完整、有限、硬件 TRACK/无故障及六轴使能；不满足时 `available:false` / `accepted:false` 的 `message` 说明原因。点位与单关节请求均已移除启动连续性检查，不再以 JTC desired/reference 的位置偏差、参考速度、字段存在性或连续稳定 200 ms 作为门禁。MoveIt 自身的起点容差、限位与碰撞检查保持有效。
+- 取起点和发前复核时，joint1 到 joint6 的 STM32 实测位置必须在 [lower − 0.01, upper + 0.01] rad 内。超出时返回关节名、实测值、模型上下限和余量。非有限值仍拒绝。该规则不改变夹爪的米制检查。
+- 对余量内的越界测量，Bridge 将规划起点、未编辑臂轴的目标和保持约束限制到最近边界，走 `plan_only` 和 `/execute_trajectory` 分步校验。等待仅规划结果时，任务、健康日志及状态查询均不逐帧用限位判断 STM32 实测臂轴位置。保留反馈时效、完整性、有限值、JTC 与 Broadcaster 一致性、时钟及硬件保护。规划返回后，先复核最新实测位置和停稳条件，再用原始测量按 MoveIt 起点容差核对轨迹首点。若规划首点落在臂轴限位上，Bridge 也会检查首段样条的位置范围，防止插值先向外越界。外部目标、HOME、轨迹点和执行期新反馈严格遵守模型限位。提交时同一条已核验的起点反馈不会再次当作运行反馈处理。
 - 成功受理返回 `position_move_ack` 与 `command_id`；门禁拒绝返回同一 ACK、`accepted:false` 与 `message`。Bridge 缓存最近 256 个已受理指令的 command_id，缓存内重复请求不重复执行；不同会话不能抢占运动。ACK 不代表规划成功或到达。
 - 安装版的桌面 IPC 对 `position_move` 和 `position_group_start` 在提交给传输层前明确发生的本地准入拒绝或恢复记录准备失败，返回相应的 `*_ack`，带原 `command_id`、`accepted:false` 和「本次运动未下发」原因。此回执由桌面端生成，不改变 Bridge 消息。只有操作类型和编号都匹配的拒绝回执才能结束本次提交，其他任务的占用不受影响。传输超时、拒绝回执编号缺失或错配均保留结果待核验状态，安装版不会凭缓存空闲释放任务或自动重发。
 - 一致性检查固定订阅 `/joint_states`（JointState Broadcaster），按关节名比较最新位置；Broadcaster 缺失/接收超过 1 秒、源时间戳无效、落后 Jetson 达 1 秒或超前超过 50 ms 时拒绝，不回退到 STM32 原始输入。重复源时间戳不刷新接收有效期。夹爪 JTC actual 与 Broadcaster 的米制位置按 ≤0.001 m 校验，Broadcaster 值不重复应用夹爪标定；原始反馈标定后的行程与停稳检查保留。差值异常消息指出源 Topic、关节和有符号差值（JTC−Broadcaster）。两路同属 ros2_control 状态输出，但该检查仍使用各自最新帧，不保证同一控制周期或时间戳完全相等。
@@ -820,7 +822,7 @@ Motor 的 DISABLE ACK 仅证明已发布。释放任务还需同一连接身份�
 
 各页面读取 `native_task_snapshot` 可显示 `kind:"trajectory"`；`native_trajectory_cancel` 只登记本机取消意图，参数 `id` 与 `commandId` 必须同时匹配当前任务。网络发送由原生看门狗执行，IPC 返回成功不代表机械臂已停止。
 
-Bridge 在运动回调组串行处理发布、反馈和任务状态，最多保留 256 个终态。仅允许 `/arm_trajectory_controller/joint_trajectory` 和 `/gripper_trajectory_controller/joint_trajectory`，要求完整关节集合、active 控制器及 position/velocity 接口、新鲜反馈、TRACK、无故障和时钟健康。校验 JTC actual、desired 及独立测量到首点的插值；夹爪使用任务开始时保存的标定转换为米。有速度的段检查连续样条速度、加速度及位置界限。保留既有机械臂 position-only 线性路径，只能核验段内速度，不能证明结点速度跳变的加速度界限；夹爪缺失速度会拒绝。
+Bridge 在运动回调组串行处理发布、反馈和任务状态，最多保留 256 个终态。仅允许 `/arm_trajectory_controller/joint_trajectory` 和 `/gripper_trajectory_controller/joint_trajectory`，要求完整关节集合、active 控制器及 position/velocity 接口、新鲜反馈、TRACK、无故障和时钟健康。JTC actual 和 desired 均可能成为插值起点，二者仍须在模型限位内。独立 STM32 臂轴测量使用 0.01 rad 的运动前余量。发生边界修正时，额外按原始起点复核首段动态限幅，不更改发布点或时间。夹爪使用任务开始时保存的标定转换为米。有速度的段检查连续样条速度、加速度及位置界限。保留既有机械臂 position-only 线性路径，只能核验段内速度，不能证明结点速度跳变的加速度界限；夹爪缺失速度会拒绝。
 
 首段校验使用 Bridge 收到的起始快照，不能视为控制器内的实时限幅器。直接轨迹发布 `header.stamp=0`，由 JTC 在实际消费时选取起始时间，避免发布到消费之间的延迟压缩起点到首点的时间；Bridge 独立保存发布时间用于完成核验。[JTC 2.53.1 的采样实现](https://github.com/ros-controls/ros2_controllers/blob/2.53.1/joint_trajectory_controller/src/trajectory.cpp) 的这项行为已用安装版真实控制器和 GenericSystem 模拟硬件验证：150 ms 延迟的绝对时间戳会压缩 200 ms 首段，零时间戳保留该时长。此测试不证明实机调度时延有上界，也不能保证延迟期间实测起点没有变化。
 

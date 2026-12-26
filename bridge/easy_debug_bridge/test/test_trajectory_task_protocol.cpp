@@ -26,6 +26,12 @@ int main() {
   if (has_friction_sweep) {
     const auto sweep = friction_trajectory(0, model, zeros, zeros);
     assert(sweep.points.size() == 25 && sweep.points.back().positions == zeros);
+    auto raw = zeros;
+    raw[2] = 1.005;
+    const auto bounded = friction_trajectory(0, model, raw, zeros);
+    for (const auto &point : bounded.points) assert(point.positions[2] == 1.);
+    raw[2] = 1.011;
+    rejects([&]{ friction_trajectory(0, model, raw, zeros); });
     auto near_limit = zeros;
     near_limit[0] = .88;
     rejects([&]{ friction_trajectory(0, model, near_limit, zeros); });

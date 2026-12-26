@@ -134,6 +134,7 @@ class MockRobot(Node):
             self.declare_parameter(key, value)
         self.positions = dict(zip(ARM + [GRIPPER], [0.] * 6 + [.025]))
         self.groups, self.executions = [], []
+        self.plans = []
         self.mismatch = False
         self.raw_arm_offset = 0.
         self.raw_gripper_offset = 0.
@@ -211,6 +212,7 @@ class MockRobot(Node):
 
     def plan(self, handle):
         request = handle.request.request
+        self.plans.append(request)
         self.groups.append(request.group_name)
         while self.hold_plan and not handle.is_cancel_requested:
             time.sleep(.02)
@@ -393,9 +395,76 @@ def main(binary):
             robot.hold_plan = False
             robot.broadcaster_positions = None
             wait_for(lambda: info()['gripper_available'])
+
+            # This fixture has a +1 rad upper stop. The independent raw sample
+            # can be slightly outside it while the controller holds the limit.
+            robot.positions['joint1'] = 1.
+            robot.raw_arm_offset = .01001
+            wait_for(lambda: '实测起点' in info()['message'])
+            assert move(joint_targets={'joint1': .1})['accepted'] is False
+            robot.raw_arm_offset = .01
+            wait_for(lambda: info()['available'])
+            assert move(joint_targets={'joint1': 1.001})['accepted'] is False
+            robot.feedback_speed = .06
+            wait_for(lambda: '尚未停稳' in info()['message'])
+            robot.feedback_speed = 0.
+            wait_for(lambda: info()['available'])
+            robot.hold_plan = True
+            count = len(robot.plans)
+            assert move(joint_targets={'joint2': -.1}).get('accepted') is not False
+            wait_for(lambda: len(robot.plans) > count)
+            plan = robot.plans[-1]
+            assert plan.start_state.joint_state.position[0] == 1.
+            assert plan.goal_constraints[0].joint_constraints[0].position == 1.
+            assert plan.path_constraints.joint_constraints[0].position == 1.
+            # A pending plan cannot move the arm. A transient sample must
+            # not cancel it, but the latest sample must pass at dispatch.
+            robot.raw_arm_offset = .011
+            time.sleep(.35)
+            pending = info()
+            assert pending['busy'] and pending['available'] and not robot.executions, pending['message']
+            robot.hold_plan = False
+            wait_for(lambda: completed('failed'))
+            assert '实测起点' in ws.events[ws.command_id]['message'] and not robot.executions
+            robot.raw_arm_offset = .01
+            wait_for(lambda: info()['available'])
+            # A current sample inside hard limits may still be too far from
+            # the first planned point. Use its raw value for this comparison.
+            robot.hold_plan = True
+            count = len(robot.plans)
+            assert move(joint_targets={'joint2': -.1}).get('accepted') is not False
+            wait_for(lambda: len(robot.plans) > count)
+            robot.raw_arm_offset = -.011
+            time.sleep(.2)
+            robot.hold_plan = False
+            wait_for(lambda: completed('failed'))
+            assert '规划后实测起点已变化' in ws.events[ws.command_id]['message'] and not robot.executions
+            robot.raw_arm_offset = .01
+            time.sleep(.2)
+            # Skipping position bounds while waiting must not mask bad data.
+            robot.hold_plan = True
+            count = len(robot.plans)
+            assert move(joint_targets={'joint2': -.1}).get('accepted') is not False
+            wait_for(lambda: len(robot.plans) > count)
+            robot.raw_arm_offset = float('nan')
+            wait_for(lambda: '非有限' in info()['message'])
+            robot.raw_arm_offset = .01
+            wait_for(lambda: completed('canceled'))
+            assert not robot.executions
+            count = len(robot.plans)
             reply = move(joint_targets={'joint1': .1, GRIPPER: .035}, motion_duration_s=6.)
             assert reply.get('accepted') is not False, reply
+            wait_for(lambda: len(robot.plans) > count)
+            robot.raw_arm_offset = .011
+            time.sleep(.35)
+            assert info()['busy'] and not robot.executions
+            robot.raw_arm_offset = .01
+            time.sleep(.2)
+            robot.hold_plan = False
             wait_for(completed)
+            assert len(robot.executions) == 1
+            assert robot.executions[-1].points[0].positions[0] == 1.
+            robot.raw_arm_offset = 0.
             assert robot.groups[-1] == 'arm_with_gripper', robot.groups
             assert abs(robot.positions[GRIPPER] - .035) < 1e-9
             assert robot.executions[-1].points[-1].time_from_start.sec == 6
