@@ -439,12 +439,16 @@ export type BridgeEnvelope = {
   motion_observation_supported?: boolean;
   gravity_task_supported?: boolean;
   trajectory_task_supported?: boolean;
+  friction_sweep_supported?: boolean;
+  friction_joint?: string;
+  evidence?: string;
   joint4_task_supported?: boolean;
   task_phase?: string;
   known?: boolean;
   terminal?: boolean;
   renewed?: boolean;
   motion_state?: BridgeEnvelope | null;
+  result?: BridgeEnvelope | null;
   ros_distro?: string;
   /** GravityIdentification Bridge ops (stack PR #23). */
   joint_mask?: number;

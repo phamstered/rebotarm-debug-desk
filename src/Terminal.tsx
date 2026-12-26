@@ -12,7 +12,7 @@ import { NativeCollectionOperationStatus } from './NativeCollectionOperationStat
 import { CONTROL_LOG_SOURCES } from './controlLogLogic';
 import type { ConnectionProfile } from './types';
 import './terminal.css';
-const sourceLabels:Record<string,string>={System:'系统',Connection:'连接',Task:'控制任务',Deploy:'Bridge 部署',Controller:'Controller 操作',Motion:'Motion',Motor:'Motor',Collection:'数据采集',Handeye:'手眼标定',Gravity:'重力辨识',Topics:'Topics',Monitor:'Monitor',URDF:'URDF',Camera:'图像',Window:'窗口',Rosbag:'Rosbag',teleop:'Teleop ROS',trajectory:'Trajectory / VLA ROS',teaching:'示教 ROS',moveit:'MoveIt ROS',controller:'Controller ROS',realsense:'D435i ROS',gemini:'Gemini 305 ROS'};
+const sourceLabels:Record<string,string>={System:'系统',Connection:'连接',Task:'控制任务',Deploy:'Bridge 部署',Controller:'Controller 操作',Motion:'Motion',Motor:'Motor',Collection:'数据采集',Handeye:'手眼标定',Gravity:'重力与摩擦力辨识',Topics:'Topics',Monitor:'Monitor',URDF:'URDF',Camera:'图像',Window:'窗口',Rosbag:'Rosbag',teleop:'Teleop ROS',trajectory:'Trajectory / VLA ROS',teaching:'示教 ROS',moveit:'MoveIt ROS',controller:'Controller ROS',realsense:'D435i ROS',gemini:'Gemini 305 ROS'};
 const phases={submitting:'等待受理',running:'执行中',stopping:'等待停止确认',uncertain:'结果待核验'};
 export function Terminal({visible=true,profile,windowKey="main"}:{visible?:boolean;profile?:ConnectionProfile;windowKey?:string}){
  const [entries,setEntries]=useState<TerminalEntry[]>([]),[current,setCurrent]=useState('local'),[sessions,setSessions]=useState<Record<string,string>>({local:'本地'});

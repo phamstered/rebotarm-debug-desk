@@ -3,6 +3,7 @@
 #include "easy_debug_bridge/trajectory_drive_registry.hpp"
 #include "easy_debug_bridge/trajectory_task_protocol.hpp"
 #include "easy_debug_bridge/direct_trajectory_validation.hpp"
+#include "easy_debug_bridge/friction_identification.hpp"
 #include "easy_debug_bridge/position_motion_model.hpp"
 #include "easy_debug_bridge/position_motion_core.hpp"
 #include "easy_debug_bridge/controller_feedback_core.hpp"
@@ -1238,13 +1239,27 @@ struct PositionMotion::Impl {
   static int64_t source_stamp(const builtin_interfaces::msg::Time &stamp) {
     return static_cast<int64_t>(stamp.sec)*1000000000LL+stamp.nanosec;
   }
+  bool direct_friction{false};
+  void require_friction_feedback() const {
+    if (!drive_registry->snapshot().verified_arm_mit())
+      throw std::runtime_error("自动摩擦辨识要求受管 MIT 轨迹会话及新鲜固件反馈");
+    ordered_arm_values(joints.name, joints.effort);
+  }
   void direct_start(const Request &r) {
     if(!r.admission_error.empty())throw std::runtime_error(r.admission_error);
     const auto id=r.data.get<std::string>("command_id","");
     if (!valid_motion_command_id(id)) throw std::runtime_error("command_id 无效");
     if (direct.matches(id) || direct.result(id)) throw std::runtime_error("直接轨迹编号已使用；请查询任务状态，禁止重发");
     if (direct.busy() || (current && !current->terminal)) throw std::runtime_error("已有运动任务，等待终态确认");
-    auto command=parse_task_trajectory(r.data);
+    const bool friction = r.data.count("friction_joint") != 0;
+    TrajectoryCommand command;
+    if (friction) {
+      const auto axis = friction_axis(r.data);
+      require_friction_feedback();
+      command = friction_trajectory(axis, model, measured(model), measured(model, true));
+    } else {
+      command = parse_task_trajectory(r.data);
+    }
     const bool gripper=command.topic=="/"+gripper_controller+"/joint_trajectory";
     if (!gripper && command.topic!="/"+controller+"/joint_trajectory") throw std::runtime_error("直接轨迹只支持 arm/gripper 已核验控制器");
     auto reason=readiness(ArmCheck::Start,true,false);
@@ -1294,6 +1309,7 @@ struct PositionMotion::Impl {
     direct_hold_requested={};
     direct_model=checked_model;direct_calibration=gripper_calibration;direct_model_signature=model_signature;
     direct_drive_identity=drive.identity();
+    direct_friction = friction;
     direct_gripper=gripper;direct_send=r.send;direct_last_phase.clear();in_direct.store(true);
     try {
       // DISABLE / disconnect / cancel revokes queued starts under this same
@@ -1346,6 +1362,10 @@ struct PositionMotion::Impl {
     if (!task.stopping) {
       auto reason=readiness(poll_arm_check(),false,false);
       if (reason.empty() && direct_gripper) reason=gripper_readiness(false,false);
+      if (direct_friction && reason.empty()) {
+        try { require_friction_feedback(); }
+        catch (const std::exception &e) { reason = e.what(); }
+      }
       if (drive_registry->snapshot().identity()!=direct_drive_identity) reason="直接轨迹期间驱动会话发生变化";
       if (model_signature!=direct_model_signature) reason="直接轨迹期间模型发生变化";
       if (!reason.empty()) {direct.cancel(task.id);log(task.owner,task.id,"trajectory_stopping",reason,"warn");}

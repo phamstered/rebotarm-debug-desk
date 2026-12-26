@@ -1,188 +1,93 @@
-# 重力辨识 UI
+# 重力与摩擦力辨识
 
-适用于 **Rebotarm Debug Desk**（仓库 [`phamstered/rebotarm-debug-desk`](https://github.com/phamstered/rebotarm-debug-desk)）。
+在连接页打开「重力与摩擦力辨识」即可离线试算。连接后从同名导航页进入。**只想看结果时，先选「查看示例」或「导入样本」**。示例、导入、只读采样和导出均不发运动指令。
 
-> **状态：实现中（Desk Bridge + UI 已落地；对齐 stack [#23](https://github.com/phamstered/rebotarm-ros2-stack/pull/23) IDL + [#24](https://github.com/phamstered/rebotarm-ros2-stack/pull/24) FULL_ARM 编排）。**  
-> Desk 调用 `/StartGravityID`；**FULL_ARM** 由 `gravity_identification_node` 执行（12 姿态、TRACK@v≈0 + Pinocchio 前馈、abort→HOLD、YAML + GC hot-reload）。  
-> **PAYLOAD_SUBMODE**：stack #24 v1 **拒绝**（用现有 Joint4 / `joint4_calibration_controller`）；Desk UI 禁用 Start 并链到 Joint4。  
-> Jetson：合并 stack main+#24 后重建 Bridge（需 action IDL）。推荐 bring-up：`state_only:=true` + `gravity_identification.launch.py`。  
-> `docs/basic-features.md` 仍不标完整「已实现」直至 Jetson 实机 E2E；当前为 **Bridge/UI ready + stack FULL_ARM orchestrator in #24**。
+| 目标 | 入口 | 得到什么 |
+| --- | --- | --- |
+| 复核静止姿态下的力矩 | 重力辨识 | 各轴的模型比例、偏置、有效姿态数和误差 |
+| 分离运动方向和速度的影响 | 摩擦力辨识 | 库仑摩擦、黏性系数、有效配对数和误差 |
+| 自动执行固定全臂姿态 | 自动重力任务 | ROS Action 的进度、逐轴残差、选中轴结果及可选的远端保存与热加载 |
+| 自动采集单轴往返 | 摩擦力辨识 → 选择关节 → 启动自动往返 | 一次一个关节的双速数据与拟合结果 |
 
+自动任务仅在原生桌面提供。先更新 [ROS 2 控制栈](https://phamstered.github.io/rebotarm-ros2-stack/gravity-identification)，再使用该工作区的 overlay 编译、部署并重启 Bridge，重连后核对版本。自动摩擦往返需要 Bridge 构建时找到控制栈的 `friction_sweep.hpp`。Jetson Runtime 独占控制时不能走这些桌面运动入口。
 
-## 1. 产品定位
+## 只读采样与离线复算
 
-| 项 | 约定 |
-|---|---|
-| 页面名 | **重力辨识**（Navigation 独立页） |
-| 与 Joint4 | **分离**：本页默认全臂重力 ID；[Joint4 标定](./joint4-calibration) 作为 **PAYLOAD_SUBMODE** 入口（链到现有 Calibration 页，不复用 Begin/Capture/Fit Trigger UI） |
-| Desk 职责 | **仅 UI + Bridge**：组 Goal、展示 Feedback/Result、Cancel；不跑辨识算法、不写固件协议 |
-| 编排 | [`rebotarm-ros2-stack`](https://github.com/phamstered/rebotarm-ros2-stack) action 服务器（#23 接口冻结；orchestrator 可能仍 WIP） |
-| 固件 | [`rebotarm-executor`](https://github.com/phamstered/rebotarm-executor) 提供测量反馈和 HOLD/TRACK，命令丢失后进入保护 HOLD 并清零前馈 |
+1. 在线采样先检查反馈、时钟、硬件与回放状态。关节反馈主题须与 Bridge 时钟诊断来源一致。默认读取 `/stm32/joint_states`，按名称取 joint1 至 joint6 的实测位置、速度和力矩。重力采样还需要含质量、质心和关节轴的 URDF。请核对安装方向、工具、负载和模型。
+2. 选择辨识类型，点击「开始只读采样」。使用已经确认安全的独立流程获取多姿态或双向运动数据。采样按钮本身不会移动机械臂。达到采样上限会结束只读采样，遇到回放、故障、反馈过期或源时间倒退等中断则丢弃本轮。重力采样遇到模型变化也会中断。
+3. 点击「停止采样并拟合」，选择 J1–J6 查看散点、拟合线和逐轴结果。横轴是模型力矩或运动速率。检查未采用帧数、有效姿态或配对数、跨度和 RMSE。残差按有效点计算，单位为 N·m。出现错误的轴不会导出系数。低 RMSE 也需要用其他姿态、不同速度和重复实验复核。
+4. 点击「导出样本」保留原始数据，点击「导出参数报告」保存本次所选模型的结果。页面只保留最近一组数据，切换两种拟合会复用同一组样本。新的成功采样、导入或示例会替换它。断线后清除在线数据，换轴或离开前先导出。
 
-不要与日常 `gravity_compensation_controller` 或手工 `joint4_calibration_controller` 同时抢 effort 接口；互斥切换由 **stack 编排**完成，Desk 只显示就绪/阻塞原因。
+按 JointState 的源时间去重和抽样，最高约 50 Hz，每组最多 8,000 帧，文件上限 5 MiB。超过 0.2 秒的间隙会分段。优先保留高频、连续的实测数据，低采样率会增加速度和力矩配对误差。
 
-<GravityIdentificationFlow />
-
-## 2. UI 线框
-
-下列组件为 VitePress HTML 线框，字段名与 stack Feedback/Result 对齐；React 页面 `GravityIdentificationPage` 已按同字段绑定。
-
-<GravityIdentificationWireframe />
-
-### 2.1 布局区块
-
-1. **Goal**
-   - `joint_mask`：J1–J6 复选框（bit0=joint1 …；默认全选 / `0x3F`；全不选时 Bridge 按 `0x3F`）
-   - `mode`：`FULL_ARM_GRAVITY`（0，默认，可 Start） / `PAYLOAD_SUBMODE`（1，**Desk 禁用 Start**；stack #24 拒绝，链到 Joint4）
-   - `settle_time_s` / `capture_window_s`、`write_yaml` / `hot_reload`、`output_yaml_path`
-   - `max_effort_nm` / `max_velocity_rad_s` / `command_timeout_ms` / `lock_gripper`
-   - **`command_timeout_ms`**：仅对齐 **host / 编排侧**期望；**不会**改变 MCU 编译期超时（约 **100 ms** 无命令 → HOLD，约 **500 ms** → fault **11**）。UI 旁注已标明。
-   - 默认 `max_effort_nm=10`（与 stack #24 Goal 示例一致；硬限仍 |effort|≤10）
-   - FULL_ARM：编排器内置 **12** 姿态；j1–3 / j4–6 分幅值；Desk 不规划姿态
-2. **安全与控制**
-   - 安全确认 → 与 Motor 一致的 **`confirmation: "ARMED"`** 门
-   - **Start** / **Abort**（Abort 在 running/canceling 始终可用）
-   - 运行中锁定 Motor 滑块连续下发（紧急 DISABLE 仍可走 Motor mode=3）
-3. **Feedback**
-   - `phase`（0–10 中文标签）、`pose_index` / `pose_count`、`fault_code`、`message`
-   - 实时 `residual_nm` / `measured_effort_nm` / `model_effort_nm` / `rmse_running`
-4. **Result**
-   - 表：`gravity_scales`、`torque_biases_nm`、每关节 RMSE
-   - `rmse_total`、`yaml_path`、`success` / 结束 `fault_code`
-
-### 2.2 与 Joint4 的关系（可选子模式）
-
-```text
-重力辨识（本页，默认 FULL_ARM）
-    └─ PAYLOAD_SUBMODE ──链接──► Joint4 标定（现有页）
-```
-
-- 全臂一键 ID **不**复用 Joint4 的 Begin/Capture/Fit Trigger UI。
-- **PAYLOAD**：stack #24 v1 在 action `handle_goal` 拒绝（文案含 `joint4_calibration_controller`）；Desk 同步禁用 Start + 链到 [Joint4 标定](./joint4-calibration)。
-- 文档交叉链接：[Joint4 标定](./joint4-calibration) · 功能概览 [§6](./features#_6-joint4-标定) · [§8](./features#_8-重力辨识)。
-
-## 3. Bridge / 协议（已实现）
-
-WebSocket Bridge（`easy_debug_bridge`）已实现下列 op，并写入 [Bridge 协议](./protocol)。真实路径为 **rclcpp_action** 客户端 → `/StartGravityID`（**非** SSH `ros2 action` hack）。
-
-Action 头经 `#if __has_include(<microros_stm32h723_bridge/action/gravity_identification.hpp>)` 门控：  
-- Jetson 需先合并/安装 **stack #23** 的 msg/action 包后再编 Bridge，否则运行时返回明确错误（「action 未编译进 Bridge…」）。  
-- 桌面 CI 只跑 `bridge_core` 单测（无 ROS）；不要求本机有 action IDL。
-
-### 3.1 op
-
-| op | 方向 | 作用 |
-|---|---|---|
-| `gravity_id_send_goal` | Desk → Bridge | 发送 Goal；**须** `confirmation: "ARMED"` |
-| `gravity_id_cancel` | Desk → Bridge | Cancel goal / abort |
-| `gravity_id_feedback` | Bridge → Desk | 推送 Feedback（节流 ≤10 Hz） |
-| `gravity_id_result` | Bridge → Desk | 终态 Result |
-| `gravity_id_status` | Bridge → Desk / 请求 | goal 句柄状态：idle / accepted / executing / canceling / … |
-
-示例：
+**样本文件**使用 `rebotarm.samples.v1` JSON，以下只展示一帧的结构。时间单位为秒且严格递增，数组各含六个有限值，位置为 rad，速度为 rad/s，力矩为 N·m。重力复算要求每帧都有模型力矩 `gravity`，摩擦复算可整组省略。参数报告不能当样本导入。
 
 ```json
 {
-  "op": "gravity_id_send_goal",
-  "request_id": "uuid",
-  "confirmation": "ARMED",
-  "joint_mask": 63,
-  "mode": 0,
-  "settle_time_s": 1.5,
-  "capture_window_s": 1.0,
-  "write_yaml": true,
-  "hot_reload": true,
-  "output_yaml_path": "",
-  "max_effort_nm": 10.0,
-  "max_velocity_rad_s": 0.15,
-  "command_timeout_ms": 100,
-  "lock_gripper": true
+  "schema": "rebotarm.samples.v1",
+  "joints": ["joint1", "joint2", "joint3", "joint4", "joint5", "joint6"],
+  "samples": [
+    {
+      "timeS": 0.02,
+      "position": [0, 0.1, -0.2, 0, 0, 0],
+      "velocity": [0, 0, 0, 0, 0, 0],
+      "effort": [0, 1.12, 0.48, 0.28, 0.02, 0],
+      "gravity": [0, 1.10, 0.50, 0.27, 0.02, 0]
+    }
+  ]
 }
 ```
 
-```json
-{
-  "op": "gravity_id_feedback",
-  "phase": 5,
-  "pose_index": 3,
-  "pose_count": 12,
-  "active_joint_mask": 63,
-  "residual_nm": [0.1, 0.2, 0.05, 0.3, 0.0, 0.0],
-  "measured_effort_nm": [],
-  "model_effort_nm": [],
-  "rmse_running": 0.12,
-  "fault_code": 0,
-  "message": "capturing pose 3"
-}
+## 怎样判断数据够不够
+
+### 静态重力
+
+桌面从 Z 轴向上的 URDF 计算各连杆质心对关节的重力力矩，重力加速度取 9.81 m/s²。只更新六个臂关节的角度，其余活动关节按模型零位。拟合关系为 **实测力矩 = 比例 × 模型力矩 + 偏置**。
+
+- 六轴速度绝对值均不超过 0.02 rad/s，姿态相对起始帧各轴变化不超过 0.01 rad。每段至少 5 帧且持续至少 0.25 秒。
+- 相近的重复姿态合并，每个姿态取中位数。每轴至少 4 个不同姿态，模型力矩跨度至少 0.15 N·m。单纯延长同一个姿态的采样时间不能增加可辨识性。
+- 比例必须为正。默认模型下 J1 轴与重力方向平行，J6 通常变化很小，建议先看 J2–J5。
+
+### 摩擦力
+
+其余五轴保持静止。待测轴沿相同路径正反向匀速运动，至少覆盖两档速率。每段至少 5 帧、持续 0.2 秒，速度绝对值至少 0.04 rad/s。去掉两端各 0.05 秒，用编码器位置对时间的斜率估计速率，核对实测速度与位移。姿态误差每轴不超过 0.01 rad，正反向速率比较考虑相对偏差和电机速度量化步长。每帧最多配对一次。
+
+同姿态正反向力矩相减可抵消固定偏置和共同的重力项。拟合关系为 **(正向力矩 − 反向力矩) / 2 = 库仑摩擦 + 黏性系数 × 平均速率**。至少 6 对有效样本，两档速率相差至少 0.05 rad/s，每档至少 3 对。阻力信号不足或明显为负时检查方向、姿态和加减速段。
+
+两类桌面拟合均先用重复中位数估计直线，再按残差中位数绝对偏差筛除离群点，重新检查跨度与样本数，最后用有效点做最小二乘拟合。摩擦系数采用非负约束。
+
+## 自动运动
+
+**两类自动任务使用不同的控制通道，均无避障规划。** 须先核查整段行程、工具及夹爪净空、机械臂支撑和急停，确认现场安全后才可启动。中止请求、发布回执、Action 返回或单独的空闲状态都不能证明已停稳。等待原编号的终态与停稳证据，断线时重连原配置核验，不重发目标。
+
+### 单轴摩擦往返
+
+使用已激活的受管 MIT Trajectory 六轴控制器。禁止 POS_VEL。选择测试轴，确认六轴停稳，测试轴距两侧限位均至少 0.13 rad。确认后，Bridge 用当前实测姿态固定其余五轴。非测试轴若实测位置轻微越界，沿用直接轨迹的起点检查，最多 0.01 rad 并将起始目标限制在硬限内。测试轴先减小 0.12 rad，然后以 0.08 和 0.16 rad/s 在起点 ±0.12 rad 间往返，最后回到起点。整条轨迹约 16.7 秒。不能自定义主题、路径或速度。
+
+点击「中止自动往返」会按原编号请求停止。只有核验返回起点后才采用本轮数据。取消、反馈异常、连接中断不会生成本轮参数。若界面仍在核验，请查看原生任务状态和 Terminal。
+
+### 全臂自动重力任务
+
+按[控制栈启动说明](https://phamstered.github.io/rebotarm-ros2-stack/gravity-identification)使用 `state_only:=true` 和 `gravity_identification.launch.py`。确认命令通道独占、七轴均为 MIT、没有 V2 所有者或租约。硬件和驱动两路反馈须指向同一非零 DISABLE 序号，驱动已核验关闭且使能掩码为零。
+
+- 默认只拟合 J2–J5。**拟合轴选择不会缩小运动范围，六轴仍会在 12 个姿态间移动。** 默认保持启动时夹爪原始位置。取消保持仍会发送整组七轴指令。空选、PAYLOAD 和跨度不足的目标会被拒绝。
+- 默认静稳 1.5 秒、每姿态采样 1 秒、换姿速度 0.15 rad/s、前馈上限 10 N·m，节点另有逐轴限制。现场核实后勾选安全确认才可启动。查看姿态进度、实测与模型力矩、残差、故障码及最终 RMSE。
+- Jetson 写 YAML 和热加载默认关闭，须分别显式选择。写文件可能覆盖同名文件。热加载仅更新已选轴，单独的 state_only 通常没有可写的控制器。查看返回消息分别核对拟合与热加载结果。
+- **任务结束或中止后，节点仅短时发送 HOLD，约 200 ms 后停发。** HOLD 仍可能有输出。没有后续接管或安全失能时，固件约 100 ms 后进入保护 HOLD 并清零前馈，约 500 ms 后可能锁存故障 11。必须提前安排支撑和停机交接，主机超时参数不会改变固件保护。
+
+## 应用和撤回补偿
+
+导出的 `rebotarm.identification.v1` 报告包含来源、模型种类、逐轴结果或错误。示例和重新导入的数据只允许预览。只有 `live` 在线报告可通过控制栈工具写入。来源字段不验证设备身份，使用前须核对机器人、载荷、URDF、轴号、ROS 域和测量质量。
+
+将报告放在 Jetson，加载控制栈工作区后，按需预览选中轴。自动重力任务导出文件名为 `gravity-action.json`。
+
+```bash
+ros2 run microros_stm32h723_bridge apply_identification.py --report gravity-report.json --joints joint2 joint3
+ros2 run microros_stm32h723_bridge apply_identification.py --report friction-report.json --joints joint2
+ros2 run microros_stm32h723_bridge apply_identification.py --disable-friction --joints joint2
+ros2 run microros_stm32h723_bridge apply_identification.py --reset-gravity --joints joint2 joint3
 ```
 
-### 3.2 Action 字段摘要（权威在 stack#23）
+以上命令均只预览。按[运行时补偿说明](https://phamstered.github.io/rebotarm-ros2-stack/identification-compensation)完成现场确认后才追加 `--apply --confirm ARMED`。工具在原值未变化时原子更新，再读回核验。对已激活控制器的更新会改变下一控制周期的输出。摩擦默认关闭，应用后开启选中轴，按实测速率在 0.02 至 0.08 rad/s 之间平滑接入，每轴摩擦增量上限 0.3 N·m，仍受 MIT 总限幅约束。POS_VEL 不使用此补偿。关闭摩擦保留系数，重置重力恢复比例 1 和偏置 0。运行时更新不改启动配置。
 
-**Goal：** `joint_mask`、`mode`（v1 仅 0=FULL_ARM；1=PAYLOAD 拒绝）、`pose_set_id[]`（#24 忽略并 WARN）、settle/capture、YAML + hot-reload、力矩/速度上限、`command_timeout_ms`、`lock_gripper`。默认 `joint_mask=0x3F`，`max_effort_nm=10`。
-
-**Feedback：** `phase` 0–10、`pose_index`/`pose_count`、`active_joint_mask`、残差/力矩数组、`rmse_running`、`fault_code`、`message`。
-
-**Result：** `success`、`fault_code`、`gravity_scales[]`、`torque_biases_nm[]`、`rmse_per_joint[]`、`rmse_total`、`yaml_path`、`message`。
-
-**Safety** · abort / 超时 / **命令丢失（fault 11）** → **HOLD**（非 DISABLE）。支持主动 HOLD 前馈的固件仅在指令流有效时使用 MIT 前馈。超时或保护 HOLD 清零前馈。旧固件会忽略 HOLD 前馈。辨识静置采样继续使用 **TRACK、velocity≈0、effort=前馈**。
-
-**`command_timeout_ms`：** Goal 字段传给编排侧，用于 **host 对齐**；MCU 侧仍为编译期约 **100 ms HOLD / 500 ms fault 11**，Desk/Bridge **不能**通过该字段改固件超时。
-
-### 3.3 固件故障码（现网十进制）
-
-Desk/Bridge 原样透传 `fault_code`，勿按位掩码解析。会话相关：
-
-| 名 | 值 | 会话内建议 |
-|---|---:|---|
-| `FAULT_NONE` | 0 | 继续 |
-| `FAULT_STALE_SEQUENCE` | **4** | abort |
-| `FAULT_MOTOR` / DRIVE | **7** | abort → HOLD |
-| `FAULT_CMD_LOSS` | **11** | abort → **HOLD**（非 DISABLE） |
-| COMMAND_LIMIT（近义） | 3 | abort → HOLD |
-
-### 3.4 辨识会话命令语义（现网，UI 文案已摘录）
-
-| 阶段 | Host → 固件 | 说明 |
-|---|---|---|
-| 静置 / 采样（需前馈） | **`TRACK`，`velocity≈0`，`effort`=重力前馈** | 辨识不依赖主动 HOLD 前馈 |
-| 静置（无前馈） | `HOLD`，`effort=0` | 发送端明确给零 |
-| 换姿 | 短暂 `TRACK` | 到位后切回静置策略 |
-| Abort / cancel / 命令丢失 | → **HOLD** | **不**自动 DISABLE |
-
-须持续发送 JointCommand。约 100 ms 无命令 → HOLD，约 500 ms → fault 11。辨识仍按独立的 `max_effort_nm` 和各轴限制执行，不随运行时重力补偿峰值上调。
-
-## 4. 安全（不得弱化）
-
-1. **ARMED**：`gravity_id_send_goal` 缺 `confirmation: "ARMED"` 被 Bridge 拒绝。
-2. **运行中锁定**：session running 时禁用 Motor 连续 JointCommand（除紧急 DISABLE）；TCP 拖拽互斥由后续加固（本 PR 先锁 Motor）。
-3. **Abort**：UI → `gravity_id_cancel` → stack abort → 固件 **HOLD**。
-4. **命令丢失**：fault **11** → ABORTING → **HOLD**。
-5. **断开**：页面收到 `disconnected` 清空会话态；重新连接前应 Abort（编排侧负责最终 HOLD）。
-6. **急停与现场**：操作者托住/急停就绪；Desk 不替代物理急停。
-
-## 5. 仓库职责对照
-
-| 仓库 | 做什么 | 不做什么 |
-|---|---|---|
-| **rebotarm-debug-desk** | 本页 UI + Bridge op + 单测 | 辨识算法、YAML 权威写入、固件超时策略 |
-| **rebotarm-ros2-stack** | `/StartGravityID` 状态机、激励、拟合、热加载（#23 冻结接口） | 固件字节协议、Desk 布局 |
-| **rebotarm-executor** | meas、HOLD/TRACK、command-loss → HOLD、十进制 fault | 姿态规划、最小二乘、写 YAML |
-
-## 6. 落地检查清单
-
-- [x] stack action 字段冻结（对照 [#23](https://github.com/phamstered/rebotarm-ros2-stack/pull/23)）
-- [x] Bridge op + `bridge_core` 校验单测；`docs/protocol.md` 已同步
-- [x] 前端页面 + ARMED 门 + Motor 运行中锁定
-- [x] 固件约束与 `command_timeout_ms` host-only 说明出现在 UI
-- [ ] Jetson：main+#24 后重建 Bridge（action IDL）并实机 E2E Feedback/Result
-- [x] stack FULL_ARM orchestrator（[#24](https://github.com/phamstered/rebotarm-ros2-stack/pull/24)；Jetson 实机仍待）
-- [ ] `docs/basic-features.md` 标完整「已实现」（**仅在 Jetson E2E 后**）
-- [x] `npm test`（前端逻辑/页面；Bridge core 随 CI）
-
-## 参考
-
-- Stack IDL：[rebotarm-ros2-stack#23](https://github.com/phamstered/rebotarm-ros2-stack/pull/23) · FULL_ARM 编排 [#24](https://github.com/phamstered/rebotarm-ros2-stack/pull/24)
-- 固件契约：[rebotarm-executor](https://github.com/phamstered/rebotarm-executor) · HOLD/TRACK / fault 11
-- 现有手工标定：[Joint4 标定操作指南](./joint4-calibration)
-- 协议：[Bridge 协议](./protocol)
-- 功能概览：[功能概览 · 重力辨识](./features#_8-重力辨识)
+协议和终态条件见 [Bridge 协议](./protocol)。软件使用模拟数据和隔离 ROS 域验证。实际精度、净空和保护装置须由现场独立核验。

@@ -15,6 +15,8 @@ use tokio_tungstenite::{
     tungstenite::{protocol::WebSocketConfig, Message},
 };
 
+pub(super) const EXPIRED_UNSENT: &str = "指令在发送前已失效；未下发到 Bridge";
+
 type Response = Result<WireFrame, String>;
 type Pending = Arc<Mutex<HashMap<String, oneshot::Sender<Response>>>>;
 pub type EventSink = Arc<dyn Fn(WireFrame) + Send + Sync>;
@@ -202,7 +204,7 @@ impl Transport {
                 }
                 if outbound.permit.as_ref().is_some_and(|permit| !permit()) {
                     if let Some(sender) = writer_pending.lock().unwrap().remove(&outbound.id) {
-                        let _ = sender.send(Err("指令在发送前已失效；未下发到 Bridge".into()));
+                        let _ = sender.send(Err(EXPIRED_UNSENT.into()));
                     }
                     continue;
                 }

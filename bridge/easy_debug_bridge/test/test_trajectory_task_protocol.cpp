@@ -1,4 +1,4 @@
-#include "easy_debug_bridge/trajectory_task_protocol.hpp"
+#include "easy_debug_bridge/friction_identification.hpp"
 #include <boost/property_tree/json_parser.hpp>
 #include <cassert>
 #include <iostream>
@@ -12,6 +12,32 @@ template<class F> void rejects(F operation) {
   bool failed=false;try {operation();} catch (const std::exception &) {failed=true;}assert(failed);
 }
 int main() {
+  assert(friction_axis(json(R"({"friction_joint":"joint6","confirmation":"ARMED"})")) == 5);
+  for (const auto &request : {R"({"friction_joint":"joint1"})",
+        R"({"friction_joint":"joint7","confirmation":"ARMED"})",
+        R"({"friction_joint":"joint1","friction_joint":"joint2","confirmation":"ARMED"})",
+        R"({"friction_joint":"joint2","confirmation":"ARMED","trajectory_points":[]})",
+        R"({"friction_joint":"joint2","confirmation":"ARMED","topic":"/another"})"})
+    rejects([&]{ friction_axis(json(request)); });
+  const std::vector<double> zeros(6, 0.);
+  const PositionMotionModel model{std::vector<double>(6, -1.), std::vector<double>(6, 1.), zeros};
+  rejects([&]{ friction_trajectory(0, model, zeros, std::vector<double>(6, .03)); });
+  rejects([&]{ friction_trajectory(0, model, {}, zeros); });
+  if (has_friction_sweep) {
+    const auto sweep = friction_trajectory(0, model, zeros, zeros);
+    assert(sweep.points.size() == 25 && sweep.points.back().positions == zeros);
+    auto raw = zeros;
+    raw[2] = 1.005;
+    const auto bounded = friction_trajectory(0, model, raw, zeros);
+    for (const auto &point : bounded.points) assert(point.positions[2] == 1.);
+    raw[2] = 1.011;
+    rejects([&]{ friction_trajectory(0, model, raw, zeros); });
+    auto near_limit = zeros;
+    near_limit[0] = .88;
+    rejects([&]{ friction_trajectory(0, model, near_limit, zeros); });
+  } else {
+    rejects([&]{ friction_trajectory(0, model, zeros, zeros); });
+  }
   const std::string valid=R"({"op":"trajectory_command","request_id":"r","command_id":"t-1","topic":"/arm_trajectory_controller/joint_trajectory","joint_names":["joint1"],"trajectory_points":[{"positions":[0],"velocities":[0],"time_from_start":1}]})";
   const auto parsed=parse_task_trajectory(json(valid));assert(parsed.points.size()==1);assert(parsed.joint_names.front()=="joint1");
   for (const auto &extra:{R"(,"unknown":0)",R"(,"topic":"/other/joint_trajectory")",R"(,"command_id":"duplicate")"})

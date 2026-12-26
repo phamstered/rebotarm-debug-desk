@@ -841,8 +841,19 @@ impl Tasks {
         if is_motor && owner.window.label != "page-motor" {
             return Err("只有 Motor 页面可以发送连续关节指令".into());
         }
-        if op == "trajectory_command" && owner.window.label != "page-motion" {
-            return Err("只有 Motion 页面可以下发直接轨迹".into());
+        if op == "trajectory_command" {
+            if message.get("friction_joint").is_some() {
+                let axis = message["friction_joint"].as_str().unwrap_or("");
+                if owner.window.label != "page-gravity" || message["confirmation"] != "ARMED"
+                    || !matches!(axis, "joint1" | "joint2" | "joint3" | "joint4" | "joint5" | "joint6")
+                    || !message.as_object().is_some_and(|fields| fields.keys().all(|k|
+                        matches!(k.as_str(), "op" | "request_id" | "command_id" | "friction_joint" | "confirmation")))
+                {
+                    return Err("自动摩擦辨识仅允许辨识页确认单轴，禁止自定义轨迹".into());
+                }
+            } else if owner.window.label != "page-motion" {
+                return Err("只有 Motion 页面可以下发直接轨迹".into());
+            }
         }
         if op=="gravity_id_send_goal" && owner.window.label!="page-gravity" {return Err("只有重力辨识页面可以开始辨识".into());}
         if let Some(task) = &mut inner.task {

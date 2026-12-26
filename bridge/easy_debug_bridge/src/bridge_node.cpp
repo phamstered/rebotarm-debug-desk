@@ -1,3 +1,4 @@
+#include "easy_debug_bridge/friction_identification.hpp"
 #include "easy_debug_bridge/session_outbox.hpp"
 #include "easy_debug_bridge/preview_writer.hpp"
 #include "easy_debug_bridge/quic_preview.hpp"
@@ -982,6 +983,8 @@ class BridgeNode : public rclcpp::Node {
         admission_error="Joint4 标定持有任务锁，需等待释放确认";
       if (gravity_id_busy() && (op=="position_move" || op=="position_group_start" || op=="position_group_resume" || op=="visual_pick_start" || op=="trajectory_command" || (op=="joint_command" && request.get<int>("mode",-1)!=3)))
         admission_error="重力辨识持有运动锁，需等待停止确认";
+      if (op=="trajectory_command" && visual_pick_->busy())
+        admission_error="视觉抓取持有运动锁";
       if(!admission_error.empty()) {
         if(op=="trajectory_command") {
           const std::weak_ptr<WebSocketSession> weak=session;
@@ -1005,6 +1008,7 @@ class BridgeNode : public rclcpp::Node {
                      (controller_registry_->supported() ? "true" : "false") +
                      ",\"topic_unsubscribe_supported\":true,\"motor_control_supported\":" + (motor_control_->supported() ? "true" : "false") +
                      ",\"joint4_task_supported\":" + (joint4_calibration_->supported() ? "true" : "false") +
+                     ",\"friction_sweep_supported\":" + (!runtime_mode_ && position_motion_->trajectory_supported() && easy_debug_bridge::has_friction_sweep ? "true" : "false") +
                      ",\"trajectory_task_supported\":" + (position_motion_->trajectory_supported() ? "true" : "false") +
                      ",\"rgb_target_tracking_supported\":" + (!runtime_mode_ && easy_debug_bridge::rgb_target_supported() ? "true" : "false") +
                      ",\"visual_pick_supported\":" + (runtime_mode_ ? "false" : "true") +
@@ -1082,7 +1086,6 @@ class BridgeNode : public rclcpp::Node {
       } else if (op == "joint_command") {
         publish_joint_command(session, request, request_id, motor_generation);
       } else if (op == "trajectory_command" || op == "trajectory_heartbeat" || op == "trajectory_cancel" || op == "trajectory_task_status") {
-        if (op=="trajectory_command" && visual_pick_->busy()) throw std::runtime_error("视觉抓取持有运动锁");
         const std::weak_ptr<WebSocketSession> weak=session;
         position_motion_->request(session->id(),request,[weak](const std::string &reply){if(auto target=weak.lock())target->send(reply);});
       } else if (op == "gravity_id_send_goal") {
@@ -1356,7 +1359,7 @@ class BridgeNode : public rclcpp::Node {
           [](const auto &m) { return "{\"data\":" + number_array(m.data) + "}"; });
       } else if (type == "sensor_msgs/msg/JointState") {
         create_typed_subscription<sensor_msgs::msg::JointState>(topic, readers, [](const auto &m) {
-          return "{\"name\":" + string_array(m.name) + ",\"position\":" + number_array(m.position) +
+          return "{\"header\":" + header_json(m.header) + ",\"name\":" + string_array(m.name) + ",\"position\":" + number_array(m.position) +
                  ",\"velocity\":" + number_array(m.velocity) + ",\"effort\":" + number_array(m.effort) + "}";
         });
       } else if (type == "sensor_msgs/msg/Image") {

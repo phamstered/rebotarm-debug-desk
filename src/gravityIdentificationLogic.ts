@@ -1,4 +1,4 @@
-/** Gravity Identification UI logic — stack #23 IDL freeze + #24 FULL_ARM orchestrator. */
+import type { BridgeEnvelope } from "./types";
 
 export const GRAVITY_ID_ACTION = "/StartGravityID";
 export const GRAVITY_ID_ACTION_TYPE = "microros_stm32h723_bridge/action/GravityIdentification";
@@ -37,12 +37,13 @@ export const PHASE_LABELS: Record<number, string> = {
 export const JOINT_BIT_LABELS = ["J1", "J2", "J3", "J4", "J5", "J6"] as const;
 
 export const GRAVITY_ID_DEFAULTS = {
-  jointMask: DEFAULT_JOINT_MASK,
+  // The stock arm has insufficient gravity variation on J1 and J6.
+  jointMask: 0b011110,
   mode: MODE_FULL_ARM_GRAVITY,
   settleTimeS: 1.5,
   captureWindowS: 1.0,
-  writeYaml: true,
-  hotReload: true,
+  writeYaml: false,
+  hotReload: false,
   outputYamlPath: "",
   maxEffortNm: 10.0,
   maxVelocityRadS: 0.15,
@@ -50,26 +51,11 @@ export const GRAVITY_ID_DEFAULTS = {
   lockGripper: true,
 } as const;
 
-/** Firmware / host notes to surface in UI (no firmware changes). */
-export const FIRMWARE_SAFETY_NOTES = [
-  "会话中必须持续发送 JointCommand；约 100 ms 无命令进入 HOLD，约 500 ms 锁存 fault 11。",
-  "新版固件仅在主动 HOLD 指令流有效时使用 MIT 前馈，超时清零。辨识采样仍用 TRACK@v≈0 + Pinocchio 重力前馈。",
-  "辨识上限 |effort|≤10 N·m。J1–J3 为 DM4340P、J4–J6 为 DM4310，FULL_ARM 内置 12 姿态分幅值激励。"
-] as const;
+export const PAYLOAD_MODE_REJECT_MESSAGE = "仅支持全臂重力辨识，拒绝 PAYLOAD_SUBMODE";
 
-/** Jetson bring-up (stack #24) — Desk 不启动这些 launch。 */
-export const STACK_BRINGUP_NOTES = [
-  "推荐：ros2 launch microros_stm32h723_bridge stm32h723_arm.launch.py state_only:=true",
-  "再启动：ros2 launch microros_stm32h723_bridge gravity_identification.launch.py",
-  "state_only 避免 MicroRosSystem 与编排器抢 /stm32/joint_commands。",
-] as const;
-
-/** Matches stack #24 handle_goal reject for MODE_PAYLOAD_SUBMODE. */
-export const PAYLOAD_MODE_REJECT_MESSAGE =
-  "Rejecting PAYLOAD_SUBMODE: v1 only supports FULL_ARM_GRAVITY (use joint4_calibration_controller for payload)";
-
-export const PAYLOAD_MODE_UI_HINT =
-  "stack #24 v1 拒绝 PAYLOAD_SUBMODE。本应用仅支持 FULL_ARM_GRAVITY。";
+export const PHASE_NAMES = [
+  "待机", "准备使能", "已使能", "换姿", "等待静稳", "采样", "拟合", "处理结果", "中止中", "动作完成", "动作失败",
+];
 
 export type GravityIdGoalForm = {
   jointMask: number;
@@ -113,16 +99,17 @@ export type GravityIdResult = {
 
 export type GravityIdSessionState = "idle" | "running" | "canceling";
 
-export type GravityIdGoalRequest = GravityIdGoalForm & {
-  confirmation: string;
-};
+function axisValues(value: unknown): value is number[] {
+  return Array.isArray(value) && value.length === JOINT_BIT_LABELS.length &&
+    Array.from(value).every(Number.isFinite);
+}
 
-function finiteNumberArray(value: unknown, maxLen = 16): number[] | null {
-  if (value === undefined || value === null) return [];
-  if (!Array.isArray(value)) return null;
-  if (value.length > maxLen) return null;
-  const numbers = value.map(Number);
-  return numbers.every(Number.isFinite) ? numbers : null;
+function unsigned(value: unknown, max = 0xffff): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= max;
+}
+
+function nonNegative(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
 export function jointMaskFromBits(enabled: boolean[]): number {
@@ -147,7 +134,7 @@ export function phaseLabel(phase: number): string {
   return PHASE_LABELS[phase] ?? `PHASE_${phase}`;
 }
 
-/** ARMING…WRITING and ABORTING lock Motor / TCP / Joint4 capture. */
+/** Feedback describes the action only. It never releases the physical task. */
 export function isSessionRunningPhase(phase: number): boolean {
   return phase >= PHASE_ARMING && phase <= PHASE_ABORTING;
 }
@@ -166,10 +153,6 @@ export function sessionStateFromPhase(
   return "idle";
 }
 
-export function isPayloadModeBlocked(mode: number): boolean {
-  return Number(mode) === MODE_PAYLOAD_SUBMODE;
-}
-
 export function canSendGravityIdGoal(confirmation: string, session: GravityIdSessionState): boolean {
   if (session === "running" || session === "canceling") return false;
   return confirmation === "ARMED";
@@ -179,53 +162,52 @@ export function canAbortGravityId(session: GravityIdSessionState): boolean {
   return session === "running" || session === "canceling";
 }
 
+export function gravityGoalError(form: GravityIdGoalForm): string {
+  if (form.mode !== MODE_FULL_ARM_GRAVITY) return PAYLOAD_MODE_REJECT_MESSAGE;
+  // Never forward an empty selection. The action interprets zero as all joints.
+  if (!unsigned(form.jointMask, DEFAULT_JOINT_MASK) || form.jointMask === 0) return "请至少选择一个拟合关节";
+  const values = [form.settleTimeS, form.captureWindowS, form.maxEffortNm, form.maxVelocityRadS, form.commandTimeoutMs];
+  if (values.some(n => !Number.isFinite(n) || !Number.isFinite(Math.fround(n)))) return "Goal 数值必须为有限值";
+  if (values.some(n => n < 0)) return "Goal 数值不得为负";
+  if (values.some(n => Math.fround(n) === 0)) return "各项参数必须大于零，填零会触发远端默认值";
+  if (form.settleTimeS > 60 || form.captureWindowS > 60) return "静稳时间与采样时长均不得超过 60 s";
+  if (form.maxEffortNm > 10) return "前馈力矩上限不得超过 10 N·m";
+  if (form.maxVelocityRadS < 0.001) return "远端换姿速度最低为 0.001 rad/s";
+  return "";
+}
+
 export function buildGravityIdSendGoalPayload(
   form: GravityIdGoalForm,
   confirmation: string,
   requestId: string,
-): { ok: true; payload: Record<string, unknown> } | { ok: false; error: string } {
+  commandId = requestId,
+): { ok: true; payload: BridgeEnvelope } | { ok: false; error: string } {
   if (confirmation !== "ARMED") {
     return { ok: false, error: "须先完成安全确认（confirmation: ARMED）" };
   }
-  const settle = Number(form.settleTimeS);
-  const capture = Number(form.captureWindowS);
-  const maxEffort = Number(form.maxEffortNm);
-  const maxVelocity = Number(form.maxVelocityRadS);
-  const timeout = Number(form.commandTimeoutMs);
-  if (![settle, capture, maxEffort, maxVelocity, timeout].every(Number.isFinite)) {
-    return { ok: false, error: "Goal 数值必须为有限值" };
-  }
-  if (settle < 0 || capture < 0 || maxEffort < 0 || maxVelocity < 0 || timeout < 0) {
-    return { ok: false, error: "Goal 数值不得为负" };
-  }
-  const mode = Number(form.mode);
-  if (mode === MODE_PAYLOAD_SUBMODE) {
-    return { ok: false, error: PAYLOAD_MODE_REJECT_MESSAGE };
-  }
-  if (mode !== MODE_FULL_ARM_GRAVITY) {
-    return { ok: false, error: "mode 仅支持 FULL_ARM_GRAVITY(0)；PAYLOAD_SUBMODE 由 stack #24 v1 拒绝" };
-  }
+  const error = gravityGoalError(form);
+  if (error) return { ok: false, error };
   return { ok: true, payload: {
     op: "gravity_id_send_goal",
     request_id: requestId,
-    command_id: requestId,
+    command_id: commandId,
     confirmation: "ARMED",
-    joint_mask: effectiveJointMask(Number(form.jointMask) || 0),
-    mode,
-    pose_set_id: Array.isArray(form.poseSetId) ? form.poseSetId.map(String) : [],
-    settle_time_s: settle,
-    capture_window_s: capture,
-    write_yaml: Boolean(form.writeYaml),
-    hot_reload: Boolean(form.hotReload),
-    output_yaml_path: String(form.outputYamlPath ?? ""),
-    max_effort_nm: maxEffort,
-    max_velocity_rad_s: maxVelocity,
-    command_timeout_ms: timeout,
-    lock_gripper: Boolean(form.lockGripper),
+    joint_mask: form.jointMask,
+    mode: form.mode,
+    pose_set_id: form.poseSetId,
+    settle_time_s: form.settleTimeS,
+    capture_window_s: form.captureWindowS,
+    write_yaml: form.writeYaml,
+    hot_reload: form.hotReload,
+    output_yaml_path: form.writeYaml ? form.outputYamlPath.trim() : "",
+    max_effort_nm: form.maxEffortNm,
+    max_velocity_rad_s: form.maxVelocityRadS,
+    command_timeout_ms: form.commandTimeoutMs,
+    lock_gripper: form.lockGripper,
   } };
 }
 
-export function buildGravityIdCancelPayload(requestId: string, commandId: string): Record<string, unknown> {
+export function buildGravityIdCancelPayload(requestId: string, commandId: string): BridgeEnvelope {
   return { op: "gravity_id_cancel", request_id: requestId, command_id: commandId };
 }
 
@@ -234,57 +216,40 @@ export function parseGravityIdFeedback(
   receivedAt = Date.now(),
 ): GravityIdFeedback | null {
   if (!value || typeof value !== "object") return null;
-  const raw = value as Record<string, unknown>;
-  const phase = Number(raw.phase);
-  const poseIndex = Number(raw.pose_index ?? raw.poseIndex ?? 0);
-  const poseCount = Number(raw.pose_count ?? raw.poseCount ?? 0);
-  const activeJointMask = Number(raw.active_joint_mask ?? raw.activeJointMask ?? 0);
-  const rmseRunning = Number(raw.rmse_running ?? raw.rmseRunning ?? 0);
-  const faultCode = Number(raw.fault_code ?? raw.faultCode ?? 0);
-  if (![phase, poseIndex, poseCount, activeJointMask, rmseRunning, faultCode].every(Number.isFinite)) {
-    return null;
+  const { phase, pose_index: poseIndex, pose_count: poseCount, active_joint_mask: activeJointMask,
+    fault_code: faultCode, rmse_running: rmseRunning, message,
+    residual_nm: residualNm, measured_effort_nm: measuredEffortNm, model_effort_nm: modelEffortNm,
+  } = value as Record<string, unknown>;
+  if (!unsigned(phase, PHASE_FAILED) || !unsigned(poseIndex) || !unsigned(poseCount) || poseIndex > poseCount ||
+      !unsigned(activeJointMask, DEFAULT_JOINT_MASK) || !unsigned(faultCode) || !nonNegative(rmseRunning)) return null;
+  if (phase >= PHASE_MOVING && phase <= PHASE_CAPTURING && poseIndex >= poseCount) return null;
+  const common = { phase, poseIndex, poseCount, activeJointMask, rmseRunning, faultCode, receivedAt,
+    message: typeof message === "string" ? message : "" };
+  // Only CAPTURING frames are samples. Other phases may send placeholder zeros.
+  if (phase !== PHASE_CAPTURING) {
+    if ([residualNm, measuredEffortNm, modelEffortNm].some(v => v !== undefined && !axisValues(v))) return null;
+    return { ...common, residualNm: [], measuredEffortNm: [], modelEffortNm: [] };
   }
-  const residualNm = finiteNumberArray(raw.residual_nm ?? raw.residualNm);
-  const measuredEffortNm = finiteNumberArray(raw.measured_effort_nm ?? raw.measuredEffortNm);
-  const modelEffortNm = finiteNumberArray(raw.model_effort_nm ?? raw.modelEffortNm);
-  if (!residualNm || !measuredEffortNm || !modelEffortNm) return null;
-  return {
-    phase: Math.trunc(phase),
-    poseIndex: Math.max(0, Math.trunc(poseIndex)),
-    poseCount: Math.max(0, Math.trunc(poseCount)),
-    activeJointMask: activeJointMask >>> 0,
-    residualNm,
-    measuredEffortNm,
-    modelEffortNm,
-    rmseRunning,
-    faultCode: Math.max(0, Math.trunc(faultCode)),
-    message: String(raw.message ?? ""),
-    receivedAt,
-  };
+  if (!axisValues(residualNm) || !axisValues(measuredEffortNm) || !axisValues(modelEffortNm)) return null;
+  return { ...common, residualNm, measuredEffortNm, modelEffortNm };
 }
 
-export function parseGravityIdResult(value: unknown): GravityIdResult | null {
+export function parseGravityIdResult(value: unknown, mask?: number): GravityIdResult | null {
   if (!value || typeof value !== "object") return null;
-  const raw = value as Record<string, unknown>;
-  const faultCode = Number(raw.fault_code ?? raw.faultCode ?? 0);
-  const rmseTotal = Number(raw.rmse_total ?? raw.rmseTotal ?? 0);
-  if (![faultCode, rmseTotal].every(Number.isFinite)) return null;
-  const gravityScales = finiteNumberArray(raw.gravity_scales ?? raw.gravityScales);
-  const torqueBiasesNm = finiteNumberArray(raw.torque_biases_nm ?? raw.torqueBiasesNm);
-  const rmsePerJoint = finiteNumberArray(raw.rmse_per_joint ?? raw.rmsePerJoint);
-  if (!gravityScales || !torqueBiasesNm || !rmsePerJoint) return null;
-  const successRaw = raw.success;
-  const success = successRaw === true || successRaw === 1 || successRaw === "true";
-  return {
-    success,
-    faultCode: Math.max(0, Math.trunc(faultCode)),
-    gravityScales,
-    torqueBiasesNm,
-    rmsePerJoint,
-    rmseTotal,
-    yamlPath: String(raw.yaml_path ?? raw.yamlPath ?? ""),
-    message: String(raw.message ?? ""),
-  };
+  const { success, fault_code: faultCode, gravity_scales: gravityScales, torque_biases_nm: torqueBiasesNm,
+    rmse_per_joint: rmsePerJoint, rmse_total: rmseTotal, yaml_path: yamlPath, message,
+  } = value as Record<string, unknown>;
+  if (typeof success !== "boolean" || (faultCode !== undefined && !unsigned(faultCode))) return null;
+  const common = { success, message: typeof message === "string" ? message : "" };
+  // Explicit rejection can omit all fit fields. Never display initial values as a fit.
+  if (!success) return { ...common, faultCode: faultCode ?? 0, gravityScales: [],
+    torqueBiasesNm: [], rmsePerJoint: [], rmseTotal: 0, yamlPath: "" };
+  if (faultCode !== 0 || !nonNegative(rmseTotal) || !axisValues(gravityScales) ||
+      !axisValues(torqueBiasesNm) || !axisValues(rmsePerJoint) || !rmsePerJoint.every(nonNegative)) return null;
+  // Only selected rows are fitted scales. Other values belong to the node's priors.
+  if (mask && gravityScales.some((scale, j) => (mask & (1 << j)) !== 0 && scale <= 0)) return null;
+  return { ...common, faultCode, gravityScales, torqueBiasesNm, rmsePerJoint, rmseTotal,
+    yamlPath: typeof yamlPath === "string" ? yamlPath : "" };
 }
 
 export function defaultGravityIdGoalForm(): GravityIdGoalForm {
@@ -319,4 +284,17 @@ export function faultCodeLabel(code: number): string {
     default:
       return `fault ${code}`;
   }
+}
+
+export function gravityActionReport(result: GravityIdResult, mask: number, poseCount?: number) {
+  if (!result.success || !unsigned(mask, DEFAULT_JOINT_MASK) || !mask) throw new Error("没有可导出的辨识结果");
+  return {
+    schema: "rebotarm.identification.v1", kind: "gravity", source: "live",
+    joints: jointBitsFromMask(mask).map((fitted, j) => {
+      const name = "joint" + (j + 1);
+      if (!fitted) return { name, count: 0, rejected: null, span: null, error: "该轴未参与拟合" };
+      return { name, count: poseCount || null, rejected: null, span: null,
+        scale: result.gravityScales[j], bias_nm: result.torqueBiasesNm[j], rmse_nm: result.rmsePerJoint[j] };
+    }),
+  };
 }

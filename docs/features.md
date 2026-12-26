@@ -14,7 +14,7 @@
 8. [TCP 拖拽轨迹](#_5-tcp-拖拽轨迹)
 9. [Joint4 功能移除说明](#_6-joint4-标定)
 10. [工具栏：rosbag / 诊断 / 布局](#_7-工具栏-rosbag-诊断-布局)
-10. [重力辨识（设计草案）](#_8-重力辨识设计草案)
+10. [重力与摩擦力辨识](#_8-重力与摩擦力辨识)
 
 ---
 
@@ -281,7 +281,7 @@ Motor 页面通过 Bridge 发布 MIT 命令。页面在同一表格中展示七�
 
 ## 6. Joint4 标定
 
-Joint4 Calibration 已从上位机移除，包括页面、导航、重力辨识跳转和专用采样/报告导出入口。旧导航和窗口偏好会回退到可用页面，其他窗口布局保留。手眼标定及 [全臂重力辨识](#_8-重力辨识) 不受影响。
+Joint4 Calibration 已从上位机移除，包括页面、导航、重力辨识跳转和专用采样/报告导出入口。旧导航和窗口偏好会回退到可用页面，其他窗口布局保留。手眼标定及 [全臂重力辨识](#_8-重力与摩擦力辨识) 不受影响。
 
 历史未确认任务仍由原生层核验和停止，未知结果继续占用；已有报告不删除，Jetson Controller 不卸载。旧版操作文档仅作[历史参考](./joint4-calibration)。
 
@@ -317,31 +317,16 @@ Joint4 Calibration 已从上位机移除，包括页面、导航、重力辨识�
 
 ---
 
-## 8. 重力辨识
+## 8. 重力与摩擦力辨识
 
-> **Desk Bridge + UI 已就绪；stack [#24](https://github.com/phamstered/rebotarm-ros2-stack/pull/24) FULL_ARM 编排已合入 PR（Jetson 实机 E2E 仍 pending）。** 勿在 `basic-features` 标完整「已实现」直至实机联调。详见 [重力辨识](./gravity-identification)。
+连接前可以导入 JSON 样本或查看示例。在线只读采样从实际 JointState 提取六轴位置、速度和力矩。重力辨识按静止姿态拟合 URDF 模型比例和偏置，摩擦辨识按同姿态下的正反向多速数据拟合库仑摩擦和黏性系数。选择关节查看散点、拟合、误差和拒绝原因。
 
-### 做什么
+原生桌面还提供两项需单独确认的运动。自动重力通过 `/StartGravityID` 执行 12 姿态全臂换姿，默认拟合 J2–J5。自动摩擦通过受管 MIT JTC 对选中轴执行两档速度往返。任务持有运动锁，取消后须等待原任务的停稳证据。
 
-独立 **「重力辨识」** 导航页调用 ROS action `/StartGravityID`（`GravityIdentification`，接口冻结见 [rebotarm-ros2-stack#23](https://github.com/phamstered/rebotarm-ros2-stack/pull/23)）：
-
-- Goal：`joint_mask`（默认 0x3F）、`mode` **仅 FULL_ARM 可 Start**（PAYLOAD 禁用，不提供标定入口；与 stack #24 拒绝一致）、settle/capture、YAML/hot_reload、`max_effort_nm` 默认 10、`lock_gripper`
-- 安全：`confirmation: "ARMED"`；Start / Abort（Abort 运行中始终可用）
-- Feedback：phase 名、pose 进度、residual/measured/model、`rmse_running`、fault
-- Result：scales / biases / per-joint RMSE、`yaml_path`
-- PAYLOAD：Desk/Bridge 拒绝 Start；打开 [Joint4 标定](./joint4-calibration)
-- Bridge op：`gravity_id_send_goal` / `cancel` / `feedback` / `result` / `status`（见 [protocol](./protocol)）
-- Bring-up：`state_only:=true` + `gravity_identification.launch.py`；FULL_ARM 12 姿态 / TRACK 前馈 / YAML+hot-reload 由 stack #24 完成
-- `command_timeout_ms` 仅 host 对齐；MCU 仍为编译期约 100/500 ms
-
-Desk **只做 UI + Bridge**；激励/拟合/写 YAML/hot-reload 在 ros2-stack #24；固件 HOLD/fault 在 executor。
-
-### 安全（不得弱化）
-
-ARMED 门、运行中禁用 Motor 滑块；Abort/超时/**命令丢失(fault 11)** → **HOLD**（非 DISABLE）；静置前馈用 TRACK@v≈0。故障码用现网十进制（如 4/7/11）。
+现场支撑、任务准备、终态限制和报告应用见[重力与摩擦力辨识](./gravity-identification)。运动与状态消息见 [Bridge 协议](./protocol)。
 
 ---
 
 ## 明确不在当前切片内
 
-见 [架构 · Current limits](./architecture#current-limits)：例如 TF 可视化、rosbag 本地下载/索引/客户端解析等仍属后续工作。Monitor 页已提供 Jetson 侧 `ros2 bag play` 回放。重力辨识 UI / Bridge 见上节；Desk 已落地，stack #24 FULL_ARM 编排已提供，Jetson 实机 E2E 仍 pending。
+见 [架构 · Current limits](./architecture#current-limits)：例如 TF 可视化、rosbag 本地下载/索引/客户端解析等仍属后续工作。Monitor 页已提供 Jetson 侧 `ros2 bag play` 回放。重力与摩擦辨识已做隔离模拟验证，真实机械臂的拟合精度与运动仍需现场验证。

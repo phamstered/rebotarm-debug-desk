@@ -1,0 +1,227 @@
+import { useEffect, useState } from "react";
+import { ActionButton } from "./ActionButton";
+import { TerminalLink } from "./TerminalLink";
+import { operationFailureSummary, useTerminalMessage } from "./terminalLogLogic";
+import type { BridgeClient } from "./bridge";
+import { saveIdentificationFile } from "./identificationDataLogic";
+import { useGravityAction } from "./useGravityAction";
+import {
+  GRAVITY_ID_ACTION, JOINT_BIT_LABELS, PHASE_NAMES, PHASE_DONE, PHASE_WRITING,
+  defaultGravityIdGoalForm, faultCodeLabel, gravityActionReport, gravityGoalError, phaseLabel,
+  type GravityIdGoalForm, type GravityIdResult,
+} from "./gravityIdentificationLogic";
+import "./gravityAction.css";
+
+const STATUS = {
+  offline: "未连接", checking: "正在核验任务", unavailable: "无法确认任务状态", ready: "等待启动",
+  submitting: "等待受理", executing: "执行中", canceling: "正在请求中止", awaiting_stop: "等待固件停稳",
+  uncertain: "任务状态未确认", succeeded: "拟合成功", failed: "辨识失败", canceled: "已取消",
+};
+
+function format(value?: number) {
+  return value === undefined ? "—" : value.toFixed(4);
+}
+
+function Result({ result, mask, poses }: { result: GravityIdResult; mask?: number; poses?: number }) {
+  const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState("");
+  useTerminalMessage("Gravity", saveStatus);
+  async function save() {
+    if (!mask || saving) return;
+    setSaving(true);
+    setSaveStatus("");
+    try {
+      const report = gravityActionReport(result, mask, poses);
+      if (await saveIdentificationFile("gravity-action.json", JSON.stringify(report, null, 2))) {
+        setSaveStatus("已导出拟合结果");
+      }
+    } catch (reason) {
+      setSaveStatus("导出失败，" + String(reason));
+    } finally {
+      setSaving(false);
+    }
+  }
+  return <section className="ga-card">
+    <div className="ga-row">
+      <h3>拟合结果</h3>
+      {result.success && <ActionButton type="button" onClick={() => void save()} disabled={!mask || saving}>
+        {saving ? "导出中…" : "导出 JSON"}
+      </ActionButton>}
+    </div>
+    {saveStatus && <small role="status">{operationFailureSummary(saveStatus)}</small>}
+    {result.message.includes("hot_reload deferred") && <p className="ga-warning">远端未确认补偿生效</p>}
+    {result.message && <p className={result.success && !result.message.includes("hot_reload deferred") ? "" : "ga-warning"}>
+      {operationFailureSummary(result.message)}
+    </p>}
+    {result.success && <>
+      <div className="ga-row"><span>总 RMSE</span><strong>{format(result.rmseTotal)} N·m</strong></div>
+      {!mask && <p className="ga-warning">无法核实原任务的拟合关节，已隐藏参数并禁止导出。</p>}
+      {!!mask && <div className="ga-table">
+        <table aria-label="重力拟合参数">
+          <thead><tr><th>关节</th><th>比例</th><th>偏置 · N·m</th><th>RMSE · N·m</th></tr></thead>
+          <tbody>{JOINT_BIT_LABELS.map((name, j) => <tr key={name}>
+            <th scope="row">{name}</th>
+            {mask & (1 << j) ? <>
+              <td>{format(result.gravityScales[j])}</td>
+              <td>{format(result.torqueBiasesNm[j])}</td>
+              <td>{format(result.rmsePerJoint[j])}</td>
+            </> : <td colSpan={3}>未拟合</td>}
+          </tr>)}</tbody>
+        </table>
+      </div>}
+      {result.yamlPath && <div><small>远端 YAML</small><p>{result.yamlPath}</p></div>}
+    </>}
+  </section>;
+}
+
+export function GravityActionPanel({ bridge, connected = true, connectionKey, startBlocked = "", onSessionActiveChange }: {
+  bridge: BridgeClient;
+  connected?: boolean;
+  connectionKey?: string;
+  startBlocked?: string;
+  onSessionActiveChange?(active: boolean): void;
+}) {
+  const [form, setForm] = useState(defaultGravityIdGoalForm);
+  const { state, armed, setArmed, start, abort, query } = useGravityAction(bridge, connected, startBlocked, connectionKey);
+  const { status, pending, feedback, capture, result, error, mask } = state;
+  const running = Boolean(state.id);
+  const taskId = state.id ?? state.resultId;
+  const online = connected && status !== "offline";
+  const checked = online && status !== "checking" && status !== "unavailable";
+  const issue = gravityGoalError(form);
+  const canArm = checked && !running && !issue && !startBlocked;
+  const phase = feedback?.phase;
+  const total = feedback?.poseCount ?? 0;
+  const pose = feedback && total ? Math.min(total, feedback.poseIndex + 1) : 0;
+  const fault = result?.faultCode ?? feedback?.faultCode;
+  const rmse = result?.success ? result.rmseTotal :
+    phase === PHASE_WRITING || phase === PHASE_DONE ? feedback?.rmseRunning : undefined;
+
+  useEffect(() => { onSessionActiveChange?.(running); }, [running, onSessionActiveChange]);
+  useEffect(() => () => onSessionActiveChange?.(false), [onSessionActiveChange]);
+  useTerminalMessage("Gravity", feedback?.message, undefined, taskId);
+  useTerminalMessage("Gravity", result?.message, result && !result.success ? "error" : result?.message.includes("hot_reload deferred") ? "warn" : undefined, taskId);
+  useTerminalMessage("Gravity", error, "error", taskId);
+  useTerminalMessage("Gravity", running ? STATUS[status] : "", "info", state.id);
+
+  function update(change: Partial<GravityIdGoalForm>) {
+    setArmed(false);
+    setForm(previous => ({ ...previous, ...change }));
+  }
+
+  function numeric(field: "settleTimeS" | "captureWindowS" | "maxEffortNm" | "maxVelocityRadS" | "commandTimeoutMs",
+    title: string, step: number) {
+    return <label>{title}
+      <input type="number" step={step} min={0} max={field === "maxEffortNm" ? 10 : field === "settleTimeS" || field === "captureWindowS" ? 60 : undefined}
+        value={Number.isFinite(form[field]) ? form[field] : ""}
+        onChange={e => update({ [field]: e.target.valueAsNumber })} />
+    </label>;
+  }
+
+  return <div className="gravity-action">
+    <div className="ga-bar">
+      <div>
+        <strong role="status">{!online && running ? "连接中断，停止未确认" : STATUS[status]}</strong>
+        {taskId && <small>任务 {taskId}</small>}
+      </div>
+      <div className="ga-buttons">
+        {(running || status === "unavailable") && <ActionButton type="button" disabled={!online || !!pending || status === "submitting"}
+          onClick={() => void query()}>{pending === "query" ? "核验中…" : "核验任务"}</ActionButton>}
+        <ActionButton type="button" className="danger" disabled={!running || !online || pending === "cancel"}
+          onClick={() => void abort()}>{pending === "cancel" ? "发送中…" : "中止辨识"}</ActionButton>
+      </div>
+    </div>
+    {error && <p role="alert" className="ga-warning">{operationFailureSummary(error)}</p>}
+    <div className="ga-grid">
+      <section className="ga-card">
+        <div className="ga-row"><h3>全臂自动换姿</h3><small>{GRAVITY_ID_ACTION}</small></div>
+        {state.restored && <p className="ga-warning">已恢复任务。表单保留本地设置，原任务参数以远端为准。</p>}
+        <fieldset disabled={running} className="ga-form">
+          <legend>选择拟合关节</legend>
+          <div className="ga-axes">
+            {JOINT_BIT_LABELS.map((name, j) => <label key={name} className="ga-check">
+              <input type="checkbox" checked={Boolean(form.jointMask & (1 << j))}
+                onChange={() => update({ jointMask: form.jointMask ^ (1 << j) })} />
+              {name}
+            </label>)}
+          </div>
+          <small>全部六轴都可能运动。J1、J6 的重力变化通常不足，任一勾选轴跨度不足将导致整次拟合失败。</small>
+          <div className="ga-params">
+            {numeric("settleTimeS", "静稳时间 · s", 0.1)}
+            {numeric("captureWindowS", "单姿态采样 · s", 0.1)}
+            {numeric("maxEffortNm", "前馈上限 · N·m", 0.1)}
+            {numeric("maxVelocityRadS", "换姿速度 · rad/s", 0.01)}
+          </div>
+          <label className="ga-check"><input type="checkbox" checked={form.lockGripper}
+            onChange={e => update({ lockGripper: e.target.checked })} />保持夹爪启动时的原始位置</label>
+          {!form.lockGripper && <small className="ga-warning">关闭保持只清零夹爪控制字段，七轴指令仍可能使能夹爪。</small>}
+          <small>新节点要求每姿态至少 5 帧独立反馈，建议采样 ≥0.25 s。旧版节点可能将夹爪目标置零，请先升级。</small>
+          <details>
+            <summary>远端保存、热加载与主机超时</summary>
+            <div className="ga-form">
+              <label className="ga-check"><input type="checkbox" checked={form.writeYaml}
+                onChange={e => update({ writeYaml: e.target.checked })} />写入 Jetson YAML，覆盖同名文件</label>
+              {form.writeYaml && <label>远端 YAML 路径
+                <input type="text" placeholder="留空使用节点默认路径" value={form.outputYamlPath}
+                  onChange={e => update({ outputYamlPath: e.target.value })} />
+              </label>}
+              <label className="ga-check"><input type="checkbox" checked={form.hotReload}
+                onChange={e => update({ hotReload: e.target.checked })} />拟合成功后请求热加载已选轴</label>
+              {numeric("commandTimeoutMs", "主机超时参数 · ms", 1)}
+              <small>仅传给远端节点，不改变固件超时。</small>
+            </div>
+          </details>
+          {(form.writeYaml || form.hotReload) && <p className="ga-warning">
+            {form.writeYaml && "将写入远端 YAML，未拟合轴使用节点先验值。"}{form.hotReload && "将请求更新已选轴的运行时补偿。热加载失败时请检查返回消息。"}
+          </p>}
+        </fieldset>
+        <p className="ga-warning">确认指令通道独占，七轴均为 MIT，已核验 DISABLE 和零使能。请支撑机械臂并清空运动范围。12 个姿态之间无避障规划。</p>
+        {startBlocked && !running && <p className="ga-warning">{startBlocked}</p>}
+        {issue && <p role="alert" className="ga-warning">{issue}</p>}
+        <label className="ga-check"><input type="checkbox" aria-label="安全确认" disabled={!canArm} checked={armed}
+          onChange={e => setArmed(e.target.checked)} />我已逐项核实，现场急停就绪，允许全臂运动</label>
+        <ActionButton type="button" className="primary" disabled={!canArm || !armed}
+          onClick={() => void start(form)}>启动自动辨识</ActionButton>
+      </section>
+      <div className="ga-monitor">
+        <section className="ga-card">
+          <div className="ga-row"><h3>执行进度</h3><TerminalLink source="Gravity">查看操作日志</TerminalLink></div>
+          <div className="ga-row">
+            <strong>{phase !== undefined ? PHASE_NAMES[phase] : "等待动作反馈"}</strong>
+            {phase !== undefined && <small>{phaseLabel(phase)}</small>}
+            <span>姿态 {pose ? pose + "/" + total : "—"}</span>
+          </div>
+          <progress aria-label="姿态进度" max={total || 1} value={pose} />
+          {running && <small>本次拟合关节 · {mask
+            ? JOINT_BIT_LABELS.filter((_, j) => mask & (1 << j)).join("、") : "待核验"}</small>}
+          <div className="ga-row">
+            <span>RMSE · {format(rmse)} N·m</span>
+            <span className={fault ? "ga-warning" : ""}>{fault === undefined ? "故障码 · —" : faultCodeLabel(fault)}</span>
+          </div>
+          <small>结束或中止后请等待停稳确认。节点仅短时发送 HOLD，仍有输出。须预先安排指令交接或安全失能，停发指令超过 500 ms 且未失能会锁存故障 11。</small>
+        </section>
+        {result && <Result result={result} mask={mask} poses={total} />}
+        <section className="ga-card">
+          <div className="ga-row"><h3>最近采样 · N·m</h3><small>{capture ? "姿态 " + (capture.poseIndex + 1) : "等待采样"}</small></div>
+          <div className="ga-table">
+            <table aria-label="最近一次采样力矩">
+              <thead><tr><th>关节</th><th>实测</th><th>模型</th><th>残差</th></tr></thead>
+              <tbody>{JOINT_BIT_LABELS.map((name, j) => <tr key={name}>
+                <th scope="row">{name}</th>
+                <td>{format(capture?.measuredEffortNm[j])}</td><td>{format(capture?.modelEffortNm[j])}</td>
+                <td>{format(capture?.residualNm[j])}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+          <small>静置采样使用 TRACK 与重力前馈。主动 HOLD 仅在指令有效时可用前馈，超时清零。TRACK 超时约 100 ms 转 HOLD。</small>
+          <details>
+            <summary>Jetson 启动条件</summary>
+            <p>仅支持 FULL_ARM_GRAVITY，拒绝 PAYLOAD_SUBMODE。采用 state_only:=true，确保其他控制器不会写入指令。需有新鲜的 JointState、HardwareStatus 和 MotorControlStatus，且无 V2 控制租约。两路状态均须反馈 DISABLE、相同的非零序号，且驱动已核验关闭。辨识不会切换驱动模式。</p>
+            <code>ros2 launch microros_stm32h723_bridge stm32h723_arm.launch.py state_only:=true</code>
+            <code>ros2 launch microros_stm32h723_bridge gravity_identification.launch.py</code>
+          </details>
+        </section>
+      </div>
+    </div>
+  </div>;
+}

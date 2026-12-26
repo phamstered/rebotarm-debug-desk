@@ -36,7 +36,7 @@ impl Page {
             Self::Handeye => "手眼标定",
             Self::Motor => "Motor",
             Self::Calibration => "Calibration",
-            Self::Gravity => "重力辨识",
+            Self::Gravity => "重力与摩擦力辨识",
         }
     }
     pub fn label(self) -> &'static str {

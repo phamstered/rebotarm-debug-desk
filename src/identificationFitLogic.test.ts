@@ -1,0 +1,176 @@
+import { describe, expect, it } from "vitest";
+import { fitIdentification, type IdentificationSample } from "./identificationFitLogic";
+
+const six = (value = 0) => Array<number>(6).fill(value);
+function poses(angles: number[]) {
+  const samples: IdentificationSample[] = [];
+  for (const angle of angles) {
+    for (let i = 0; i < 10; i++) {
+      samples.push({
+        timeS: samples.length * 0.04,
+        position: six(angle),
+        velocity: six(),
+        gravity: [0, ...six(angle).slice(1)],
+        effort: six(1.2 * angle - 0.15 + (i === 3 ? 5 : 0)),
+      });
+    }
+  }
+  return samples;
+}
+
+function passes(speeds: number[], coulomb = 0.12, viscous = 0.4) {
+  const samples: IdentificationSample[] = [];
+  for (const speed of speeds) {
+    for (let i = 0; i <= 10; i++) {
+      const q = speed * (i - 5) * 0.05;
+      const torque = 0.8 + 3 * q + Math.sign(speed) * coulomb + viscous * speed;
+      samples.push({
+        timeS: samples.length * 0.05,
+        position: [0, q, 0, 0, 0, 0],
+        velocity: [0, speed, 0, 0, 0, 0],
+        effort: [0, torque, 0, 0, 0, 0],
+      });
+    }
+  }
+  return samples;
+}
+
+// Simulate firmware's float32 decode of 16-bit position and 12-bit velocity.
+// Keep the analytic torque so the speed contribution to fit error is isolated.
+function feedback(j: number, speeds: number[], round = Math.floor) {
+  function decode(value: number, bound: number, codes: number) {
+    const raw = round((value + bound) / (2 * bound) * codes);
+    return Math.fround(Math.fround(raw * (2 * bound) / codes) - bound);
+  }
+  return passes(speeds).map(row => ({
+    timeS: 1_800_000_000 + row.timeS,
+    position: six().map((_, axis) => decode(axis === j ? row.position[1] : 0, 12.5, 65535)),
+    velocity: six().map((_, axis) => decode(axis === j ? row.velocity[1] : 0, axis < 3 ? 10 : 30, 4095)),
+    effort: six().map((_, axis) => axis === j ? row.effort[1] : 0),
+  }));
+}
+
+describe("six-axis identification", () => {
+  it("fits one median per distinct static pose and rejects weak axes and an outlier pose", () => {
+    const samples = poses([-2, -1, 0, 1, 2, 0, 3]);
+    for (const sample of samples.slice(-10)) sample.effort[1] += 3;
+    const fits = fitIdentification("gravity", samples);
+    expect(fits).toHaveLength(6);
+    expect(fits[0].error).toContain("跨度");
+    expect(fits[0].slope).toBeUndefined();
+    expect(fits[1]).toMatchObject({ count: 5, rejected: 10, span: 4 });
+    expect(fits[1].points).toHaveLength(5);
+    expect(fits[1].slope).toBeCloseTo(1.2);
+    expect(fits[1].intercept).toBeCloseTo(-0.15);
+    expect(fits[1].rmse).toBeCloseTo(0);
+    expect(fits[5].count).toBe(6);
+  });
+
+  it("does not piece together short windows separated by feedback loss or motion on another axis", () => {
+    const samples = poses([-1, 0, 1, 2, 3]);
+    for (const sample of samples.slice(35)) sample.timeS += 0.5;
+    samples[45].velocity[4] = 0.05;
+    expect(fitIdentification("gravity", samples)[1]).toMatchObject({ count: 3, rejected: 20 });
+    expect(fitIdentification("gravity", samples)[1].error).toContain("4 个");
+  });
+
+  it("does not turn continuous low-speed drift into multiple static observations", () => {
+    const samples = poses([-1, 0, 1, 2, 3, 4, 5, 6]);
+    samples.forEach((row, i) => {
+      row.position = six(0.00075 * i);
+      row.velocity = six(0.01875);
+    });
+    expect(fitIdentification("gravity", samples)[1].count).toBe(0);
+  });
+
+  it("requires a positive gravity scale", () => {
+    const samples = poses([-1, 0, 1, 2]);
+    for (const sample of samples) sample.effort[1] *= -1;
+    expect(fitIdentification("gravity", samples)[1].error).toContain("重力比例");
+  });
+
+  it("matches each reverse pass only once, cancels varying gravity and trims torque spikes", () => {
+    const samples = passes([0.08, -0.08, 0.08, -0.2, 0.2]);
+    samples[5].effort[1] += 1;
+    const fits = fitIdentification("friction", samples);
+    expect(fits[1]).toMatchObject({ count: 17, rejected: 21 });
+    expect(fits[1].slope).toBeCloseTo(0.4);
+    expect(fits[1].intercept).toBeCloseTo(0.12);
+    expect(fits[1].rmse).toBeCloseTo(0);
+    expect(fits[1].span).toBeCloseTo(0.12);
+    expect(fits[2].error).toContain("正反向");
+  });
+
+  it.each([0, 1, 2, 3, 4, 5])("distinguishes both sweep speeds despite quantization on axis index %i", j => {
+    for (const round of [Math.floor, Math.round]) {
+      const samples = feedback(j, [0.08, -0.08, 0.16, -0.16], round);
+      const fit = fitIdentification("friction", samples)[j];
+      expect(fit.error).toBeUndefined();
+      expect(fit.count).toBe(18);
+      // For a uniformly sampled ramp, quantizing position perturbs its
+      // least-squares slope by at most 1.5 encoder steps / elapsed time.
+      const bound = 1.5 * (25 / 65535) / 0.5;
+      expect(Math.abs(fit.points[0].x - 0.08)).toBeLessThan(bound);
+      expect(Math.abs(fit.points.at(-1)!.x - 0.16)).toBeLessThan(bound);
+      expect(Math.abs(fit.intercept! - 0.12)).toBeLessThan(0.001);
+      expect(fit.slope).toBeCloseTo(0.4, 2);
+    }
+  });
+
+  it("treats one wrist feedback step as steady, but rejects two steps even on finer axes", () => {
+    const jitter = feedback(5, [0.08, -0.08, 0.16, -0.16]);
+    jitter.forEach((sample, i) => { if (i % 2) sample.velocity[5] += 60 / 4095; });
+    expect(fitIdentification("friction", jitter)[5].count).toBe(18);
+    for (const j of [0, 3]) {
+      const samples = feedback(j, [0.08, -0.08], Math.round);
+      for (const s of samples) {
+        if (s.velocity[j] < 0) s.velocity[j] -= 2 * (j < 3 ? 20 : 60) / 4095;
+      }
+      expect(fitIdentification("friction", samples)[j].count).toBe(0);
+    }
+  });
+
+  it("does not pair unlike passes or infer a second speed from quantization alone", () => {
+    expect(fitIdentification("friction", feedback(4, [0.08, -0.16]))[4].count).toBe(0);
+    // Decoded half-differences are ~0.0733 and ~0.1319, but travel differs by <0.05.
+    const tooClose = feedback(4, [0.08, -0.08, 0.125, -0.125]);
+    expect(fitIdentification("friction", tooClose)[4].error).toContain("两档");
+  });
+
+  it("requires bidirectional coverage at multiple speeds, repeatable pose and real travel", () => {
+    expect(fitIdentification("friction", passes([0.08, 0.2]))[1].count).toBe(0);
+    expect(fitIdentification("friction", passes([0.08, -0.08]))[1].error).toContain("两档");
+    const samples = passes([0.08, -0.08, 0.2, -0.2]);
+    for (const sample of samples) {
+      if (sample.velocity[1] < 0) sample.position[3] = 0.2;
+    }
+    expect(fitIdentification("friction", samples)[1].count).toBe(0);
+    for (const sample of samples) sample.position = six();
+    expect(fitIdentification("friction", samples)[1].count).toBe(0);
+    const coupled = passes([0.08, -0.08, 0.2, -0.2]);
+    for (const sample of coupled) sample.velocity[2] = 0.1;
+    expect(fitIdentification("friction", coupled)[1].count).toBe(0);
+  });
+
+  it("discards reversals, nonsteady motion and inverted torque", () => {
+    const speeds = [0.08, -0.08, 0.2, -0.2];
+    const samples = passes(speeds);
+    samples.forEach((s, i) => { s.velocity[1] *= i % 2 ? 1.3 : 1; });
+    expect(fitIdentification("friction", samples)[1].count).toBe(0);
+    expect(fitIdentification("friction", passes(speeds, -0.1, -0.4))[1].error).toContain("摩擦参数");
+    expect(fitIdentification("friction", passes(speeds, 0.1, -0.01))[1].slope).toBe(0);
+  });
+
+  it("rejects malformed arrays, non-finite values, missing model torques and non-monotonic time", () => {
+    const samples = poses([0, 1, 2, 3]);
+    samples[1].timeS = samples[0].timeS;
+    expect(fitIdentification("gravity", samples)[0].error).toContain("时间");
+    samples[1].timeS = 0.04;
+    samples[1].gravity = undefined;
+    expect(fitIdentification("gravity", samples)[1].error).toContain("模型力矩");
+    samples[1].effort[1] = NaN;
+    expect(fitIdentification("friction", samples)[1].error).toContain("有限值");
+    samples[1].effort = [1, 2, 3];
+    expect(fitIdentification("gravity", samples)[1].error).toContain("有限值");
+  });
+});

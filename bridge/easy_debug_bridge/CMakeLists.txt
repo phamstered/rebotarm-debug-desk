@@ -22,6 +22,10 @@ find_package(trajectory_msgs REQUIRED)
 find_package(shape_msgs REQUIRED)
 find_package(rosidl_typesupport_introspection_cpp REQUIRED)
 find_package(microros_stm32h723_bridge REQUIRED)
+# On Humble the generated message targets expose include/<package>, while
+# the stack's public C++ headers are installed under the prefix's include/.
+get_filename_component(STACK_INCLUDE_DIR
+  "${microros_stm32h723_bridge_DIR}/../../../include" ABSOLUTE)
 find_package(Boost REQUIRED COMPONENTS system thread)
 find_package(ZLIB REQUIRED)
 find_package(moveit_msgs QUIET)
@@ -102,7 +106,7 @@ target_link_libraries(visual_pick PUBLIC Threads::Threads)
 add_executable(bridge_node src/bridge_node.cpp src/controller_registry.cpp src/trajectory_drive_registry.cpp src/joint4_calibration.cpp src/motor_control.cpp)
 target_link_libraries(bridge_node visual_pick rgb_target)
 target_link_libraries(bridge_node object_detection)
-target_include_directories(bridge_node PRIVATE include)
+target_include_directories(bridge_node PRIVATE include ${STACK_INCLUDE_DIR})
 ament_target_dependencies(bridge_node
   ament_index_cpp rclcpp rclcpp_action std_msgs std_srvs sensor_msgs geometry_msgs nav_msgs diagnostic_msgs
   trajectory_msgs shape_msgs tf2 tf2_ros microros_stm32h723_bridge rosidl_typesupport_introspection_cpp)
@@ -192,7 +196,7 @@ if(BUILD_TESTING)
   target_compile_options(test_trajectory_task_core PRIVATE -UNDEBUG)
   add_test(NAME trajectory_task_core COMMAND test_trajectory_task_core)
   add_executable(test_trajectory_task_protocol test/test_trajectory_task_protocol.cpp)
-  target_include_directories(test_trajectory_task_protocol PRIVATE include ${Boost_INCLUDE_DIRS})
+  target_include_directories(test_trajectory_task_protocol PRIVATE include ${Boost_INCLUDE_DIRS} ${STACK_INCLUDE_DIR})
   add_test(NAME trajectory_task_protocol COMMAND test_trajectory_task_protocol)
   add_executable(test_gravity_task_core test/test_gravity_task_core.cpp)
   target_include_directories(test_gravity_task_core PRIVATE include)
