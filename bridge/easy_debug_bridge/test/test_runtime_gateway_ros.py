@@ -91,7 +91,9 @@ def main(binary):
             except ConnectionRefusedError:
                 return None
             stack.callback(client.socket.close)
-            assert client.request('hello')['runtime_gateway'] is True
+            hello = client.request('hello')
+            assert hello['runtime_gateway'] is True
+            assert hello['wide_identification_supported'] is False
             return client
 
         owner, reader = wait_for(connect), wait_for(connect)

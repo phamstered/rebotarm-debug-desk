@@ -45,7 +45,7 @@ For a default AI `subscribe_rgbd` request without detection, the desktop may sel
 Hello response:
 
 ```json
-{"op":"hello","bridge_version":"0.1.0","bridge_build_id":"bd651e589984","ros_distro":"humble","controllers_info_supported":true,"gravity_task_supported":true,"trajectory_task_supported":true,"friction_sweep_supported":true}
+{"op":"hello","bridge_version":"0.1.0","bridge_build_id":"bd651e589984","ros_distro":"humble","controllers_info_supported":true,"gravity_task_supported":true,"trajectory_task_supported":true,"friction_sweep_supported":true,"wide_identification_supported":true}
 ```
 
 `bridge_version` comes from `bridge/easy_debug_bridge/package.xml`. `bridge_build_id` is a short content hash of the Bridge package sources (generated into `bridge_build_id.hpp` / `src/bridgeVersion.ts` by `npm run generate:bridge-build-id`). Older Bridges may omit `bridge_build_id`.
@@ -191,6 +191,17 @@ JointTrajectory command (published to the `JointTrajectoryController`'s `~/joint
 桌面端通过现有通用 `subscribe` 读取 active 控制器的 `control_msgs/msg/JointTrajectoryControllerState`（`~/controller_state`，旧版兼容 `~/state`），按其中的 `joint_names` 构造完整关节集合和顺序，不能直接复制可能含夹爪等额外关节的 JointState。下发前要求 JointState 与控制器反馈均在 1 秒内。`trajectory_command_ack` 仅确认 Bridge 已发布消息，不是 FollowJointTrajectory action 的接受/执行结果。
 
 
+### 辨识行程与能力
+
+兼容模式下，Bridge 具备重力 Action、直接轨迹和新版控制栈的行程生成器时，`hello.wide_identification_supported` 为真。该标记反映编译与运行模式，不代表当前 Action 服务器在线或控制器可用。旧版或缺失标记时，Desk 禁止大行程和高于 10 N·m 的重力任务。部署时先升级控制栈，再用相同 overlay 构建 Bridge 并重连。
+
+小行程省略以下两个字段。大行程必须在原有 `confirmation:"ARMED"` 之外同时提交两个顶层字段。
+
+- `range_confirmation:"URDF_90"` 表示单独核对了行程。
+- `range_preview` 为端点字符串，单轴摩擦一组，重力按 J1–J6 顺序六组。按 `floor(rad × 1000000 + 0.5)` 取整数微弧度，组内用冒号连接上下限，组间用逗号连接，不带空格、加号、前导零或负零。配套模型 J2 摩擦示例为 `"-2983000:-157000"`。六轴重力示例为 `"-1200000:1200000,-1600000:-157000,-1800000:-157000,-1000000:1000000,-1000000:1000000,-1500000:1500000"`。
+
+远端重算 URDF 两端各内收跨度的 5% 后与任务限位的交集，预览只参与比较。缺字段、起点在适用区间外或预览不匹配时拒绝，不把预览值用作目标。两类自动路径均无避障规划。
+
 ### 摩擦力辨识的单轴自动往返
 
 辨识页仅在原生桌面使用 `trajectory_command` 的受限变体。确认周围安全和运动范围后，提交一次任务只允许指定一个轴。
@@ -205,9 +216,9 @@ JointTrajectory command (published to the `JointTrajectoryController`'s `~/joint
 }
 ```
 
-- 必须指定 `joint1` 至 `joint6` 中的一个关节和 `confirmation:"ARMED"`。只允许上述字段。原生 `page-gravity` 不能提交自定义轨迹、Topic 或速度，`page-motion` 仍走原有的完整轨迹请求。
-- Bridge 要求受管 MIT 驱动读回、六轴有限力矩、起始实测速度绝对值均 ≤0.02 rad/s，并检查选中轴距两侧模型限位各至少 0.13 rad。受管驱动、控制器状态、反馈及模型持续受监测。丢失准入条件会请求停止。
-- Jetson 从六轴实测位置生成完整样条，固定发送到已激活的 `/arm_trajectory_controller/joint_trajectory`。其余五轴保持经起点检查的目标，原始测量最多容许 0.01 rad 越界并钳到硬限内，控制器插值种子与所有轨迹点仍严格限位。选中轴先到起点减 0.12 rad，再依次以 0.08 和 0.16 rad/s 在起点 ±0.12 rad 之间正反往返，最后回到起点。含 0.5 秒起始段、0.4 秒加减速段和每段后 0.3 秒停留，计划时长约 16.7 秒。沿用直接 JTC 的订阅者、限位和连续样条校验，不做避障规划。
+- 必须指定 `joint1` 至 `joint6` 中的一个关节和 `confirmation:"ARMED"`。除可选的两个行程字段外，只允许上述字段。原生 `page-gravity` 不能提交自定义轨迹、Topic 或速度，`page-motion` 仍走原有的完整轨迹请求。
+- Bridge 要求受管 MIT 驱动读回、六轴有限力矩、起始实测速度绝对值均 ≤0.02 rad/s，小行程检查选中轴距两侧模型限位各至少 0.13 rad。大行程另与两端各留 0.01 rad 的区间取交集，有效跨度至少 0.24 rad。受管驱动、控制器状态、反馈及模型持续受监测。丢失准入条件会请求停止。
+- Jetson 从六轴实测位置生成完整样条，固定发送到已激活的 `/arm_trajectory_controller/joint_trajectory`。其余五轴保持经起点检查的目标，原始测量最多容许 0.01 rad 越界并钳到硬限内，控制器插值种子与所有轨迹点仍严格限位。小行程下选中轴先到起点减 0.12 rad，再依次以 0.08 和 0.16 rad/s 在起点 ±0.12 rad 之间正反往返，最后回到起点。含 0.5 秒起始段、0.4 秒加减速段和每段后 0.3 秒停留，计划时长约 16.7 秒。大行程先到有效低端，再以相同两档速度各往返整个有效区间一次，最后回到实测起点。发布和终态核验统一将轨迹时长就近舍入到整数纳秒，避免相同末点时长被算成未到达。沿用直接 JTC 的订阅者、限位和连续样条校验，不做避障规划。
 - `trajectory_command_ack`、`trajectory_task_state`、取消、租约及断线恢复沿用下文直接 JTC 任务协议。桌面收到匹配的 `succeeded/target_observed` 后才采用未中断的自动往返样本。终态只证明轨迹任务结果，样本仍需通过正反向配对及拟合质量检查。反馈采集沿用 JointState，Bridge 不接收桌面传入的补偿参数。
 
 ### Controller 列表与查询状态
@@ -258,9 +269,11 @@ Bridge 通过 `rclcpp_action` 调用 Jetson 的 `/StartGravityID`。先更新 RO
 }
 ```
 
-- 只支持 `mode=0`（FULL_ARM），拒绝 `mode=1`（PAYLOAD）。默认 12 个姿态，不做避障规划。`joint_mask` **仅选拟合轴，全部六轴都可能运动**。默认选 J2–J5（`0x1E`）。常用模型的 J1、J6 重力变化通常不足。Desk 禁止空选。旧客户端省略掩码或传零时 Bridge 仍按 `0x3F` 处理。
+- 大行程另需上述两个行程字段，显式指定 `mode=0`、非零的六位拟合掩码、`max_velocity_rad_s`（0.001–0.15）、`write_yaml` 与 `hot_reload`。禁止 WebSocket 传非空姿态集。只有 Bridge 可以将通过检查的大行程请求转换为 ROS Action `mode=2`、`pose_set_id=["URDF_90", range_preview]`。控制栈保留原重力软限位并预检换姿力矩。
+- 小行程且前馈上限超过 10 N·m 时，Bridge 使用 ROS Action `mode=3` 和空姿态集。沿用小行程姿态，新版节点核验扩展前馈请求，旧节点会拒绝未知模式。WebSocket 不能直接指定 ROS 模式 2 或 3。
+- WebSocket 只支持 `mode=0`（FULL_ARM），拒绝 `mode=1`（PAYLOAD）。默认 12 个姿态，不做避障规划。`joint_mask` **仅选拟合轴，全部六轴都可能运动**。默认选 J2–J5（`0x1E`）。常用模型的 J1、J6 重力变化通常不足。Desk 禁止空选。小行程旧客户端省略掩码或传零时 Bridge 仍按 `0x3F` 处理。
 - 配套节点在运动前根据模型核验所选轴的可观测性。要求三路新鲜的 JointState、HardwareStatus 和 MotorControlStatus，六轴静稳、七轴 MIT 均已核验、无 V2 所有者和租约，命令有订阅者。起始时 HardwareStatus 与 MotorControlStatus 必须同为 DISABLE，最后接纳序号一致且非零，驱动回读须为 `disabled_verified=true` 且 `enabled_joint_mask=0`。节点接续已接纳序号，首个 HOLD 经回读确认后才进入 TRACK。掩码和 V2 通道不能同时控制。若启用 `lock_gripper`，配套节点保持启动时的夹爪原始位置。关闭该项只将夹爪控制字段清零，七轴命令仍可能使能夹爪。旧版节点可能给出 0 rad 目标。
-- Desk 提交的数值必须为有限正数，静稳与单姿态采样时长各不超过 60 秒，前馈上限不超过 10 N·m，换姿速度不低于 0.001 rad/s。静置采样仍用 TRACK、零目标速度与重力前馈。`command_timeout_ms` 只传给主机端，不能改写固件约 100 ms 的保护 HOLD 和约 500 ms 的故障 11 超时。
+- Desk 提交的数值必须为有限正数，静稳与单姿态采样时长各不超过 60 秒，前馈上限默认 10 N·m、最大 28 N·m，超过 10 的输入须在转换为 ROS float32 后仍高于 10（J1–J3 编码 28，J4–J6 编码 10）。实际前馈还受节点配置及 MIT 命令上限 24.3 / 6.3 N·m 约束，换姿速度不低于 0.001 rad/s。静置采样仍用 TRACK、零目标速度与重力前馈。`command_timeout_ms` 只传给主机端，不能改写固件约 100 ms 的保护 HOLD 和约 500 ms 的故障 11 超时。
 - `write_yaml` 与 `hot_reload` 独立，默认均关闭。启用写入会覆盖 Jetson 同名文件，空路径按节点默认路径处理。YAML 覆盖六轴，未拟合轴为先验值。配套节点的热加载仅请求更新已拟合轴。需要已配置的 `gravity_compensation_controller` 支持 `expected_gravity_params`、原子写入及读回核验。独占运行时若没有可用控制器，后续可导出报告再用 CLI 应用。结果 `success:true` 仍可能伴随 `message` 含 `hot_reload deferred`，此时不能推断运行时更新成功。
 
 Cancel：
@@ -437,7 +450,7 @@ Gravity ID status（推送或应答）：
 
 ### 本地样本、报告和参数应用
 
-导出的 `rebotarm.samples.v1` JSON 包含 `joints`（按 joint1…joint6 排列）与 `samples`（最多 8,000 帧）。每帧有严格递增的 `timeS`、六项数组 `position/velocity/effort`，静态重力拟合另需六项模型力矩 `gravity`。同一数据集须全部提供或全部省略该字段。所有数值必须有限，导入文件上限 5 MiB。
+导出的 `rebotarm.samples.v1` JSON 包含 `joints`（按 joint1…joint6 排列）与 `samples`（只读或小行程采集最多 8,000 帧，大行程往返和样本导入最多 20,000 帧）。每帧有严格递增的 `timeS`、六项数组 `position/velocity/effort`，静态重力拟合另需六项模型力矩 `gravity`。同一数据集须全部提供或全部省略该字段。所有数值必须有限，样本文件上限 16 MiB。原生样本保存使用 `save_identification_samples`，只允许主窗口或辨识页写绝对路径的 `.json` 文件。普通诊断快照保持原限制。
 
 参数报告使用 `schema:"rebotarm.identification.v1"`、`kind:"gravity"|"friction"`、`source:"live"|"import"|"example"`。六行 `joints` 按臂关节顺序携带 `name/count/rejected/span`。未拟合轴给出 `error`。有效行包含 `rmse_nm` 及重力的 `scale/bias_nm` 或摩擦的 `coulomb_nm/viscous_nm_s_rad`。自动重力报告的 `count` 为反馈中的姿态总数，无法从 Action 获取的统计量填 `null`。
 

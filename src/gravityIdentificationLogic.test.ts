@@ -192,3 +192,18 @@ it("checks six numeric axes and distinguishes failed action placeholders from fi
   expect(exported.joints[0]).toHaveProperty("error");
   expect(exported.joints[0]).not.toHaveProperty("scale");
 });
+
+it("keeps the 10 N·m default and requires explicit capability to send any higher task cap through 28 N·m", () => {
+  const form = defaultGravityIdGoalForm();
+  expect(form.maxEffortNm).toBe(10);
+  const build = (maxEffortNm: number, supported: boolean) =>
+    buildGravityIdSendGoalPayload({ ...form, maxEffortNm }, "ARMED", "req", "cmd", supported);
+  expect(build(10, false)).toMatchObject({ ok: true, payload: { max_effort_nm: 10 } });
+  expect(build(10.01, false)).toMatchObject({ ok: false, error: expect.stringMatching(/新版/) });
+  for (const limit of [10.01, 24.3, 28]) {
+    expect(build(limit, true)).toMatchObject({ ok: true, payload: { max_effort_nm: limit } });
+  }
+  for (const limit of [0, -1, Number.NaN, Infinity, 10.0000001, 28.0000001, 29]) {
+    expect(build(limit, true).ok).toBe(false);
+  }
+});

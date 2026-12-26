@@ -43,6 +43,7 @@ mod arm_exit;
 pub mod collection_operation;
 
 pub mod trajectory_task;
+mod identification;
 
 pub mod joint4_task;
 

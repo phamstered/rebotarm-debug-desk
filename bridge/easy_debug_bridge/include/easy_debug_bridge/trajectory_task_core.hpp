@@ -13,6 +13,12 @@
 #include <vector>
 
 namespace easy_debug_bridge {
+// Quantize validated durations exactly as published to JTC. An endpoint
+// echoed by the controller can remain at the last commanded nanosecond.
+inline int64_t direct_trajectory_time_ns(double seconds) {
+  return std::llround(seconds * 1e9);
+}
+
 // Topic publication has no action result. This state machine only records
 // observed arrival/output-off, never infers controller acceptance from an ACK.
 // The ROS adapter must serialize admission, publish and feedback with this core.
@@ -86,8 +92,8 @@ class TrajectoryTaskCore {
   // publication exceptions are uncertain and may never call reject().
   void sending(const std::string &id, int64_t stamp, Time now) {
     if (!matches(id) || active_->sent || active_->stopping) throw std::runtime_error("轨迹已发送或撤销");
-    const auto duration=static_cast<int64_t>(std::ceil(active_->command.points.back().time_from_start*1e9));
-    if (stamp<=0 || stamp>std::numeric_limits<int64_t>::max()-duration)
+    const auto duration=direct_trajectory_time_ns(active_->command.points.back().time_from_start);
+    if (duration<=0 || stamp<=0 || stamp>std::numeric_limits<int64_t>::max()-duration)
       throw std::runtime_error("轨迹源时间无效");
     active_->sent=true;active_->sent_at=now;active_->feedback_at=now;active_->sent_stamp=stamp;
     active_->end_stamp=stamp+duration;active_->phase="running";
@@ -125,8 +131,8 @@ class TrajectoryTaskCore {
     if (now-active_->lease>=std::chrono::seconds(5)) cancel_once();
     if (active_->sent) {
       if (now-active_->feedback_at>=std::chrono::seconds(1)) cancel_once();
-      const double elapsed=std::chrono::duration<double>(now-active_->sent_at).count();
-      if (elapsed>active_->command.points.back().time_from_start+5.) cancel_once();
+      const auto duration=std::chrono::nanoseconds(active_->end_stamp-active_->sent_stamp);
+      if (now-active_->sent_at>duration+std::chrono::seconds(5)) cancel_once();
     }
   }
   bool disable_due(Time now) const {
@@ -164,14 +170,14 @@ class TrajectoryTaskCore {
     task.controller_baseline=f.reference.stamp;task.joint_baseline=f.joint.stamp;task.status_baseline=f.status_stamp;
     task.feedback_at=std::min({f.reference.received,f.actual.received,f.joint.received,f.status_received});
     const auto &goal=task.command.points.back().positions;
+    const auto duration_ns=task.end_stamp-task.sent_stamp;
     const bool after_end=f.reference.stamp>=task.end_stamp && f.joint.stamp>=task.end_stamp &&
-      f.status_stamp>=task.end_stamp && std::chrono::duration<double>(now-task.sent_at).count()>=task.command.points.back().time_from_start;
+      f.status_stamp>=task.end_stamp && now-task.sent_at>=std::chrono::nanoseconds(duration_ns);
     // A nonempty JTC reference at the terminal point plus zero reference
     // velocity is required even after DISABLE. Output-off alone does not prove
     // a delayed/unconsumed trajectory cannot resume when output is re-enabled.
     const bool reference_stopped=std::all_of(f.reference.velocities.begin(),f.reference.velocities.end(),
       [](double value){return std::isfinite(value) && std::abs(value)<=1e-9;});
-    const auto duration_ns=static_cast<int64_t>(std::ceil(task.command.points.back().time_from_start*1e9));
     const auto elapsed_ns=f.reference.trajectory_elapsed_ns;
     // Zero-header trajectories start when JTC consumes them. The inferred
     // controller origin must not precede this publication; an old stationary

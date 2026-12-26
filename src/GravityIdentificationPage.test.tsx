@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { GravityIdentificationPage } from "./GravityIdentificationPage";
 import type { BridgeEnvelope } from "./types";
 import { ARM_JOINT_NAMES } from "./positionLogic";
@@ -160,14 +160,19 @@ describe("identification workspace", () => {
 describe("identification operation transitions", () => {
   const confirmation = () => screen.getByRole("checkbox", { name: /已核对轴号/ });
   const status = () => screen.getByRole("status");
+  afterEach(() => { vi.useRealTimers(); });
   async function ready() {
+    // Flush the initial remote lookup, the first feedback refresh and its
+    // disarm effects before interacting with the newly enabled controls.
+    vi.useFakeTimers();
     mock.native = true;
     const api = fixture();
     const props = { bridge: api.bridge, connected: true, sweepSupported: true, connectionKey: "robot-a" };
     const view = render(<GravityIdentificationPage {...props} />);
     click("摩擦力辨识");
     api.sample(0);
-    await waitFor(() => expect(confirmation()).toBeEnabled());
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    expect(confirmation()).toBeEnabled();
     return { ...api, props, view };
   }
 
@@ -187,7 +192,8 @@ describe("identification operation transitions", () => {
     expect(screen.queryByRole("img", { name: "实测点和拟合直线" })).toBeNull();
     expect(button("导出参数报告")).toBeDisabled();
     sample(1);
-    expect(await screen.findByRole("img", { name: /J2 本轮力矩/ })).toBeVisible();
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    expect(screen.getByRole("img", { name: /J2 本轮力矩/ })).toBeVisible();
     fireEvent.click(stop);
     fireEvent.click(stop);
     expect(status()).toHaveTextContent("样本不足或无效");
@@ -243,7 +249,8 @@ describe("identification operation transitions", () => {
     fireEvent.click(abort);
     fireEvent.click(abort);
     expect(abort).toBeDisabled();
-    await waitFor(() => expect(status()).toHaveTextContent("等待停稳核验"));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(status()).toHaveTextContent("等待停稳核验");
     expect(mock.invoke).toHaveBeenCalledTimes(2);
     await act(async () => resolve({ op: "trajectory_command_ack", command_id, accepted: true }));
     expect(status()).toHaveTextContent("等待停稳核验");
@@ -258,7 +265,8 @@ describe("identification operation transitions", () => {
     const { sample, emit, request } = await ready();
     fireEvent.click(confirmation());
     click("启动 J2 自动往返");
-    await screen.findByText(/轨迹已发布/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText(/轨迹已发布/)).toBeVisible();
     const command_id = request.mock.calls.at(-1)![0].command_id;
     sample(1);
     emit({ op: "trajectory_task_state", command_id, task_phase: "stopping", terminal: false });
@@ -343,4 +351,160 @@ it("clears the confirmation when opening a file picker even without a selection 
   view.rerender(<GravityIdentificationPage bridge={bridge} connected={false} />);
   expect(screen.getByRole("status")).toHaveTextContent("连接中断，已丢弃本轮样本");
   expect(button("导出样本")).toBeDisabled();
+});
+
+describe("wide identification plans", () => {
+  beforeEach(() => { mock.native = true; vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const refreshPosition = () => act(async () => { await vi.advanceTimersByTimeAsync(150); });
+  const rangeModel = "<robot>" + ARM_JOINT_NAMES.map(name =>
+    `<joint name="${name}" type="revolute"><limit lower="-2" upper="2"/></joint>`).join("") + "</robot>";
+  const wideCheck = () => screen.getByRole("checkbox", { name: "大行程确认" });
+  const sweepCheck = () => screen.getByRole("checkbox", { name: /已核对轴号/ });
+
+  it("requires a supported native connection and revokes both friction confirmations on edits or import", async () => {
+    const { bridge, sample, request, emit } = fixture();
+    const props = { bridge, connected: true, urdf: rangeModel, sweepSupported: true };
+    const view = render(<GravityIdentificationPage {...props} />);
+    click("摩擦力辨识");
+    expect(button("大行程")).toBeDisabled();
+    view.rerender(<GravityIdentificationPage {...props} wideSupported />);
+    sample(0);
+    await refreshPosition();
+    expect(sweepCheck()).toBeEnabled();
+    fireEvent.click(sweepCheck());
+    click("大行程");
+    expect(sweepCheck()).not.toBeChecked();
+    expect(sweepCheck()).toBeDisabled();
+    fireEvent.click(wideCheck());
+    fireEvent.click(sweepCheck());
+    click("导入样本");
+    expect(wideCheck()).not.toBeChecked();
+    expect(sweepCheck()).not.toBeChecked();
+    fireEvent.click(wideCheck());
+    fireEvent.click(sweepCheck());
+    click("J3");
+    expect(wideCheck()).not.toBeChecked();
+    expect(sweepCheck()).not.toBeChecked();
+    fireEvent.click(wideCheck());
+    fireEvent.click(sweepCheck());
+    click("启动 J3 自动往返");
+    const goal = request.mock.calls.at(-1)![0];
+    expect(goal).toMatchObject({ op: "trajectory_command", friction_joint: "joint3", confirmation: "ARMED",
+      range_confirmation: "URDF_90", range_preview: "-1800000:1800000" });
+    expect(button("大行程")).toBeDisabled();
+    expect(button("大行程")).toHaveAttribute("aria-pressed", "true");
+    emit({ op: "trajectory_task_state", command_id: goal.command_id, terminal: true, task_phase: "canceled", evidence: "hold_observed" });
+    expect(button("小行程")).toHaveAttribute("aria-pressed", "true");
+    expect(sweepCheck()).not.toBeChecked();
+  });
+
+  it("previews all gravity targets and does not silently fall back on a changed or invalid range", async () => {
+    const { bridge, emit, request } = fixture();
+    const props = { bridge, connected: true, urdf: rangeModel, wideSupported: true };
+    const view = render(<GravityIdentificationPage {...props} />);
+    const frame = (sec: number, j2: number) => emit({ op: "topic_message", topic: "/stm32/joint_states",
+      data: { name: ARM_JOINT_NAMES, position: [0, j2, -1, 0, 0, 0], velocity: Array(6).fill(0), effort: Array(6).fill(0),
+        header: { stamp: { sec, nanosec: 0 } } } });
+    const check = () => screen.getByRole("checkbox", { name: "安全确认" });
+    click("自动重力任务");
+    click("大行程");
+    frame(100, 0);
+    await refreshPosition();
+    expect(screen.getByText(/J2 起点超出/)).toBeVisible();
+    expect(wideCheck()).toBeDisabled();
+    frame(101, -1);
+    await refreshPosition();
+    expect(wideCheck()).toBeEnabled();
+    fireEvent.click(screen.getByText(/查看六轴 12 个目标姿态/));
+    expect(within(screen.getByRole("table", { name: "大行程重力姿态" })).getAllByRole("row")).toHaveLength(13);
+    fireEvent.click(wideCheck());
+    fireEvent.click(check());
+    fireEvent.click(screen.getByLabelText("J1"));
+    expect(wideCheck()).not.toBeChecked();
+    expect(check()).not.toBeChecked();
+    fireEvent.click(wideCheck());
+    fireEvent.click(check());
+    view.rerender(<GravityIdentificationPage {...props} urdf="<robot/>" />);
+    expect(button("大行程")).toHaveAttribute("aria-pressed", "true");
+    expect(wideCheck()).toBeDisabled();
+    expect(check()).not.toBeChecked();
+    expect(button("启动自动辨识")).toBeDisabled();
+    view.rerender(<GravityIdentificationPage {...props} />);
+    frame(102, -1);
+    await refreshPosition();
+    expect(wideCheck()).toBeEnabled();
+    fireEvent.change(screen.getByLabelText(/换姿速度/), { target: { value: ".2" } });
+    expect(wideCheck()).toBeDisabled();
+    fireEvent.change(screen.getByLabelText(/换姿速度/), { target: { value: ".15" } });
+    fireEvent.click(wideCheck());
+    fireEvent.click(check());
+    await act(async () => click("启动自动辨识"));
+    expect(request.mock.calls.at(-1)![0]).toMatchObject({ op: "gravity_id_send_goal", mode: 0, range_confirmation: "URDF_90",
+      range_preview: "-1200000:1200000,-1600000:-150000,-1800000:-150000,-1000000:1000000,-1000000:1000000,-1500000:1500000" });
+  });
+
+  it("retains both gravity confirmations for fresh in-range feedback and revokes them on motion or loss of eligibility", async () => {
+    const { bridge, emit, request } = fixture();
+    const props = { bridge, connected: true, wideSupported: true, urdf: rangeModel };
+    const view = render(<GravityIdentificationPage {...props} />);
+    const tick = async (sec: number, j2: number, speed = 0) => {
+      emit({ op: "topic_message", topic: "/stm32/joint_states", data: {
+        name: ARM_JOINT_NAMES, position: [0, j2, -1, 0, 0, 0], velocity: [0, 0, 0, 0, speed, 0],
+        effort: Array(6).fill(0), header: { stamp: { sec, nanosec: 0 } },
+      } });
+      await refreshPosition();
+    };
+    const check = () => screen.getByRole("checkbox", { name: "安全确认" });
+    click("自动重力任务");
+    click("大行程");
+    await tick(100, -1);
+    fireEvent.click(wideCheck());
+    fireEvent.click(check());
+    await tick(101, -.99);
+    expect(wideCheck()).toBeChecked();
+    expect(check()).toBeChecked();
+    await tick(102, -.99, .021);
+    expect(wideCheck()).toBeDisabled();
+    expect(wideCheck()).not.toBeChecked();
+    expect(check()).not.toBeChecked();
+    await tick(103, -1);
+    fireEvent.click(wideCheck());
+    fireEvent.click(check());
+    await tick(104, 0);
+    expect(wideCheck()).toBeDisabled();
+    expect(check()).not.toBeChecked();
+    await tick(105, -1);
+    fireEvent.click(wideCheck());
+    fireEvent.click(check());
+    view.rerender(<GravityIdentificationPage {...props} wideSupported={false} />);
+    expect(button("大行程")).toHaveAttribute("aria-pressed", "true");
+    expect(wideCheck()).not.toBeChecked();
+    expect(check()).not.toBeChecked();
+    expect(button("启动自动辨识")).toBeDisabled();
+    expect(request.mock.calls.filter(([m]) => m.op === "gravity_id_send_goal")).toHaveLength(0);
+  });
+
+  it("checks the latest gravity start against the confirmed interval even before the next preview refresh", async () => {
+    const { bridge, emit, request } = fixture();
+    render(<GravityIdentificationPage bridge={bridge} connected urdf={rangeModel} wideSupported />);
+    click("自动重力任务");
+    click("大行程");
+    const frame = (sec: number, j2: number) => emit({ op: "topic_message", topic: "/stm32/joint_states",
+      data: { name: ARM_JOINT_NAMES, position: [0, j2, -1, 0, 0, 0], velocity: Array(6).fill(0),
+        effort: Array(6).fill(0), header: { stamp: { sec, nanosec: 0 } } } });
+    frame(100, -1);
+    await refreshPosition();
+    const check = screen.getByRole("checkbox", { name: "安全确认" });
+    const confirmRange = screen.getByRole("checkbox", { name: "大行程确认" });
+    fireEvent.click(confirmRange);
+    fireEvent.click(check);
+    frame(101, -.14);
+    click("启动自动辨识");
+    expect(request.mock.calls.map(([message]) => message.op)).toEqual(["gravity_id_status"]);
+    expect(screen.getByText(/本次未发送，J2 起点超出/)).toBeVisible();
+    expect(confirmRange).not.toBeChecked();
+    expect(check).not.toBeChecked();
+    expect(button("大行程")).toHaveAttribute("aria-pressed", "true");
+  });
 });

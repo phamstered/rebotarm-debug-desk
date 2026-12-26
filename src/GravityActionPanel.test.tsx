@@ -1,5 +1,5 @@
 import { terminalOutput } from "./test/terminal";
-import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GravityActionPanel } from "./GravityActionPanel";
@@ -424,4 +424,39 @@ it("serializes same-batch calls and never lets a late cancellation overwrite the
   expect(hook.current.state.status).toBe("succeeded");
   expect(hook.current.available).toBe(true);
   expect(hook.current.armed).toBe(false);
+});
+
+it("distinguishes the MIT encoding envelope from per-axis output caps and blocks unsupported higher tasks", async () => {
+  const { view, user } = await setup();
+  const input = screen.getByLabelText("前馈上限 · N·m");
+  const limits = screen.getByRole("group", { name: "各轴前馈上限（N·m）" });
+  expect(input).toHaveValue(10);
+  expect(input).toHaveAttribute("max", "28");
+  const proximal = within(limits).getByText("J1–J3").parentElement!;
+  const distal = within(limits).getByText("J4–J6").parentElement!;
+  expect(within(proximal).getByText("28 N·m")).toBeVisible();
+  expect(within(proximal).getByText("10 N·m")).toBeVisible();
+  expect(within(distal).getByText("10 N·m")).toBeVisible();
+  expect(within(distal).getByText("6.3 N·m")).toBeVisible();
+  const change = (value: string) => fireEvent.change(input, { target: { value } });
+  change("5.5");
+  expect(within(limits).getAllByText("5.5 N·m")).toHaveLength(2);
+  await user.click(arm());
+  change("28");
+  expect(arm()).not.toBeChecked();
+  expect(arm()).toBeDisabled();
+  expect(screen.getByRole("alert")).toHaveTextContent("需要新版 Bridge");
+  view.rerender(<GravityActionPanel connected bridge={bridge} wideSupported />);
+  expect(within(proximal).getByText("24.3 N·m")).toBeVisible();
+  expect(within(distal).getByText("6.3 N·m")).toBeVisible();
+  await user.click(arm());
+  change("28.01");
+  expect(arm()).not.toBeChecked();
+  expect(arm()).toBeDisabled();
+  expect(screen.getByRole("alert")).toHaveTextContent("不得超过 28 N·m");
+  change("28");
+  await user.click(arm());
+  await user.click(startButton());
+  expect(started().max_effort_nm).toBe(28);
+  expect(started().range_confirmation).toBeUndefined();
 });

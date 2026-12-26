@@ -1213,6 +1213,9 @@ impl Runtime {
         if matches!(op, "visual_pick_start" | "visual_pick_cancel") && transport.hello.metadata["visual_pick_cancel_id_supported"] != true {
             return Err("请更新 Bridge：视觉抓取需要按原任务编号取消，避免迟到请求影响新任务".into());
         }
+        if super::identification::needs_upgraded_stack(&message) && transport.hello.metadata["wide_identification_supported"] != true {
+            return reject_before_dispatch(&message, "大行程或超过 10 N·m 的重力任务需要新版 Bridge 和控制栈".into());
+        }
         if op == "trajectory_command" && message.get("friction_joint").is_some()
             && (transport.hello.metadata["friction_sweep_supported"] != true || transport.hello.metadata["trajectory_task_supported"] != true)
         {
@@ -1674,6 +1677,32 @@ mod tests {
         assert_eq!(reply.metadata["command_id"], command);
         assert_eq!(reply.metadata["accepted"], false);
         assert!(reply.metadata["message"].as_str().unwrap().contains("未下发"));
+    }
+
+    #[tokio::test]
+    async fn identification_never_sends_an_upgraded_request_to_a_legacy_bridge() {
+        let (port, _events, seen, server) = fake_bridge_with_trajectory(true).await;
+        let hub = Runtime::default();
+        hub.connect_profile(port, offline_profile("fixture")).await.unwrap();
+        seed_idle_activity(&hub).await;
+        let (page, _) = hub.attach("page-gravity").unwrap();
+        for msg in [
+            json!({"op":"trajectory_command","command_id":"sweep","confirmation":"ARMED",
+                "range_confirmation":"URDF_90","range_preview":"-1000000:1000000","friction_joint":"joint1"}),
+            json!({"op":"gravity_id_send_goal","command_id":"wide","confirmation":"ARMED","mode":0,
+                "joint_mask":30,"write_yaml":false,"hot_reload":false,"max_velocity_rad_s":0.15,
+                "range_confirmation":"URDF_90","range_preview":"-1:1,-2:0,-3:5,-4:6,-5:7,-6:9"}),
+            json!({"op":"gravity_id_send_goal","command_id":"effort","confirmation":"ARMED","max_effort_nm":28}),
+        ] {
+            let reply = hub.request("page-gravity", &page, "test", msg.clone(), Duration::from_secs(2)).await.unwrap();
+            assert!(reply.metadata["message"].as_str().unwrap().contains("新版 Bridge"));
+            assert_not_submitted(reply, msg["op"].as_str().unwrap(), msg["command_id"].as_str().unwrap());
+        }
+        assert!(hub.tasks.snapshot().is_none());
+        assert!(!seen.lock().unwrap().iter().any(|m|
+            matches!(m["op"].as_str(), Some("trajectory_command" | "gravity_id_send_goal"))));
+        hub.close();
+        server.abort();
     }
 
     #[tokio::test]

@@ -36,6 +36,12 @@ export const PHASE_LABELS: Record<number, string> = {
 
 export const JOINT_BIT_LABELS = ["J1", "J2", "J3", "J4", "J5", "J6"] as const;
 
+export const GRAVITY_EFFORT_LIMITS = [
+  { joints: "J1–J3", encoded: 28, output: 24.3 },
+  { joints: "J4–J6", encoded: 10, output: 6.3 },
+] as const;
+export const MAX_GRAVITY_EFFORT_NM = Math.max(...GRAVITY_EFFORT_LIMITS.map(row => row.encoded));
+
 export const GRAVITY_ID_DEFAULTS = {
   // The stock arm has insufficient gravity variation on J1 and J6.
   jointMask: 0b011110,
@@ -162,7 +168,7 @@ export function canAbortGravityId(session: GravityIdSessionState): boolean {
   return session === "running" || session === "canceling";
 }
 
-export function gravityGoalError(form: GravityIdGoalForm): string {
+export function gravityGoalError(form: GravityIdGoalForm, wideSupported = false): string {
   if (form.mode !== MODE_FULL_ARM_GRAVITY) return PAYLOAD_MODE_REJECT_MESSAGE;
   // Never forward an empty selection. The action interprets zero as all joints.
   if (!unsigned(form.jointMask, DEFAULT_JOINT_MASK) || form.jointMask === 0) return "请至少选择一个拟合关节";
@@ -171,7 +177,9 @@ export function gravityGoalError(form: GravityIdGoalForm): string {
   if (values.some(n => n < 0)) return "Goal 数值不得为负";
   if (values.some(n => Math.fround(n) === 0)) return "各项参数必须大于零，填零会触发远端默认值";
   if (form.settleTimeS > 60 || form.captureWindowS > 60) return "静稳时间与采样时长均不得超过 60 s";
-  if (form.maxEffortNm > 10) return "前馈力矩上限不得超过 10 N·m";
+  if (form.maxEffortNm > MAX_GRAVITY_EFFORT_NM) return `前馈力矩上限不得超过 ${MAX_GRAVITY_EFFORT_NM} N·m`;
+  if (form.maxEffortNm > 10 && Math.fround(form.maxEffortNm) === 10) return "前馈上限与 10 N·m 的差值过小，ROS 无法区分";
+  if (form.maxEffortNm > 10 && !wideSupported) return "超过 10 N·m 需要新版 Bridge 和控制栈，请升级后重新连接";
   if (form.maxVelocityRadS < 0.001) return "远端换姿速度最低为 0.001 rad/s";
   return "";
 }
@@ -181,11 +189,12 @@ export function buildGravityIdSendGoalPayload(
   confirmation: string,
   requestId: string,
   commandId = requestId,
+  wideSupported = false,
 ): { ok: true; payload: BridgeEnvelope } | { ok: false; error: string } {
   if (confirmation !== "ARMED") {
     return { ok: false, error: "须先完成安全确认（confirmation: ARMED）" };
   }
-  const error = gravityGoalError(form);
+  const error = gravityGoalError(form, wideSupported);
   if (error) return { ok: false, error };
   return { ok: true, payload: {
     op: "gravity_id_send_goal",

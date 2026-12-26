@@ -1015,6 +1015,10 @@ int main() {
     goal.settle_time_s = std::nan("");
     assert(easy_debug_bridge::validate_gravity_id_goal(goal) == GravityIdGoalValidation::NonFinite);
     goal.settle_time_s = 1.0;
+    goal.max_effort_nm = 28.0;
+    assert(easy_debug_bridge::validate_gravity_id_goal(goal) == GravityIdGoalValidation::Ok);
+    goal.max_effort_nm = std::nextafter(28.0, 29.0);
+    assert(easy_debug_bridge::validate_gravity_id_goal(goal) == GravityIdGoalValidation::EffortLimit);
     goal.max_effort_nm = -0.1;
     assert(easy_debug_bridge::validate_gravity_id_goal(goal) == GravityIdGoalValidation::Negative);
     assert(!easy_debug_bridge::gravity_id_goal_validation_message(GravityIdGoalValidation::NotArmed).empty());

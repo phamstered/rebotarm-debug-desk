@@ -363,6 +363,7 @@ enum class GravityIdGoalValidation {
   PayloadRejected,
   NonFinite,
   Negative,
+  EffortLimit,
 };
 
 inline constexpr uint32_t GRAVITY_ID_DEFAULT_JOINT_MASK = 0x3Fu;
@@ -391,6 +392,8 @@ inline GravityIdGoalValidation validate_gravity_id_goal(const GravityIdGoalField
       goal.max_velocity_rad_s < 0.0 || goal.command_timeout_ms < 0.0) {
     return GravityIdGoalValidation::Negative;
   }
+  // Absolute MIT encoding ceiling only. The stack also applies the lower per-axis limits.
+  if (goal.max_effort_nm > 28.0) return GravityIdGoalValidation::EffortLimit;
   return GravityIdGoalValidation::Ok;
 }
 
@@ -404,6 +407,7 @@ inline std::string gravity_id_goal_validation_message(GravityIdGoalValidation va
              "(use joint4_calibration_controller for payload)";
     case GravityIdGoalValidation::NonFinite: return "GravityIdentification Goal 包含非有限数值";
     case GravityIdGoalValidation::Negative: return "GravityIdentification Goal 数值不得为负";
+    case GravityIdGoalValidation::EffortLimit: return "重力辨识前馈力矩上限不得超过 28 N·m";
   }
   return "未知 GravityIdentification 校验结果";
 }

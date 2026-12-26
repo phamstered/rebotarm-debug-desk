@@ -153,3 +153,19 @@
   .id-task .id-note { max-height: 3.2em; overflow: auto; }
   .id-task .id-controls button { font-size: 12px; }
 }
+
+.id-range { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; min-width: 0; }
+.id-range-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.id-range-options button {
+  min-height: 30px;
+  background: #102634;
+  color: #bed9e9;
+  border: 1px solid #2a495d;
+  border-radius: 6px;
+  font-size: 12px;
+}
+.id-range .id-range-options button[aria-pressed=true] { background: #123936; border-color: #4abcb3; color: #7de4d7; }
+.id-range-options button:disabled { opacity: .55; }
+.id-range strong, .id-range .ga-warning { color: #f3bb72; font-size: 12px; }
+.id-range .ga-table { font-size: 12px; }
+.id-range .ga-table :is(th, td) { padding: 4px; }

@@ -1253,9 +1253,9 @@ struct PositionMotion::Impl {
     const bool friction = r.data.count("friction_joint") != 0;
     TrajectoryCommand command;
     if (friction) {
-      const auto axis = friction_axis(r.data);
+      const auto sweep = parse_friction_request(r.data);
       require_friction_feedback();
-      command = friction_trajectory(axis, model, measured(model), measured(model, true));
+      command = friction_trajectory(sweep, model, measured(model), measured(model, true));
     } else {
       command = parse_task_trajectory(r.data);
     }
@@ -1299,7 +1299,7 @@ struct PositionMotion::Impl {
     message.joint_names=command.joint_names;
     for (const auto &point:command.points) {
       trajectory_msgs::msg::JointTrajectoryPoint out;out.positions=point.positions;out.velocities=point.velocities;
-      const auto ns=static_cast<int64_t>(std::llround(point.time_from_start*1e9));
+      const auto ns=direct_trajectory_time_ns(point.time_from_start);
       out.time_from_start.sec=ns/1000000000LL;out.time_from_start.nanosec=ns%1000000000LL;
       message.points.push_back(std::move(out));
     }

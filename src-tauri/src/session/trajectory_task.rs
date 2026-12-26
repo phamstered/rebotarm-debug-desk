@@ -93,6 +93,28 @@ mod tests {
         assert!(tasks.snapshot().is_none());
     }
 
+    #[test]
+    fn identification_wide_sweep_needs_the_page_and_both_confirmations_without_custom_targets() {
+        let tasks = configured();
+        let submit = |label: &str, value: &Value| tasks.admit(owner(label, 1), value, Instant::now());
+        let sweep = json!({"op":"trajectory_command","command_id":"direct-1","friction_joint":"joint2",
+            "confirmation":"ARMED","range_confirmation":"URDF_90","range_preview":"-2983000:-157000"});
+        assert!(submit("page-motion", &sweep).is_err());
+        for field in ["confirmation", "range_preview", "range_confirmation", "friction_joint"] {
+            let mut bad = sweep.clone();
+            bad.as_object_mut().unwrap().remove(field);
+            assert!(submit("page-gravity", &bad).is_err());
+        }
+        let mut custom = sweep.clone();
+        custom["trajectory_points"] = json!([]);
+        assert!(submit("page-gravity", &custom).is_err());
+        assert!(tasks.snapshot().is_none());
+        assert!(submit("page-gravity", &sweep).unwrap().permit.unwrap()());
+        assert!(tasks.migration("page-gravity").is_err());
+        tasks.observe(1, &proof("succeeded", "target_observed"));
+        assert!(tasks.snapshot().is_none());
+    }
+
     fn started() -> (Arc<Tasks>, u64, Instant) {
         let tasks = configured();
         let now = Instant::now();

@@ -122,6 +122,33 @@ int main() {
   assert(!normal.busy() && normal.result("first")->phase=="succeeded");
   assert(!normal.result("unknown"));
 
+  // A wide joint6 sweep can accumulate a fractional nanosecond. The last
+  // JTC reference may report the exact published duration indefinitely.
+  for (bool short_by_one : {false, true}) {
+    Core sweep;
+    auto path = command();
+    path.points.back().time_from_start = 287.3000000000001;
+    constexpr int64_t wire_ns = 287300000000LL;
+    assert(direct_trajectory_time_ns(path.points.back().time_from_start) == wire_ns);
+    sweep.reserve(1,"sweep",path,{{.01,.02},{.001,.002}},7,origin,true);
+    sweep.sending("sweep",source,origin);
+    assert(sweep.active()->end_stamp == source + wire_ns);
+    for (auto elapsed = 500ms; elapsed < 287300ms; elapsed += 500ms) {
+      assert(sweep.renew(1,"sweep",origin+elapsed));
+      assert(!sweep.observe(feedback(elapsed),origin+elapsed));
+    }
+    for (auto elapsed : {287300ms,287500ms}) {
+      auto sample = feedback(elapsed);
+      sample.reference.trajectory_elapsed_ns = wire_ns - (short_by_one ? 1 : 0);
+      const auto result = sweep.observe(sample,origin+elapsed);
+      if (!short_by_one && elapsed == 287500ms)
+        assert(result && result->evidence == "target_observed");
+      else
+        assert(!result);
+    }
+    assert(sweep.busy() == short_by_one);
+  }
+
   // Each malformed/stale/future/wrong-unit sample resets the settling interval.
   for (int fault=0;fault<19;++fault) {
     Core task;start(task);assert(!task.observe(feedback(400ms),origin+400ms));

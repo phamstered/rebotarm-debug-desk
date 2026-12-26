@@ -4,9 +4,10 @@ import { TerminalLink } from "./TerminalLink";
 import { operationFailureSummary, useTerminalMessage } from "./terminalLogLogic";
 import type { BridgeClient } from "./bridge";
 import { saveIdentificationFile } from "./identificationDataLogic";
+import { useIdentificationRange } from "./IdentificationRange";
 import { useGravityAction } from "./useGravityAction";
 import {
-  GRAVITY_ID_ACTION, JOINT_BIT_LABELS, PHASE_NAMES, PHASE_DONE, PHASE_WRITING,
+  GRAVITY_EFFORT_LIMITS, MAX_GRAVITY_EFFORT_NM, GRAVITY_ID_ACTION, JOINT_BIT_LABELS, PHASE_NAMES, PHASE_DONE, PHASE_WRITING,
   defaultGravityIdGoalForm, faultCodeLabel, gravityActionReport, gravityGoalError, phaseLabel,
   type GravityIdGoalForm, type GravityIdResult,
 } from "./gravityIdentificationLogic";
@@ -77,24 +78,39 @@ function Result({ result, mask, poses }: { result: GravityIdResult; mask?: numbe
   </section>;
 }
 
-export function GravityActionPanel({ bridge, connected = true, connectionKey, startBlocked = "", onSessionActiveChange, onAvailabilityChange }: {
+export function GravityActionPanel({
+  bridge, connected = true, connectionKey, startBlocked = "", urdf = "", positions, inMotion,
+  wideSupported, latestStationaryPositions, onSessionActiveChange, onAvailabilityChange,
+}: {
   bridge: BridgeClient;
   connected?: boolean;
   connectionKey?: string;
   startBlocked?: string;
+  urdf?: string;
+  positions?: number[];
+  inMotion?: boolean;
+  wideSupported?: boolean;
+  latestStationaryPositions?(): number[] | undefined;
   onSessionActiveChange?(active: boolean): void;
   onAvailabilityChange?(available: boolean): void;
 }) {
   const [form, setForm] = useState(defaultGravityIdGoalForm);
   const { state, armed, setArmed, start, abort, query, available, canQuery, canAbort } =
-    useGravityAction(bridge, connected, startBlocked, connectionKey);
+    useGravityAction(bridge, connected, startBlocked, connectionKey, wideSupported);
   const { status, pending, feedback, capture, result, error, mask } = state;
   const running = Boolean(state.id);
   const taskId = state.id ?? state.resultId;
   const wrongRobot = running && connected && state.connectionKey !== connectionKey;
   const online = connected && !wrongRobot && status !== "offline";
-  const issue = gravityGoalError(form);
-  const canArm = available && !issue && !startBlocked;
+  const issue = gravityGoalError(form, wideSupported);
+  const validEffort = form.maxEffortNm > 0 && form.maxEffortNm <= MAX_GRAVITY_EFFORT_NM &&
+    (form.maxEffortNm <= 10 || wideSupported);
+  const range = useIdentificationRange({
+    urdf, positions, inMotion, latestStationaryPositions, connected, supported: wideSupported, running, velocity: form.maxVelocityRadS,
+    blocked: !available || !!issue || !!startBlocked, disarm: () => setArmed(false),
+  });
+  const canArm = range.canArm;
+  useEffect(range.clear, [bridge, connectionKey, startBlocked]);
   const headline = wrongRobot ? "机器人不匹配，停止未确认" : !online && running ? "连接中断，停止未确认" :
     pending === "cancel" ? "正在请求中止" : STATUS[status];
   const hint = !online ? (running ? "请重连原配置，按任务编号核验。" : "连接后自动核验任务状态。") :
@@ -121,14 +137,16 @@ export function GravityActionPanel({ bridge, connected = true, connectionKey, st
   useTerminalMessage("Gravity", running ? headline : "", "info", state.id);
 
   function update(change: Partial<GravityIdGoalForm>) {
-    setArmed(false);
+    range.clear();
     setForm(previous => ({ ...previous, ...change }));
   }
 
   function numeric(field: "settleTimeS" | "captureWindowS" | "maxEffortNm" | "maxVelocityRadS" | "commandTimeoutMs",
     title: string, step: number) {
+    const wideSpeed = field === "maxVelocityRadS" && range.wide;
     return <label>{title}
-      <input type="number" step={step} min={0} max={field === "maxEffortNm" ? 10 : field === "settleTimeS" || field === "captureWindowS" ? 60 : undefined}
+      <input type="number" step={wideSpeed ? .001 : step} min={wideSpeed ? .001 : 0}
+        max={wideSpeed ? .15 : field === "maxEffortNm" ? MAX_GRAVITY_EFFORT_NM : field === "settleTimeS" || field === "captureWindowS" ? 60 : undefined}
         value={Number.isFinite(form[field]) ? form[field] : ""}
         onChange={e => update({ [field]: e.target.valueAsNumber })} />
     </label>;
@@ -139,7 +157,7 @@ export function GravityActionPanel({ bridge, connected = true, connectionKey, st
       <div>
         <strong role="status" className={!online || error ? "ga-warning" : undefined}>{headline}</strong>
         {hint && <small>{hint}</small>}
-        {taskId && <small>任务 {taskId}</small>}
+        {taskId && <small>{running && range.wide && "大行程 · "}任务 {taskId}</small>}
       </div>
       <div className="ga-buttons">
         {(running || status === "unavailable" || status === "checking") && <ActionButton type="button"
@@ -170,6 +188,14 @@ export function GravityActionPanel({ bridge, connected = true, connectionKey, st
             {numeric("maxEffortNm", "前馈上限 · N·m", 0.1)}
             {numeric("maxVelocityRadS", "换姿速度 · rad/s", 0.01)}
           </div>
+          <div className="ga-effort" role="group" aria-label="各轴前馈上限（N·m）">
+            <span>关节</span><span>MIT 编码上限</span><span>前馈输出上限</span>
+            {GRAVITY_EFFORT_LIMITS.map(({ joints, encoded, output }) => <div key={joints}>
+              <span>{joints}</span><span>{encoded} N·m</span>
+              <strong>{validEffort ? Math.min(form.maxEffortNm, output) + " N·m" : "—"}</strong>
+            </div>)}
+          </div>
+          <small>前馈输出取任务值与逐轴保护限值（24.3 / 6.3 N·m）中的较小值。节点可进一步收紧，电机 PD 输出另计。</small>
           <label className="ga-check"><input type="checkbox" checked={form.lockGripper}
             onChange={e => update({ lockGripper: e.target.checked })} />保持夹爪启动时的原始位置</label>
           {!form.lockGripper && <small className="ga-warning">关闭保持只清零夹爪控制字段，七轴指令仍可能使能夹爪。</small>}
@@ -193,13 +219,14 @@ export function GravityActionPanel({ bridge, connected = true, connectionKey, st
             {form.writeYaml && "将写入远端 YAML，未拟合轴使用节点先验值。"}{form.hotReload && "将请求更新已选轴的运行时补偿。热加载失败时请检查返回消息。"}
           </p>}
         </fieldset>
+        {!state.restored && range.picker}
         <p className="ga-warning">确认指令通道独占，七轴均为 MIT，已核验 DISABLE 和零使能。请支撑机械臂并清空运动范围。12 个姿态之间无避障规划。</p>
         {startBlocked && !running && <p className="ga-warning">{startBlocked}</p>}
         {issue && <p role="alert" className="ga-warning">{issue}</p>}
         <label className="ga-check"><input type="checkbox" aria-label="安全确认" disabled={!canArm} checked={armed}
           onChange={e => setArmed(e.target.checked)} />我已逐项核实，现场急停就绪，允许全臂运动</label>
         <ActionButton type="button" className="primary" disabled={!canArm || !armed} aria-busy={status === "submitting"}
-          onClick={() => void start(form)}>启动自动辨识</ActionButton>
+          onClick={() => { if (armed) range.submit(preview => void start(form, preview)); }}>启动自动辨识</ActionButton>
       </section>
       <div className="ga-monitor">
         <section className="ga-card">
@@ -234,7 +261,7 @@ export function GravityActionPanel({ bridge, connected = true, connectionKey, st
           <small>静置采样使用 TRACK 与重力前馈。主动 HOLD 仅在指令有效时可用前馈，超时清零。TRACK 超时约 100 ms 转 HOLD。</small>
           <details>
             <summary>Jetson 启动条件</summary>
-            <p>仅支持 FULL_ARM_GRAVITY，拒绝 PAYLOAD_SUBMODE。采用 state_only:=true，确保其他控制器不会写入指令。需有新鲜的 JointState、HardwareStatus 和 MotorControlStatus，且无 V2 控制租约。两路状态均须反馈 DISABLE、相同的非零序号，且驱动已核验关闭。辨识不会切换驱动模式。</p>
+            <p>小行程使用 FULL_ARM_GRAVITY，大行程需要支持 URDF_90 的节点，拒绝 PAYLOAD_SUBMODE。采用 state_only:=true，确保其他控制器不会写入指令。需有新鲜的 JointState、HardwareStatus 和 MotorControlStatus，且无 V2 控制租约。两路状态均须反馈 DISABLE、相同的非零序号，且驱动已核验关闭。辨识不会切换驱动模式。</p>
             <code>ros2 launch microros_stm32h723_bridge stm32h723_arm.launch.py state_only:=true</code>
             <code>ros2 launch microros_stm32h723_bridge gravity_identification.launch.py</code>
           </details>
