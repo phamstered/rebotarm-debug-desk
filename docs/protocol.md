@@ -295,7 +295,7 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 - 受管大行程的 `range_preview` 仍只描述 12 姿采样区间。区间外起步仅限六轴均距配套 HOME `[0, -0.01, -0.01, 0, 0, 0]` 不超过 0.1 rad，且 HOME 和实测起点均在 URDF 硬限内。`managed_start_urad` 仍传确认时的实测起点。控制器按最新实测位置生成首段，各轴进入即收回该轴的起步余量。无需新增字段，旧控制器会拒绝区间外起步，禁止自动降级。
 - 只允许 `identification="gravity"` 的七轴受管 MIT 会话。Bridge 核验专用控制器组合、关节接口、正常命令与失能订阅者后，向 `/gravity_identification_controller/identify` 发送原有 Action 类型。小行程转换为 ROS `mode=4`、`pose_set_id=["STANDARD_12_V1",managed_start_urad]`。大行程转换为 `mode=5`、`pose_set_id=[range_preview,managed_start_urad]`。控制器按本地模型生成目标。服务缺失或能力不符时拒绝，禁止回退到旧节点。
 - ROS 接受目标后，Bridge 在 50 ms 定时器内向 `/gravity_identification_controller/lease` 发布含 Goal UUID 和当前时间戳的 `action_msgs/msg/GoalInfo`。首个有效租约须在 3 s 内到达，此后超过 1 s 未续约会中止。取消或原连接租约过期停止续约。Controller 仅取消本任务对应的 JTC 目标，等待其终态，取消后 2 s 未确认时请求锁存保持。
-- 反馈及结果沿用下文格式。成功仅表示完成拟合与停稳核验，`yaml_path` 为空，不代表参数已生效。
+- 反馈及结果沿用下文格式。`HOLD_SETTLE`（阶段 4）期间，若实测姿态尚未达到采样容差，控制器可在 JTC 成功后等待最多 5 秒。`message` 按行报告姿态与各超差轴的目标、实测和偏差。超时的终态 `message` 保留明细。桌面只显示当前任务的等待信息，只有阶段 5 的反馈可用于显示最近一次采样力矩。成功仅表示完成拟合与停稳核验，`yaml_path` 为空，不代表参数已生效。
 
 #### 旧版独占重力辨识
 

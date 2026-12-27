@@ -8,7 +8,7 @@ import { armLimits, gravityStandardPoses, gravityStart, matchesGravityStart } fr
 import { useIdentificationRange } from "./IdentificationRange";
 import { useGravityAction } from "./useGravityAction";
 import {
-  GRAVITY_EFFORT_LIMITS, MAX_GRAVITY_EFFORT_NM, GRAVITY_ID_ACTION, JOINT_BIT_LABELS, PHASE_NAMES, PHASE_DONE, PHASE_WRITING,
+  GRAVITY_EFFORT_LIMITS, MAX_GRAVITY_EFFORT_NM, GRAVITY_ID_ACTION, JOINT_BIT_LABELS, PHASE_NAMES, PHASE_DONE, PHASE_HOLD_SETTLE, PHASE_WRITING,
   defaultGravityIdGoalForm, faultCodeLabel, gravityActionReport, gravityGoalError, phaseLabel,
   type GravityIdGoalForm, type GravityIdResult,
 } from "./gravityIdentificationLogic";
@@ -22,6 +22,11 @@ const STATUS = {
 
 function format(value?: number) {
   return value === undefined ? "—" : value.toFixed(4);
+}
+
+// The controller sends a summary followed by up to six joint measurements.
+function poseDetails(message: string) {
+  return message.split(/\r?\n/, 7).filter(line => line.trim()).map(operationFailureSummary).join("\n");
 }
 
 function Result({ result, mask, poses, managed }: {
@@ -52,7 +57,7 @@ function Result({ result, mask, poses, managed }: {
   }
   return <section className="ga-card">
     <div className="ga-row">
-      <h3>拟合结果</h3>
+      <h3>{result.success ? "拟合结果" : "任务结果"}</h3>
       {result.success && <ActionButton type="button" onClick={() => void save()} disabled={!mask || saving}>
         {saving ? "导出中…" : "导出 JSON"}
       </ActionButton>}
@@ -61,8 +66,8 @@ function Result({ result, mask, poses, managed }: {
     {result.message.includes("hot_reload deferred") && <p className="ga-warning">远端未确认补偿生效</p>}
     {result.success && managed && <p>结果尚未应用，请导出并复核。
       {summary && `已拟合 ${summary[1]} 个关节，剔除 ${summary[2]} 个关节姿态样本。`}</p>}
-    {result.message && !summary && <p className={result.success && !result.message.includes("hot_reload deferred") ? "" : "ga-warning"}>
-      {operationFailureSummary(result.message)}
+    {result.message && !summary && <p className={result.success && !result.message.includes("hot_reload deferred") ? "" : "ga-warning ga-detail"}>
+      {managed && !result.success ? poseDetails(result.message) : operationFailureSummary(result.message)}
     </p>}
     {result.success && <>
       <div className="ga-row"><span>总 RMSE</span><strong>{format(result.rmseTotal)} N·m</strong></div>
@@ -126,6 +131,7 @@ export function GravityActionPanel({
   const form = managed ? { ...settings, writeYaml: false, hotReload: false, outputYamlPath: "", lockGripper: true } : settings;
   const [origin, setOrigin] = useState<string>();
   const resultView = useRef<HTMLDivElement>(null);
+  const arrivalView = useRef<HTMLParagraphElement>(null);
   const [refusal, refuse] = useState("");
   const limits = useMemo(() => managed ? armLimits(urdf) : undefined, [managed, urdf]);
   const pathIssue = !managed ? "" : modeIssue || limits?.error ||
@@ -196,6 +202,8 @@ export function GravityActionPanel({
     status === "awaiting_stop" || status === "canceling" ? "停稳尚未确认，可核验原任务。" :
     status === "submitting" ? "如需停止，现在即可请求中止。" : "";
   const phase = feedback?.phase;
+  const arrival = managed && running && online && status === "executing" && pending !== "cancel" &&
+    feedback?.phase === PHASE_HOLD_SETTLE && feedback.message ? poseDetails(feedback.message) : "";
   const total = feedback?.poseCount ?? 0;
   const pose = feedback && total ? Math.min(total, feedback.poseIndex + 1) : 0;
   const fault = result?.faultCode ?? feedback?.faultCode;
@@ -230,11 +238,16 @@ export function GravityActionPanel({
   return <div className="gravity-action">
     <div className="ga-bar">
       <div>
-        <strong role="status" className={!online || error ? "ga-warning" : undefined}>{headline}</strong>
+        <strong role="status" className={!online || error || status === "failed" || arrival ? "ga-warning" : undefined}>
+          {arrival ? "等待到位，暂不采样" : headline}
+        </strong>
         {hint && <small>{hint}</small>}
         {taskId && <small>{running && range.wide && "大行程 · "}任务 {taskId}</small>}
       </div>
       <div className="ga-buttons">
+        {arrival && <ActionButton type="button" onClick={() => arrivalView.current?.scrollIntoView({ block: "center" })}>
+          查看到位偏差
+        </ActionButton>}
         {result && <ActionButton type="button" onClick={() => resultView.current?.scrollIntoView({ block: "start" })}>
           {result.success ? "查看拟合结果" : "查看任务结果"}
         </ActionButton>}
@@ -326,6 +339,7 @@ export function GravityActionPanel({
             <span>姿态 {pose ? pose + "/" + total : "—"}</span>
           </div>
           <progress aria-label="姿态进度" max={total || 1} value={pose} />
+          {arrival && <p className="ga-warning ga-detail" ref={arrivalView} role="note" aria-label="到位偏差">{arrival}</p>}
           {running && <small>本次拟合关节 · {mask
             ? JOINT_BIT_LABELS.filter((_, j) => mask & (1 << j)).join("、") : "待核验"}</small>}
           <div className="ga-row">

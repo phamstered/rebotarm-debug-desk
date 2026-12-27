@@ -736,6 +736,54 @@ describe("wide identification plans", () => {
     expect(button("导出 JSON")).toBeEnabled();
   });
 
+  it.each(["timeout", "converge", "cancel", "disconnect"])("shows measured arrival errors only while waiting (%s)", async outcome => {
+    const api = fixture();
+    render(<GravityIdentificationPage {...managedProps()} bridge={api.bridge} />);
+    frameAt(api, 1, -.7);
+    await refreshPosition();
+    fireEvent.click(checkGravity());
+    click("启动自动辨识");
+    await refreshPosition();
+    const { command_id } = api.request.mock.calls.find(([m]) => m.op === "gravity_id_send_goal")![0];
+    const rows = ARM_JOINT_NAMES.map((_, i) =>
+      `J${i + 1} 目标 0.450000，实测 0.400000，偏差 0.050000 rad`).join("\n");
+    const event = { op: "gravity_id_feedback", phase: 4, pose_index: 0, pose_count: 12, command_id,
+      active_joint_mask: 30, fault_code: 0, rmse_running: 0, message: "等待到位，最多 5 秒，暂不采样。\n" + rows };
+    api.emit({ ...event, command_id: "other" });
+    expect(screen.queryByLabelText("到位偏差")).toBeNull();
+    api.emit(event);
+    expect(screen.getByRole("status")).toHaveTextContent("等待到位，暂不采样");
+    expect(screen.getByLabelText("到位偏差")).toHaveTextContent(/J1 目标.*J6 目标.*实测 0.400000/);
+    expect(screen.getByText("等待采样")).toBeVisible();
+    const table = screen.getByRole("table", { name: "最近一次采样力矩" });
+    expect(within(table).getAllByText("—")).toHaveLength(18);
+    expect(button("查看到位偏差")).toBeEnabled();
+    expect(button("中止辨识")).toBeEnabled();
+    if (outcome === "timeout") {
+      api.emit({ op: "gravity_id_result", command_id, terminal: true, task_phase: "failed", success: false,
+        fault_code: 0, message: "换姿后等待到位超时（5 秒）。\n" + rows });
+      expect(screen.getByText(/换姿后等待到位超时/)).toHaveTextContent(/J1 目标.*J6 目标.*0.050000 rad/);
+      expect(screen.getByRole("status")).toHaveTextContent("辨识失败");
+      expect(button("查看任务结果")).toBeEnabled();
+      expect(screen.queryByRole("button", { name: "导出 JSON" })).toBeNull();
+    } else if (outcome === "converge") {
+      api.emit({ ...event, message: "" });
+      expect(screen.queryByLabelText("到位偏差")).toBeNull();
+      api.emit({ ...event, phase: 5, message: "", residual_nm: Array(6).fill(0),
+        measured_effort_nm: Array(6).fill(1), model_effort_nm: Array(6).fill(1) });
+      expect(screen.getByText("姿态 1")).toBeVisible();
+      api.emit({ ...event, phase: 3, pose_index: 1, message: "" });
+    } else if (outcome === "cancel") {
+      click("中止辨识");
+      await refreshPosition();
+      api.emit(event);
+    } else api.emit({ op: "disconnected" });
+    expect(screen.queryByLabelText("到位偏差")).toBeNull();
+    expect(screen.getByRole("status")).not.toHaveTextContent("等待到位，暂不采样");
+    expect(screen.queryByRole("button", { name: "查看到位偏差" })).toBeNull();
+    expect(api.request.mock.calls.filter(([m]) => m.op === "gravity_id_send_goal")).toHaveLength(1);
+  });
+
   const measuredHome = [-.0700, -.0105, -.0280, .0181, .0143, -.0158];
   async function previewHome(q: number[]) {
     const api = fixture();
