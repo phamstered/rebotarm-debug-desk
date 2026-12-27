@@ -25,10 +25,12 @@ docker run --rm --init --network host -e ROS_DOMAIN_ID=0 \
 Automatic friction identification requires a paired stack image that installs
 `microros_stm32h723_bridge/friction_sweep.hpp`. Rebuild the stack first, then
 the Bridge image. The Docker CI workflow pins the paired revision from
-[stack PR 167](https://github.com/phamstered/rebotarm-ros2-stack/pull/167).
-The isolated trajectory test checks the Bridge hello capability against the
-installed header and exercises the single-axis request and managed HOLD.
-With an older stack, the automatic sweep is unavailable. See
+[stack PR 173](https://github.com/phamstered/rebotarm-ros2-stack/pull/173).
+The isolated trajectory test checks the Bridge hello capabilities against the
+installed header and exercises single-axis requests and managed HOLD.
+An older header can still support two-speed motion. The three-speed option also
+requires `friction_triple_supported` and `trajectory_action_supported` in hello.
+Without the header, automatic sweeps are unavailable. See
 [辨识与运行时补偿](./gravity-identification) for deployment and controls.
 
 The Bridge image includes the stack install and its resources, custom messages,

@@ -43,6 +43,7 @@ describe("BridgeClient", () => {
       ros_distro: "humble",
       controllers_info_supported: true,
       friction_direction_supported: true,
+      friction_triple_supported: true,
       wide_identification_supported: true,
     });
     await expect(connected).resolves.toEqual({
@@ -51,6 +52,7 @@ describe("BridgeClient", () => {
       ros_distro: "humble",
       controllers_info_supported: true,
       friction_direction_supported: true,
+      friction_triple_supported: true,
       wide_identification_supported: true,
     });
     expect(socket.binaryType).toBe("arraybuffer");

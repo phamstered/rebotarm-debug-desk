@@ -4,6 +4,7 @@ export type BridgeHello = {
   runtime_gateway?: boolean;
   friction_sweep_supported?: boolean;
   friction_direction_supported?: boolean;
+  friction_triple_supported?: boolean;
   wide_identification_supported?: boolean;
   split_preview?: boolean;
   split_resources?: boolean;
@@ -120,6 +121,7 @@ export class BridgeClient {
             runtime_gateway: message.runtime_gateway,
             friction_sweep_supported: message.friction_sweep_supported,
             friction_direction_supported: message.friction_direction_supported,
+            friction_triple_supported: message.friction_triple_supported,
             wide_identification_supported: message.wide_identification_supported,
             rgbd_subscription_id_supported: message.rgbd_subscription_id_supported,
             object_detection_supported: message.object_detection_supported,

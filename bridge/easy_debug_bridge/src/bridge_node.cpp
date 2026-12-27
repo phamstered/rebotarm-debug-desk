@@ -1015,6 +1015,7 @@ class BridgeNode : public rclcpp::Node {
                      ",\"joint4_task_supported\":" + (joint4_calibration_->supported() ? "true" : "false") +
                      ",\"friction_sweep_supported\":" + (friction ? "true" : "false") +
                      ",\"friction_direction_supported\":" + (friction && easy_debug_bridge::has_directional_friction ? "true" : "false") +
+                     ",\"friction_triple_supported\":" + (friction && easy_debug_bridge::has_triple_friction ? "true" : "false") +
                      ",\"wide_identification_supported\":" + (wide_identification_supported() ? "true" : "false") +
                      ",\"trajectory_task_supported\":" + (position_motion_->trajectory_supported() ? "true" : "false") +
                      ",\"trajectory_action_supported\":" + (!runtime_mode_ && position_motion_->trajectory_supported() ? "true" : "false") +

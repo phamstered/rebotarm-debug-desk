@@ -4,15 +4,16 @@ import { GravityActionPanel } from "./GravityActionPanel";
 import { IdentificationLivePlot } from "./IdentificationLivePlot";
 import { useIdentificationRange } from "./IdentificationRange";
 import { armLimits, matchesSweep, smallSweep, type SweepPlan } from "./identificationRangeLogic";
+import { tripleSchedule } from "./frictionSweepLogic";
 import { IdentificationPlot } from "./IdentificationPlot";
 import { NativePageActions } from "./NativePageActions";
 import { operationFailureSummary, useTerminalMessage } from "./terminalLogLogic";
 import { buildGravityModel } from "./identificationGravityLogic";
-import { fitIdentification, frictionMeasurements, weakViscousSignal, type JointFit } from "./identificationFitLogic";
+import { fitIdentification, frictionMeasurements, weakViscousSignal, type FrictionBand, type JointFit } from "./identificationFitLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
 import { nativeDesktop } from "./nativeWorkspaceLogic";
 import {
-  MAX_BYTES, encodeReport, encodeSamples, exampleSamples, parseSamples,
+  MAX_BYTES, encodeReport, encodeSamples, exampleSamples, parseSampleFile,
   saveIdentificationFile, type IdentificationKind,
 } from "./identificationDataLogic";
 import { useIdentificationCapture } from "./useIdentificationCapture";
@@ -27,6 +28,7 @@ type Props = {
   liveBlocked?: string;
   sweepSupported?: boolean;
   directionSupported?: boolean;
+  tripleSupported?: boolean;
   wideSupported?: boolean;
   onBack?(): void;
   onSessionActiveChange?(active: boolean): void;
@@ -44,13 +46,13 @@ const fileLabels = { import: "正在导入样本", samples: "正在导出样本"
 
 function FrictionDiagnostics({ fit }: { fit: JointFit }) {
   const p = fit.pairing;
-  const bands = useMemo(() => frictionMeasurements(fit), [fit]);
+  const bands: FrictionBand[] = useMemo(() => fit.pairing?.stages ?? frictionMeasurements(fit), [fit]);
   if (!p) return null;
-  const measured = bands.map(({ speed, torque, count }, i) =>
+  const measured = bands.map(({ target, speed, torque, matched, count }, i) =>
     <div className="id-band" key={i}>
-      <span>{fmt(speed)} rad/s</span>
-      <strong>{fmt(torque)} N·m</strong>
-      <span>{count} 对</span>
+      <span>{target !== undefined && target.toFixed(2) + " → "}{fmt(speed)}{!p.stages && " rad/s"}</span>
+      <strong>{fmt(torque)}{!p.stages && " N·m"}</strong>
+      <span className={target !== undefined && count < 3 ? "id-warning" : ""}>{matched !== undefined && matched + " → "}{count} 对</span>
     </div>);
   return <div className="id-pairing" role="group" aria-label="实测配对统计">
     <div className="id-summary">
@@ -58,13 +60,20 @@ function FrictionDiagnostics({ fit }: { fit: JointFit }) {
       <span>正向 <b>{p.forward}</b> 帧</span><span>反向 <b>{p.reverse}</b> 帧</span>
       <span>初配 <b>{p.matched}</b> 对</span><span>保留 <b>{fit.count}</b> 对</span>
     </div>
-    {bands.length > 0 && <div className="id-measured" role="group" aria-label="分速率实测力矩">
-      <div className="id-band"><span>平均速率</span><span>平均力矩半差</span><span>配对</span></div>
+    {bands.length > 0 && <div className="id-measured" data-staged={!!p.stages} role="group" aria-label="分速率实测力矩">
+      <div className="id-band">
+        <span>{p.stages ? "目标 → 实测速率 (rad/s)" : "平均速率"}</span>
+        <span>平均力矩半差{p.stages && " (N·m)"}</span>
+        <span>{p.stages ? "初配 → 保留" : "配对"}</span>
+      </div>
       {measured.slice(0, 3)}
       {bands.length > 3 && <details>
         <summary>其余 {bands.length - 3} 组实测值</summary>{measured.slice(3)}
       </details>}
     </div>}
+    {p.stages && <small>均值按保留样本计算。至少两档各保留 3 对，实测速率中位数相差 ≥ 0.05 rad/s。</small>}
+    {p.stages?.filter(b => b.matched && !b.count).map(b =>
+      <p key={b.target} className="id-warning">{b.target!.toFixed(2)} rad/s 档初配 {b.matched} 对，均在离群值筛选中被剔除。</p>)}
     {fit.error && fit.count > 0 && <p className="id-warning">仅显示实测值，未生成参数。{fit.error}</p>}
     {weakViscousSignal(fit) && <p className="id-warning">
       拟合力矩变化 {fmt(fit.slope! * fit.span)} N·m 小于残差 RMSE {fmt(fit.rmse)} N·m。黏性项待复核，请勿直接用于补偿。
@@ -74,24 +83,32 @@ function FrictionDiagnostics({ fit }: { fit: JointFit }) {
 
 function SweepPreview({ plan }: { plan: SweepPlan }) {
   const centered = plan.direction === "centered";
-  const label = centered ? "双侧往返" : plan.direction === "negative" ? "向负方向往返" : "向正方向往返";
+  const negative = plan.direction === "negative";
+  const schedule = plan.profile && tripleSchedule(plan.profile);
+  const label = centered ? "双侧往返" : schedule?.offset ? (negative ? "偏置往返 · 先向正方向" : "偏置往返 · 先向负方向") :
+    negative ? "向负方向往返" : "向正方向往返";
+  const first = schedule?.offset ? (negative ? plan.upper : plan.lower) : plan.direction === "positive" ? plan.upper : plan.lower;
+  const speeds = schedule ? schedule.blocks.map(b => b.target.toFixed(2)).join("、") : "0.08 和 0.16";
   return <div className="id-sweep-preview" aria-label="小行程预览">
-    <div className="id-row"><strong>{label}</strong><small>约 {centered ? "16.7" : "15.1"} 秒</small></div>
+    <div className="id-row"><strong>{label}</strong><small>约 {schedule ? schedule.duration.toFixed(1) : centered ? "16.7" : "15.1"} 秒</small></div>
     <div className="id-sweep-path">
-      <span>起点 {fmt(plan.start)}</span><span>→ {fmt(plan.direction === "positive" ? plan.upper : plan.lower)}</span>
-      {centered && <span>↔ {fmt(plan.upper)}</span>}<span>→ 原位（rad）</span>
+      <span>起点 {fmt(plan.start)}</span><span>→ {fmt(first)}</span>
+      {(centered || schedule?.offset) && <span>↔ {fmt(negative ? plan.lower : plan.upper)}</span>}<span>→ 原位（rad）</span>
     </div>
-    <small>0.08 和 0.16 rad/s 各往返{centered ? "一" : "两"}次。无避障规划。</small>
+    <small>{speeds} rad/s 各往返{centered ? "一" : "两"}次。无避障规划。</small>
+    {schedule?.offset && <small className="id-warning">先向近端移动 0.04 rad，再往返测试。进出速度 0.05 rad/s。</small>}
+    {schedule && centered && <small className="id-warning">最高速度从 0.16 提高到 0.20 rad/s。进出速度 0.08 rad/s。</small>}
   </div>;
 }
 
 export function GravityIdentificationPage({
-  bridge, connected, connectionKey, topic = "/stm32/joint_states", urdf = "", liveBlocked = "", sweepSupported, directionSupported, wideSupported,
+  bridge, connected, connectionKey, topic = "/stm32/joint_states", urdf = "", liveBlocked = "", sweepSupported, directionSupported, tripleSupported, wideSupported,
   onSessionActiveChange, onBusyChange, onBack,
 }: Props) {
   const [tab, setTab] = useState<keyof typeof tabs>("gravity");
   const [remote, setRemote] = useState(false);
   const [axis, setAxis] = useState(1);
+  const [triple, setTriple] = useState(false);
   const [confirmation, confirmSweep] = useState<{ plan?: SweepPlan }>();
   const [gravityAvailable, setGravityAvailable] = useState(false);
   const file = useRef<HTMLInputElement>(null);
@@ -118,11 +135,15 @@ export function GravityIdentificationPage({
     running: sweep, locked: busy, blocked: !!autoReason || busy || gravity, disarm: () => confirmSweep(undefined),
   });
   const limits = useMemo(() => armLimits(urdf), [urdf]);
+  const tripleUnavailable = !nativeDesktop() || !connected ? "三档对照需要原生桌面实时连接" :
+    !tripleSupported || !sweepSupported ? "三档对照需要更新 Bridge 和控制栈" :
+    limits.error ? "三档对照需要有效的六轴 URDF" : "";
+  useEffect(() => { setTriple(false); }, [tab, bridge, connectionKey, topic, urdf, range.wide, tripleUnavailable]);
   // A legacy Bridge without a desktop model still enforces its original symmetric sweep.
-  const small = range.wide || gravity || sweep || (!urdf && !directionSupported) ? undefined :
-    smallSweep(limits, axis, capture.positions);
-  const unsupported = small?.plan && small.plan.direction !== "centered" && !directionSupported;
-  const smallError = small?.error || (unsupported ? "单侧往返需要更新控制栈和 Bridge，当前版本仅支持双侧往返" : "");
+  const small = range.wide || gravity || sweep || (!urdf && !directionSupported && !triple) ? undefined :
+    smallSweep(limits, axis, capture.positions, triple);
+  const unsupported = !triple && small?.plan && small.plan.direction !== "centered" && !directionSupported;
+  const smallError = (triple && tripleUnavailable) || small?.error || (unsupported ? "单侧往返需要更新控制栈和 Bridge，当前版本仅支持双侧往返" : "");
   const canArm = range.canArm && !smallError;
   const armed = canArm && !!confirmation &&
     (confirmation.plan ? matchesSweep(confirmation.plan, small?.plan) : !small);
@@ -130,7 +151,10 @@ export function GravityIdentificationPage({
   useEffect(() => {
     if (confirmation && !armed) confirmSweep(undefined);
   }, [confirmation, armed]);
-  const fits = useMemo(() => dataset && fitIdentification(kind, dataset.samples), [kind, dataset]);
+  const fits = useMemo(() => dataset && fitIdentification(kind, dataset.samples, dataset.frictionSweep), [kind, dataset]);
+  useEffect(() => {
+    if (!gravity && dataset?.source === "import" && dataset.frictionSweep) setAxis(dataset.frictionSweep.axis);
+  }, [dataset, gravity]);
   const fit = fits?.[axis];
   const valid = fits?.filter(item => !item.error).length ?? 0;
   const count = progress?.count ?? dataset?.samples.length ?? 0;
@@ -139,11 +163,11 @@ export function GravityIdentificationPage({
   const otherFit = !gravity && fit?.error ? fits?.findIndex(row => !row.error) ?? -1 : -1;
   const otherMeasured = !gravity && fit?.count === 0 && otherFit < 0
     ? fits?.findIndex(row => row.count > 0) ?? -1 : -1;
-  const showPairs = !gravity && !previous && fits?.some(row => row.count > 0);
+  const showPairs = !gravity && !previous && (!!fit?.pairing?.stages || fits?.some(row => row.count > 0));
   const selectedStatus = fit?.pairing
     ? `J${axis + 1} · ${fit.count} 对 · ${fit.error ? fit.pairing.covered ? "模型不适用" : "样本不足或无效" :
       weakViscousSignal(fit) ? "黏性待复核" : "拟合完成"}`
-    : valid ? "拟合完成" : "样本不足或无效";
+    : !gravity && dataset?.frictionSweep ? `本轮仅测试 J${dataset.frictionSweep.axis + 1}` : valid ? "拟合完成" : "样本不足或无效";
   const status = progress ? phases[progress.phase] : fileTask ? fileLabels[fileTask] :
     previous ? "本轮未采用" : dataset ? selectedStatus : !connected ? "离线复算" : reason ? "未就绪" : "可采样";
   const source = dataset && ({ live: "在线记录", import: "离线导入", example: "模拟数据" })[dataset.source];
@@ -154,7 +178,7 @@ export function GravityIdentificationPage({
   useEffect(() => {
     if (remote && !sweep) setTab("action");
   }, [remote, sweep]);
-  useEffect(range.clear, [axis, tab, autoReason, busy, dataset, bridge, topic, connectionKey, directionSupported]);
+  useEffect(range.clear, [axis, tab, autoReason, busy, dataset, bridge, topic, connectionKey, directionSupported, tripleSupported, triple]);
   useEffect(() => {
     onSessionActiveChange?.(remote || !!progress?.id);
     return () => onSessionActiveChange?.(false);
@@ -168,16 +192,17 @@ export function GravityIdentificationPage({
     range.clear();
     void fileOperation("import", async () => {
       if (input.size > MAX_BYTES) throw new Error(`样本文件超过 ${MAX_BYTES / 1024 / 1024} MiB`);
-      const rows = parseSamples(await input.text());
-      return { data: { source: "import", label: input.name, samples: rows }, message: "导入成功，仅供离线复核" };
+      const data = parseSampleFile(await input.text());
+      return { data: { source: "import", label: input.name, ...data }, message: "导入成功，仅供离线复核" };
     });
   }
   function save(report: boolean) {
     if (!dataset || !fits || (report && !valid)) return;
     range.clear();
     void fileOperation(report ? "report" : "samples", async () => {
-      const name = kind + (report ? "-report.json" : "-samples.json");
-      const content = report ? encodeReport(kind, dataset, fits) : encodeSamples(dataset.samples);
+      const prefix = dataset.frictionSweep ? `friction-J${dataset.frictionSweep.axis + 1}-triple` : kind;
+      const name = prefix + (report ? "-report.json" : "-samples.json");
+      const content = report ? encodeReport(kind, dataset, fits) : encodeSamples(dataset.samples, dataset.frictionSweep);
       const saved = await saveIdentificationFile(name, content);
       return { message: saved ? "已导出 " + name : "已取消导出" };
     });
@@ -193,16 +218,30 @@ export function GravityIdentificationPage({
     {ARM_JOINT_NAMES.map((joint, i) => <button key={joint} aria-pressed={i === axis}
       disabled={busy} onClick={() => setAxis(i)}>J{i + 1}</button>)}
   </div>;
+  const hasHistory = Object.keys(capture.tripleHistory).length > 0;
   const files = <div className="id-files">
     <div className="id-row"><h3>样本与复算</h3>
       <span className="id-tag">{dataset ? (progress || previous ? "上次 · " : "") + source : "暂无数据"}</span></div>
+    {!gravity && hasHistory && <div className="id-range" role="group" aria-label="本次连接的三档记录">
+      <small>每轴保留最近一次三档记录。复看不启动运动，断开或更换模型前请逐轴导出。</small>
+      <div className="id-history">{ARM_JOINT_NAMES.map((joint, i) => {
+        const record = capture.tripleHistory[i];
+        return record && <button key={joint} disabled={busy} aria-pressed={record === dataset && axis === i && !previous}
+          onClick={() => {
+            range.clear();
+            setAxis(i);
+            replaceDataset(record, `复看 J${i + 1} 三档记录，未发出运动指令`);
+          }}>复看 J{i + 1}</button>;
+      })}</div>
+    </div>}
     <div className="id-tools">
       <input ref={file} hidden type="file" aria-label="样本文件" accept=".json" disabled={busy}
         onChange={event => { const selected = event.target.files?.[0]; event.target.value = ""; if (selected) load(selected); }} />
       <button disabled={busy} onClick={() => { range.clear(); file.current?.click(); }}>{fileTask === "import" ? "导入中…" : "导入样本"}</button>
       <button disabled={busy} onClick={example}>查看示例</button>
       <button disabled={busy || !dataset} onClick={() => save(false)}>{fileTask === "samples" ? "导出中…" : "导出样本"}</button>
-      <button disabled={busy || !dataset} onClick={() => replaceDataset(null, "样本已清空")}>清空</button>
+      <button disabled={busy || (!dataset && !hasHistory)} onClick={() => replaceDataset(null, "样本已清空")}>
+        {hasHistory ? "清空全部样本" : "清空"}</button>
     </div>
   </div>;
 
@@ -262,6 +301,16 @@ export function GravityIdentificationPage({
             <small>自动往返会采样并尝试拟合，无需点击「开始只读采样」。</small>
             {axes}
             {range.picker}
+            {!range.wide && <div className="id-range">
+              <div className="id-range-options" role="group" aria-label="小行程速度方案">
+                {[false, true].map(value => <button key={String(value)} type="button" aria-pressed={triple === value}
+                  disabled={busy || (value && !!tripleUnavailable)}
+                  onClick={() => { if (value !== triple) { range.clear(); setTriple(value); } }}>
+                  {value ? "三档对照" : "两档（默认）"}
+                </button>)}
+              </div>
+              {!busy && tripleUnavailable && <small>{tripleUnavailable}</small>}
+            </div>}
             {!range.wide && (preview && !unsupported ? <SweepPreview plan={preview} /> :
               !smallError && <p>小行程双侧往返 ±0.12 rad，速度 0.08 和 0.16 rad/s，约 16.7 秒。无避障规划。</p>)}
             {!autoReason && smallError && <small id="id-sweep-error" className="id-warning" role="status">

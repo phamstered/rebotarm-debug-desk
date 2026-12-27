@@ -35,6 +35,7 @@ export type StatusTone = "ok" | "warn" | "fail" | "idle" | "unknown";
 export type BridgeHelloInfo = {
   frictionSweepSupported?: boolean;
   frictionDirectionSupported?: boolean;
+  frictionTripleSupported?: boolean;
   wideIdentificationSupported?: boolean;
   runtimeGateway?: boolean;
   controllersInfoSupported?: boolean;

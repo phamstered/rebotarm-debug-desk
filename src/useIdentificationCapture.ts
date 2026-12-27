@@ -51,6 +51,9 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
   const file = useRef<FileTask | null>(null);
   const [fileTask, setFileTask] = useState<FileTask | null>(null);
   const [dataset, setDataset] = useState<Dataset | null>(null);
+  // Only the most recent completed three-speed capture of each arm joint.
+  // Keep the original rows separate so no report ever merges multiple runs.
+  const [tripleHistory, setTripleHistory] = useState<Partial<Record<number, Dataset>>>({});
   const [previous, setPrevious] = useState(false);
   const [notice, setNotice] = useState("");
   const [progress, setProgress] = useState<ReturnType<typeof snapshot>>();
@@ -70,6 +73,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
 
   function replaceDataset(data: Dataset | null, message: string) {
     if (session.current || file.current) return;
+    if (!data) setTripleHistory({});
     setPrevious(false);
     setDataset(data);
     setNotice(message);
@@ -100,7 +104,14 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
     session.current = null;
     setProgress(undefined);
     if (!discard && run.samples.length) {
-      replaceDataset({ source: "live", label: run.wide ? "大行程往返" : run.id ? "自动往返" : "在线采样", samples: run.samples }, reason || "只读采样已结束");
+      const plan = run.small;
+      const frictionSweep = plan?.profile ? { axis: plan.axis, profile: plan.profile, startUrad: plan.startUrad } : undefined;
+      const data: Dataset = {
+        source: "live", samples: run.samples, frictionSweep,
+        label: frictionSweep ? `J${frictionSweep.axis + 1} 三档对照` : run.wide ? "大行程往返" : run.id ? "自动往返" : "在线采样",
+      };
+      if (frictionSweep) setTripleHistory(existing => ({ ...existing, [frictionSweep.axis]: data }));
+      replaceDataset(data, reason || "只读采样已结束");
     } else {
       setPrevious(true);
       setNotice(reason || "未收到新样本，本轮未拟合");
@@ -140,6 +151,10 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       const detail = message.message || run.interrupted;
       finish(run, `${reason}，未采用本次样本` + (detail ? `（${detail}）` : ""), true);
     } else if (outcome === "succeeded") {
+      if (run.small?.profile && message.evidence !== "jtc_succeeded") {
+        finish(run, "三档对照缺少 JTC 成功回执，未采用本次样本", true);
+        return;
+      }
       const problem = run.interrupted || check.current ||
         (!run.samples.length || !latest.current || performance.now() - latest.current.at > 500 ? "缺少有效反馈" : "");
       if (problem) finish(run, `轨迹已完成，${problem}，未采用本次样本`, true);
@@ -166,6 +181,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       setFeedback("等待六轴反馈");
       setInMotion(false);
       setPositions(undefined);
+      setTripleHistory({});
       setDataset(current => current?.source === "live" ? null : current);
       const run = session.current;
       if (run?.id) {
@@ -270,6 +286,8 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
   }, [bridge, connected, topic, connectionKey]);
 
   useEffect(() => {
+    setTripleHistory({});
+    setDataset(current => current?.source === "live" && current.frictionSweep ? null : current);
     if ((session.current?.model || session.current?.wide || session.current?.small) && modelXml.current !== urdf) void cancel("URDF 已变化");
   }, [urdf]);
 
@@ -290,7 +308,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       return;
     }
     if (small) {
-      const current = smallSweep(armLimits(urdf), small.axis, last.sample.position);
+      const current = smallSweep(armLimits(urdf), small.axis, last.sample.position, !!small.profile);
       if (wide || axis !== ARM_JOINT_NAMES[small.axis] || !matchesSweep(small, current.plan)) {
         setNotice(current.error || "起点或方向与预览不符，本次未发送，请重新确认");
         return;
@@ -322,7 +340,8 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
     if (!run.id) return;
     void bridge.request({
       op: "trajectory_command", command_id: run.id, friction_joint: axis, confirmation: "ARMED",
-      ...(small && small.direction !== "centered" ?
+      ...(small?.profile ? { friction_profile: small.profile, friction_start_urad: small.startUrad } :
+        small && small.direction !== "centered" ?
         { friction_direction: small.direction, friction_start_urad: small.startUrad } : {}),
       ...(wide ? { range_confirmation: "URDF_90", range_preview: widePreview } : {}),
     })
@@ -351,5 +370,5 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       if (check.current || !latest.current || performance.now() - latest.current.at > 500) void cancel(check.current || "六轴反馈已过期");
       else finish(run);
     }
-  }, progress, dataset, previous, notice, setNotice, feedback, inMotion, fileTask, fileOperation, replaceDataset };
+  }, progress, dataset, tripleHistory, previous, notice, setNotice, feedback, inMotion, fileTask, fileOperation, replaceDataset };
 }

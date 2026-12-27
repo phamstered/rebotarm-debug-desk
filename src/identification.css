@@ -55,7 +55,7 @@
 .id-task {
   grid-column: 1 / -1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 210px 280px;
+  grid-template-columns: minmax(0, 1fr) 240px 280px;
   gap: 12px 20px;
   align-items: center;
   padding: 12px 18px;
@@ -77,12 +77,15 @@
 .id-controls { grid-template-columns: 1fr 1.1fr; }
 .id-controls button { min-width: 0; }
 .id-files { display: grid; gap: 10px; }
+.id-history { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.id-history button { padding: 5px; }
+.id-history button[aria-pressed=true] { background: #123936; border-color: #4abcb3; color: #7de4d7; }
 .id-files:first-child { border-bottom: 1px solid var(--line); padding-bottom: 12px; }
 .id-files:last-child { border-top: 1px solid var(--line); padding-top: 12px; }
 .id-source { gap: 10px; }
 .id-source small { overflow-wrap: anywhere; }
 .id-counters b { display: block; font-size: 21px; font-weight: 550; line-height: 1.4; }
-.id-counters small { font-weight: 400; }
+.id-counters small { font-weight: 400; white-space: nowrap; }
 .id-card button, .id-header > button {
   min-height: 32px;
   border-radius: 6px;
@@ -123,6 +126,7 @@
   overflow-wrap: anywhere;
 }
 .id-band > :not(:first-child) { text-align: right; }
+.id-measured[data-staged=true] .id-band { grid-template-columns: 1.22fr 1fr 1fr; }
 .id-band:first-child, .id-measured summary { color: #9fbdcd; }
 .id-band strong { color: #7de4d7; font-size: 14px; font-weight: 600; }
 .id-measured summary { cursor: pointer; font-size: 12px; }
@@ -153,7 +157,7 @@
 .id-results details p { margin-top: 6px; }
 .id-results code { display: block; overflow-wrap: anywhere; background: #081620; padding: 8px; }
 @container identification (max-width: 840px) {
-  .id-task { grid-template-columns: minmax(0, 1fr) 205px; gap: 8px 12px; }
+  .id-task { grid-template-columns: minmax(0, 1fr) 240px; gap: 8px 12px; }
   .id-controls { grid-column: 1 / -1; }
 }
 @container identification (max-width: 750px) {
@@ -168,7 +172,7 @@
 }
 @container identification (max-width: 520px) {
   .id-task { grid-template-columns: minmax(0, 1fr); }
-  .id-counters { grid-template-columns: 1.15fr 1fr; }
+  .id-counters { grid-template-columns: 1.5fr 1fr; }
   .id-counters b { display: inline; margin-left: 6px; font-size: 15px; }
   .id-counters small { font-size: 11px; }
   .id-task .id-note { max-height: 3.2em; overflow: auto; }

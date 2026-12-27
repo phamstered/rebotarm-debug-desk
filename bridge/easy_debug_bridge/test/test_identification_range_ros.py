@@ -45,10 +45,12 @@ def fixture(binary, robot, *params):
         source = header.read_text() if header.exists() else ''
         wide = '#define REBOTARM_HAS_WIDE_IDENTIFICATION 1' in source
         directional = '#define REBOTARM_HAS_DIRECTIONAL_FRICTION 1' in source
+        triple = '#define REBOTARM_HAS_TRIPLE_FRICTION 1' in source
         hello = ws.request('hello')
         assert hello['trajectory_action_supported'] is True
         assert hello['wide_identification_supported'] is wide
         assert hello['friction_direction_supported'] is (directional and hello['friction_sweep_supported'])
+        assert hello['friction_triple_supported'] is (triple and hello['friction_sweep_supported'])
         yield ws, wide, directional
     finally:
         if ws:

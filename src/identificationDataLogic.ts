@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { IdentificationSample, JointFit } from "./identificationFitLogic";
+import { isTripleProfile, type TripleCapture } from "./frictionSweepLogic";
 import { nativeDesktop } from "./nativeWorkspaceLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
 import { trajectoryTerminalEvidence, type BridgeEnvelope } from "./types";
@@ -10,6 +11,7 @@ export type Dataset = {
   source: "live" | "import" | "example";
   label: string;
   samples: IdentificationSample[];
+  frictionSweep?: TripleCapture;
 };
 export const MAX_SAMPLES = 8000;
 // The longest supported stock sweep (J6) takes up to ~358 s including
@@ -44,11 +46,15 @@ export function readArmSample(data: unknown): IdentificationSample {
     velocity: arm(joint.velocity, "速度"), effort: arm(joint.effort, "实测力矩") };
 }
 
-export function encodeSamples(samples: IdentificationSample[]) {
-  return JSON.stringify({ schema: SAMPLE_SCHEMA, joints: ARM_JOINT_NAMES, samples });
+function sweepMetadata(sweep?: TripleCapture) {
+  return sweep && { joint: ARM_JOINT_NAMES[sweep.axis], profile: sweep.profile, start_urad: sweep.startUrad };
 }
 
-export function parseSamples(text: string): IdentificationSample[] {
+export function encodeSamples(samples: IdentificationSample[], sweep?: TripleCapture) {
+  return JSON.stringify({ schema: SAMPLE_SCHEMA, joints: ARM_JOINT_NAMES, samples, friction_sweep: sweepMetadata(sweep) });
+}
+
+export function parseSampleFile(text: string): Pick<Dataset, "samples" | "frictionSweep"> {
   if (text.length > MAX_BYTES) throw new Error("样本文件超过 16 MiB");
   const data = JSON.parse(text);
   if (data?.schema !== SAMPLE_SCHEMA || JSON.stringify(data.joints) !== JSON.stringify(ARM_JOINT_NAMES)) {
@@ -59,7 +65,16 @@ export function parseSamples(text: string): IdentificationSample[] {
   }
   let last = -Infinity;
   const modeled = data.samples[0]?.gravity !== undefined;
-  return data.samples.map((row: IdentificationSample, i: number) => {
+  let frictionSweep: TripleCapture | undefined;
+  if (data.friction_sweep !== undefined) {
+    const meta = data.friction_sweep;
+    const axis = ARM_JOINT_NAMES.indexOf(meta?.joint);
+    if (modeled || axis < 0 || !isTripleProfile(meta.profile) || !Number.isSafeInteger(meta.start_urad)) {
+      throw new Error("三档往返样本需要有效的轴号、固定路线和起点，不能混用重力模型");
+    }
+    frictionSweep = { axis, profile: meta.profile, startUrad: meta.start_urad };
+  }
+  const samples = data.samples.map((row: IdentificationSample, i: number) => {
     if (!Number.isFinite(row?.timeS) || row.timeS <= last) throw new Error(`第 ${i + 1} 帧时间须为严格递增的有限秒数`);
     if (![row.position, row.velocity, row.effort].every(six) || (modeled ? !six(row.gravity) : row.gravity !== undefined)) {
       throw new Error(`第 ${i + 1} 帧需六轴有限值，模型力矩须全部提供或全部省略`);
@@ -67,11 +82,17 @@ export function parseSamples(text: string): IdentificationSample[] {
     last = row.timeS;
     return { timeS: row.timeS, position: row.position, velocity: row.velocity, effort: row.effort, gravity: row.gravity };
   });
+  return { samples, frictionSweep };
+}
+
+export function parseSamples(text: string): IdentificationSample[] {
+  return parseSampleFile(text).samples;
 }
 
 export function encodeReport(kind: IdentificationKind, data: Dataset, fits: JointFit[]) {
   return JSON.stringify({
     schema: "rebotarm.identification.v1", kind, source: data.source, frames: data.samples.length,
+    friction_sweep: sweepMetadata(data.frictionSweep),
     joints: fits.map((fit, i) => ({
       name: ARM_JOINT_NAMES[i], count: fit.count, rejected: fit.rejected, span: fit.span,
       ...(fit.error ? { error: fit.error } : {

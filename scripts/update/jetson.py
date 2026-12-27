@@ -24,7 +24,7 @@ PORT = 8765
 JOINTS = "/stm32/joint_states"
 COMMAND = ["--ros-args", "-p", f"port:={PORT}", "-p", f"joint_state_topic:={JOINTS}",
            "-p", "command_topic:=/stm32/joint_commands", "-p", "status_topic:=/stm32/status"]
-FEATURES = ("trajectory_action", "trajectory_task", "friction_sweep", "friction_direction",
+FEATURES = ("trajectory_action", "trajectory_task", "friction_sweep", "friction_direction", "friction_triple",
             "wide_identification", "gravity_task")
 
 
@@ -302,7 +302,7 @@ def begin(slot, lock):
     headers = SETUP.parent / "microros_stm32h723_bridge/include/microros_stm32h723_bridge"
     flags = (headers / "friction_sweep.hpp").read_text()
     require(all(f"#define REBOTARM_HAS_{feature} 1" in flags for feature in
-                ("WIDE_IDENTIFICATION", "DIRECTIONAL_FRICTION"))
+                ("WIDE_IDENTIFICATION", "DIRECTIONAL_FRICTION", "TRIPLE_FRICTION"))
             and (headers / "microros_stm32h723_bridge/action/gravity_identification.hpp").is_file(),
             "控制栈缺少配套的辨识接口，未开始更新")
     lock.mkdir()

@@ -1,4 +1,5 @@
 import { MAX_WIDE_SAMPLES } from "./identificationDataLogic";
+import type { TripleProfile } from "./frictionSweepLogic";
 import { parseMotorUrdfRanges } from "./motorRangeLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
 
@@ -46,6 +47,7 @@ export function buildWideRange(urdf: string, axis?: number): WideRange {
 }
 
 export type SweepPlan = Interval & {
+  profile?: TripleProfile;
   start: number;
   startUrad: number;
   direction: "negative" | "positive" | "centered";
@@ -59,8 +61,14 @@ function sweepDirection(start: number, min: number, max: number) {
   return negative && positive ? "centered" : negative ? "negative" : positive ? "positive" : undefined;
 }
 
+function tripleRoute(direction: SweepPlan["direction"], start: number, min: number, max: number): TripleProfile {
+  if (direction === "centered") return "triple_both";
+  if (direction === "negative") return start + .04 <= max ? "triple_negative_offset" : "triple_negative";
+  return start - .04 >= min ? "triple_positive_offset" : "triple_positive";
+}
+
 // Mirror friction_direction in the stack. Only the Bridge generates trajectory knots.
-export function smallSweep(limits: ReturnType<typeof armLimits>, axis: number, positions?: readonly number[]): SmallSweep {
+export function smallSweep(limits: ReturnType<typeof armLimits>, axis: number, positions?: readonly number[], triple = false): SmallSweep {
   const joint = limits.ranges[axis];
   if (!joint) return { error: limits.error || "测试轴无效" };
   if (positions?.length !== 6 || !positions.every(Number.isFinite)) return { error: "等待新鲜的六轴实测位置" };
@@ -74,18 +82,21 @@ export function smallSweep(limits: ReturnType<typeof armLimits>, axis: number, p
     error: start < min || start > max ? "实测起点须距两端限位各至少 0.01 rad" : "两侧均不足以往返 0.12 rad",
     suggestMiddle: max - min >= .24,
   };
-  if (direction !== "centered" && sweepDirection(startUrad / 1e6, min, max) !== direction) {
+  const profile = triple ? tripleRoute(direction, start, min, max) : undefined;
+  const rounded = startUrad / 1e6;
+  if (((triple || direction !== "centered") && sweepDirection(rounded, min, max) !== direction) ||
+      (profile && tripleRoute(direction, rounded, min, max) !== profile)) {
     return { error: "起点处于行程分界，请在区间内停稳后重新确认" };
   }
   return { error: "", plan: {
-    axis, direction, start, startUrad,
-    lower: direction === "positive" ? start : start - .12,
-    upper: direction === "negative" ? start : start + .12,
+    axis, direction, start, startUrad, profile,
+    lower: direction === "positive" ? start - (profile === "triple_positive_offset" ? .04 : 0) : start - .12,
+    upper: direction === "negative" ? start + (profile === "triple_negative_offset" ? .04 : 0) : start + .12,
   } };
 }
 
 export function matchesSweep(confirmed: SweepPlan, current?: SweepPlan) {
-  return current?.axis === confirmed.axis && current.direction === confirmed.direction &&
+  return current?.axis === confirmed.axis && current.direction === confirmed.direction && current.profile === confirmed.profile &&
     Math.abs(current.start - confirmed.startUrad / 1e6) <= .003 + 1e-12;
 }
 

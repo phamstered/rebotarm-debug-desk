@@ -25,6 +25,26 @@ class UpdateTests(unittest.TestCase):
         self.tasks = {"position_motion_observe": dict(busy=False, trajectory_drive=dict(hold_for_switch=False))}
         self.current = dict(pid=11, binary="old", device=["1", 2, 3], blocked=[], start="99")
 
+    def test_new_install_requires_three_speed_header_and_hello(self):
+        self.assertIn("friction_triple", j.FEATURES)
+        setup = self.root / "install/setup.bash"
+        setup.parent.mkdir()
+        setup.touch()
+        headers = setup.parent / "microros_stm32h723_bridge/include/microros_stm32h723_bridge"
+        headers.mkdir(parents=True)
+        action = headers / "microros_stm32h723_bridge/action/gravity_identification.hpp"
+        action.parent.mkdir(parents=True)
+        action.touch()
+        (headers / "friction_sweep.hpp").write_text(
+            "#define REBOTARM_HAS_WIDE_IDENTIFICATION 1\n#define REBOTARM_HAS_DIRECTIONAL_FRICTION 1\n")
+        for part in j.PARTS:
+            (self.root / part).mkdir(parents=True, exist_ok=True)
+        lock = self.root / "lock"
+        with patch.object(j, "SETUP", setup):
+            with self.assertRaisesRegex(RuntimeError, "控制栈缺少配套"):
+                j.begin(self.root / "slot", lock)
+        self.assertFalse(lock.exists())
+
     def test_guard_rejects_missing_fields_and_busy_or_enabled_devices(self):
         self.assertFalse(j.blockers(self.motor, self.tasks, 0))
         self.assertTrue(j.blockers(self.motor, self.tasks, 1))
