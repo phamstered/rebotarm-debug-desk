@@ -94,6 +94,23 @@ echo "$$|$FASTRTPS_DEFAULT_PROFILES_FILE|$FASTDDS_DEFAULT_PROFILES_FILE|$*"
             self.assertEqual(result.stdout.strip(), expected, change)
             self.assertEqual(events, '')
 
+    def test_identification_never_requests_implicit_return_during_a_mode_switch(self):
+        for preset in ('gravity', 'friction', 'unknown'):
+            for confirmed in (0, 1):
+                data = dict(manager_pid=123, managed=True, active=True, ready=True,
+                            motion_inhibited=False, drive_mode='MIT', identification=preset)
+                result, events, _ = self.run_shell(f"""
+                    arm_controller_profile() {{ echo MIT; }}
+                    mkdir -p "$arm_tools"
+                    touch "$arm_tools/trajectory_session.py"
+                    timeout() {{ echo '{json.dumps(data)}'; }}
+                    arm_home_confirmed={confirmed} arm_running_profile 123
+                """)
+                allowed = confirmed and preset != 'unknown'
+                self.assertEqual(result.returncode == 0, bool(allowed), (preset, confirmed))
+                self.assertEqual(result.stdout.strip(), 'MIT' if allowed else '')
+                self.assertEqual(events, '')
+
     def test_resident_switch_binds_process_tree_and_never_replays_writes(self):
         mock = r'''
             ws="$ROOT/stack"

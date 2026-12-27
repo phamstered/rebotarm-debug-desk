@@ -108,7 +108,7 @@ target_link_libraries(bridge_node visual_pick rgb_target)
 target_link_libraries(bridge_node object_detection)
 target_include_directories(bridge_node PRIVATE include ${STACK_INCLUDE_DIR})
 ament_target_dependencies(bridge_node
-  ament_index_cpp rclcpp rclcpp_action std_msgs std_srvs sensor_msgs geometry_msgs nav_msgs diagnostic_msgs
+  ament_index_cpp rclcpp rclcpp_action action_msgs std_msgs std_srvs sensor_msgs geometry_msgs nav_msgs diagnostic_msgs
   trajectory_msgs shape_msgs tf2 tf2_ros microros_stm32h723_bridge rosidl_typesupport_introspection_cpp)
 find_package(OpenSSL 3.0 REQUIRED COMPONENTS Crypto)
 target_link_libraries(bridge_node Boost::system Boost::thread ZLIB::ZLIB OpenSSL::Crypto)
@@ -134,7 +134,7 @@ if(controller_manager_msgs_FOUND)
 endif()
 if(moveit_msgs_FOUND AND control_msgs_FOUND AND controller_manager_msgs_FOUND)
   target_sources(bridge_node PRIVATE src/position_motion.cpp)
-  ament_target_dependencies(bridge_node moveit_msgs control_msgs controller_manager_msgs action_msgs)
+  ament_target_dependencies(bridge_node moveit_msgs control_msgs controller_manager_msgs)
 else()
   target_sources(bridge_node PRIVATE src/position_motion_unavailable.cpp)
   message(WARNING "MoveIt2 position execution disabled: optional ROS message packages unavailable")

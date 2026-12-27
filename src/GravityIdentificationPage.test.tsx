@@ -134,18 +134,24 @@ describe("identification workspace", () => {
     expect(screen.getByText(/已核验停止/)).toBeVisible();
     expect(request.mock.calls.filter(([m]) => m.op === "trajectory_command")).toHaveLength(1);
   });
+  afterEach(() => { vi.useRealTimers(); });
   it.each(["target_observed", "jtc_succeeded"])("fits only recorded feedback after a matching %s result", async evidence => {
+    // Keep the single initial frame inside its 500 ms validity window under CPU load.
+    vi.useFakeTimers();
     mock.native = true;
     const { bridge, sample, emit, request } = fixture();
     render(<GravityIdentificationPage bridge={bridge} connected sweepSupported />);
     click("摩擦力辨识");
     sample(0);
     const arm = screen.getByRole("checkbox", { name: /已核对轴号/ });
-    await waitFor(() => expect(arm).toBeEnabled());
+    await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+    expect(arm).toBeEnabled();
     fireEvent.click(arm);
     click("启动 J2 自动往返");
+    expect(request.mock.calls.at(-1)![0].op).toBe("trajectory_command");
     const id = request.mock.calls.at(-1)![0].command_id;
-    await screen.findByText(/轨迹请求已提交/);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByText(/轨迹请求已提交/)).toBeVisible();
     for (let i = 204; i < 408; i++) sample(i);
     const event = { op: "trajectory_task_state", command_id: id, terminal: true, task_phase: "succeeded" };
     emit({ ...event, evidence: "published" });
@@ -668,6 +674,144 @@ describe("wide identification plans", () => {
     emit({ op: "trajectory_task_state", command_id: goal.command_id, terminal: true, task_phase: "canceled", evidence: "hold_observed" });
     expect(button("小行程")).toHaveAttribute("aria-pressed", "true");
     expect(sweepCheck()).not.toBeChecked();
+  });
+
+  const managedProps = () => ({
+    connected:true, urdf:rangeModel, managedSupported:true, wideSupported:true, hardwareMode:1,
+    trajectoryDrive:{discovered:true, managed:true, fresh:true, active:true, ready:true, drive_mode:"MIT" as const,
+      message:"", identification:"gravity" as const, joint_mask:127, control_epoch:5, boot_id:"345", source_id:"21", lease_id:0,
+      hold_for_switch:false, motion_inhibited:false},
+    controllers:{available:true, fresh:true, manager:"/controller_manager", message:"", controllers:[
+      {name:"joint_state_broadcaster",typeName:"joint_state_broadcaster/JointStateBroadcaster"},
+      {name:"gravity_id_arm_controller",typeName:"joint_trajectory_controller/JointTrajectoryController"},
+      {name:"gravity_id_gripper_controller",typeName:"joint_trajectory_controller/JointTrajectoryController"},
+      {name:"gravity_identification_controller",typeName:"microros_stm32h723_bridge/GravityIdentificationController"},
+    ].map(c => ({...c,state:"active"}))},
+  });
+  const checkGravity = () => screen.getByRole("checkbox",{name:"安全确认"});
+  const frameAt = (api:ReturnType<typeof fixture>, sec:number, j2:number) => api.emit({
+    op:"topic_message",topic:"/stm32/joint_states",data:{
+      name:ARM_JOINT_NAMES,position:[0,j2,-1,0,0,0],velocity:Array(6).fill(0),effort:Array(6).fill(0),
+      header:{stamp:{sec,nanosec:0}},
+    },
+  });
+
+  it.each([false,true])("binds the managed gravity start, holds the gripper and shows only verified results (wide=%s)", async wide => {
+    const api = fixture(), props = managedProps();
+    render(<GravityIdentificationPage {...props} bridge={api.bridge} />);
+    frameAt(api, 1, -.7012);
+    await refreshPosition();
+    expect(button("自动重力任务")).toHaveAttribute("aria-pressed","true");
+    expect(screen.queryByText("/StartGravityID")).not.toBeInTheDocument();
+    expect(screen.queryByText(/写入 Jetson YAML/)).not.toBeInTheDocument();
+    expect(screen.getByText("专用 JTC · MIT")).toBeVisible();
+    expect(within(screen.getByRole("table",{name:"小行程重力姿态"})).getAllByRole("row")).toHaveLength(14);
+    if (wide) {
+      click("大行程");
+      expect(checkGravity()).toBeDisabled();
+      fireEvent.click(wideCheck());
+    }
+    expect(checkGravity()).toBeEnabled();
+    expect(button("启动自动辨识")).toBeDisabled();
+    fireEvent.click(checkGravity());
+    frameAt(api, 2, -.702);
+    await refreshPosition();
+    expect(checkGravity()).toBeChecked();
+    click("启动自动辨识");
+    await refreshPosition();
+    const msg = api.request.mock.calls.find(([m]) => m.op === "gravity_id_send_goal")![0];
+    expect(msg).toMatchObject({gravity_route:"managed_mit_v1", managed_start_urad:"0,-701200,-1000000,0,0,0",
+      mode:0, joint_mask:30, lock_gripper:true, write_yaml:false, hot_reload:false, confirmation:"ARMED"});
+    if (wide) expect(msg).toMatchObject({range_confirmation:"URDF_90",
+      range_preview:"-1200000:1200000,-1600000:-150000,-1800000:-150000,-1000000:1000000,-1000000:1000000,-1500000:1500000"});
+    else expect(msg).not.toHaveProperty("range_preview");
+    api.emit({op:"gravity_id_status",command_id:msg.command_id,status:"awaiting_stop",terminal:false,busy:true});
+    expect(screen.queryByRole("table",{name:"重力拟合参数"})).not.toBeInTheDocument();
+    api.emit({op:"gravity_id_result",command_id:msg.command_id,task_phase:"succeeded",success:true,terminal:true,
+      gravity_scales:[1,1.05,1.05,1.05,1.05,1],torque_biases_nm:[0,.04,.04,.04,.04,0],
+      rmse_per_joint:[0,0,0,0,0,0],rmse_total:0,yaml_path:"",fault_code:0,message:"fitted 4 joints; rejected joint-pose samples: 2"});
+    expect(button("查看拟合结果")).toBeEnabled();
+    expect(screen.getByText(/已拟合 4 个关节，剔除 2 个关节姿态样本/)).toBeVisible();
+    expect(within(screen.getByRole("table",{name:"重力拟合参数"})).getAllByText("1.0500")).toHaveLength(4);
+    expect(button("导出 JSON")).toBeEnabled();
+  });
+
+  it("revokes managed confirmation for live drift, stale groups, changed epochs and disabled outputs", async () => {
+    const api = fixture(), props = managedProps();
+    const view = render(<GravityIdentificationPage {...props} bridge={api.bridge} />);
+    frameAt(api, 1, -.7);
+    await refreshPosition();
+    fireEvent.click(checkGravity());
+    frameAt(api, 2, -.704);
+    click("启动自动辨识");
+    expect(checkGravity()).not.toBeChecked();
+    expect(screen.getByText(/本次未发送|起点已变化/)).toBeVisible();
+    await refreshPosition();
+    fireEvent.click(checkGravity());
+    expect(checkGravity()).toBeChecked();
+    view.rerender(<GravityIdentificationPage {...props} bridge={api.bridge} trajectoryDrive={{...props.trajectoryDrive,control_epoch:6}} />);
+    expect(checkGravity()).not.toBeChecked();
+    for (const changed of [
+      {controllers:{...props.controllers,fresh:false}}, {controllers:{...props.controllers,controllers:[]}},
+      {hardwareMode:3}, {managedSupported:false}, {trajectoryDrive:{...props.trajectoryDrive,hold_for_switch:true}},
+      {trajectoryDrive:{...props.trajectoryDrive,joint_mask:63}}, {trajectoryDrive:{...props.trajectoryDrive,fresh:false}},
+    ]) {
+      view.rerender(<GravityIdentificationPage {...props} bridge={api.bridge} {...changed} />);
+      expect(checkGravity()).toBeDisabled();
+    }
+    expect(api.request.mock.calls.every(([m]) => m.op === "gravity_id_status")).toBe(true);
+  });
+
+  it("opens the friction preset without moving and clears confirmation on a stale or duplicate controller group", async () => {
+    const api = fixture(), props = managedProps();
+    const controllers = {...props.controllers, controllers:[
+      {name:"joint_state_broadcaster", typeName:"joint_state_broadcaster/JointStateBroadcaster"},
+      {name:"arm_trajectory_controller", typeName:"joint_trajectory_controller/JointTrajectoryController"},
+      {name:"gripper_trajectory_controller", typeName:"joint_trajectory_controller/JointTrajectoryController"},
+      {name:"gravity_compensation_controller", typeName:"microros_stm32h723_bridge/GravityCompensationController"},
+    ].map(c=>({...c, state:"active"}))};
+    const viewProps = {...props, bridge:api.bridge, controllers, sweepSupported:true, directionSupported:true,
+      trajectoryDrive:{...props.trajectoryDrive,identification:"friction" as const}};
+    const view = render(<GravityIdentificationPage {...viewProps}/>);
+    frameAt(api, 1, -.7);
+    await refreshPosition();
+    expect(button("摩擦力辨识")).toHaveAttribute("aria-pressed", "true");
+    expect(sweepCheck()).toBeEnabled();
+    fireEvent.click(sweepCheck());
+    expect(sweepCheck()).toBeChecked();
+    view.rerender(<GravityIdentificationPage {...viewProps} sweepModelReady={false}/>);
+    expect(screen.getByText(/等待 MoveIt 提供六轴模型/)).toBeVisible();
+    expect(sweepCheck()).toBeDisabled();
+    expect(sweepCheck()).not.toBeChecked();
+    view.rerender(<GravityIdentificationPage {...viewProps} sweepModelReady/>);
+    expect(sweepCheck()).toBeEnabled();
+    fireEvent.click(sweepCheck());
+    view.rerender(<GravityIdentificationPage {...viewProps} controllers={{...controllers, fresh:false}}/>);
+    expect(sweepCheck()).toBeDisabled();
+    expect(sweepCheck()).not.toBeChecked();
+    const duplicate = [...controllers.controllers.slice(0,3), controllers.controllers[0]];
+    view.rerender(<GravityIdentificationPage {...viewProps} controllers={{...controllers,controllers:duplicate}}/>);
+    expect(sweepCheck()).toBeDisabled();
+    for (const mode of ["POS_VEL", "MIT"] as const) {
+      view.rerender(<GravityIdentificationPage {...viewProps} trajectoryDrive={{...viewProps.trajectoryDrive,
+        identification:"none", drive_mode:mode}}/>);
+      expect((sweepCheck() as HTMLInputElement).disabled).toBe(mode !== "MIT");
+      expect(sweepCheck()).not.toBeChecked();
+    }
+    expect(api.request.mock.calls.every(([m]) => m.op === "gravity_id_status")).toBe(true);
+  });
+
+  it("directs ordinary MIT to the dedicated mode and never submits a legacy gravity goal", async () => {
+    const api = fixture(), props = managedProps(), open=vi.fn();
+    render(<GravityIdentificationPage {...props} bridge={api.bridge} onControl={open}
+      trajectoryDrive={{...props.trajectoryDrive, identification:"none"}} />);
+    click("自动重力任务");
+    frameAt(api, 1, -.7);
+    await refreshPosition();
+    expect(checkGravity()).toBeDisabled();
+    click("打开控制模式");
+    expect(open).toHaveBeenCalledOnce();
+    expect(api.request.mock.calls.every(([m]) => m.op === "gravity_id_status")).toBe(true);
   });
 
   it("previews all gravity targets and does not silently fall back on a changed or invalid range", async () => {

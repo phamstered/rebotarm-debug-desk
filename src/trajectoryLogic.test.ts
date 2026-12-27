@@ -77,6 +77,9 @@ describe("轨迹控制器识别", () => {
     });
     expect(findActiveTrajectoryController([controller({ state: "inactive" })])).toBeNull();
     expect(findActiveTrajectoryController([])).toBeNull();
+    for (const name of ["gravity_id_arm_controller", "/gravity_id_arm_controller"]) {
+      expect(findActiveTrajectoryController([controller({ name })])).toBeNull();
+    }
     expect(findActiveTrajectoryController([controller({ state: "finalized" })])).toBeNull();
   });
 

@@ -10,9 +10,54 @@ impl Mode {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request { pub mode: Mode, pub speed_limit: f64 }
+pub fn identification(operation: &str) -> &'static str {
+    match operation { "gravity-id" => "gravity", "friction-id" => "friction", _ => "none" }
+}
+
+/// Correlate a mode transition with the claimed command interfaces, not just
+/// the launch profile or a matching drive mode. Ordinary MIT uses the same bus.
+pub fn identification_ready(mode: &str, drive: &Value, receipt: &Value, rows: &[Value]) -> bool {
+    let target = identification(mode);
+    let marker = |value: &Value| value.get("identification").map_or(target == "none", |id| id == target);
+    if !marker(drive) || !marker(receipt) { return false; }
+    if target == "none" { return true; }
+    let gravity = target == "gravity";
+    let gripper = drive["joint_mask"] == 127;
+    if drive["drive_mode"] != "MIT" || (gravity && !gripper) { return false; }
+    let jtc = "joint_trajectory_controller/JointTrajectoryController";
+    let arm = if gravity { "gravity_id_arm_controller" } else { "arm_trajectory_controller" };
+    let claw = if gravity { "gravity_id_gripper_controller" } else { "gripper_trajectory_controller" };
+    let (effort, plugin) = if gravity {
+        ("gravity_identification_controller", "microros_stm32h723_bridge/GravityIdentificationController")
+    } else {
+        ("gravity_compensation_controller", "microros_stm32h723_bridge/GravityCompensationController")
+    };
+    let mut expected = vec![
+        ("joint_state_broadcaster", "joint_state_broadcaster/JointStateBroadcaster", vec![]),
+        (arm, jtc, (1..=6).flat_map(|j| [format!("joint{j}/position"), format!("joint{j}/velocity")]).collect()),
+        (effort, plugin, (1..=6).map(|j| format!("joint{j}/effort")).collect()),
+    ];
+    if gripper {
+        expected.push((claw, jtc, vec!["gripper_finger_left_joint/position".into(),
+                                      "gripper_finger_left_joint/velocity".into()]));
+    }
+    let active = rows.iter().filter(|r| r["state"] == "active").count();
+    if active != expected.len() || (gravity && rows.len() != active) { return false; }
+    expected.iter().all(|(name, kind, claims)| rows.iter().any(|r| {
+        r["state"] == "active" && r["name"] == *name && r["type_name"] == *kind
+            && r["claimed_interfaces"].as_array().is_some_and(|interfaces|
+                interfaces.len() == claims.len() && claims.iter().all(|c| interfaces.iter().any(|v| v == c.as_str())))
+    }))
+}
+
 impl Request {
     pub fn validate(&self, operation: &str, supported: bool) -> Result<(), String> {
-        if operation != "trajectory" { return Err("驱动选项仅适用于 Trajectory".into()); }
+        if operation != "trajectory" && identification(operation) == "none" {
+            return Err("驱动选项仅适用于受管轨迹或辨识模式".into());
+        }
+        if identification(operation) != "none" && self.mode != Mode::MIT {
+            return Err("辨识模式只支持 MIT".into());
+        }
         if !self.speed_limit.is_finite() || self.speed_limit <= 0.0 {
             return Err("电机速度上限必须为有限正数".into());
         }

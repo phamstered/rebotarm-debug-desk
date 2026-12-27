@@ -177,6 +177,31 @@ void identification_ranges() {
   assert(legacy.mode == 0 && legacy.pose_set_id.empty() && legacy.joint_mask == 63);
   assert(legacy.write_yaml && legacy.hot_reload && legacy.max_velocity_rad_s == .15);
   assert(legacy.max_effort_nm == 1.);
+  auto managed = json(R"({"mode":0,"confirmation":"ARMED","joint_mask":30,"max_effort_nm":10,"max_velocity_rad_s":0.15,"write_yaml":false,"hot_reload":false,"lock_gripper":true,"gravity_route":"managed_mit_v1","managed_start_urad":"0,-12,-12345,0,0,4"})");
+  rejects([&]{ parse_gravity_id_goal(managed, true); });
+  const auto routed = parse_gravity_id_goal(managed, true, true);
+  assert(routed.mode==4 && routed.pose_set_id==std::vector<std::string>({"STANDARD_12_V1","0,-12,-12345,0,0,4"}));
+  for (auto key : {"joint_mask","mode","lock_gripper","write_yaml","hot_reload","gravity_route","managed_start_urad","max_effort_nm","max_velocity_rad_s"}) {
+    auto bad = managed; bad.erase(key);
+    rejects([&]{ parse_gravity_id_goal(bad, true, true); });
+  }
+  for (auto key : {"settle_time_s","command_timeout_ms"}) {
+    auto bad = managed; bad.put(key,"1e-100");
+    rejects([&]{ parse_gravity_id_goal(bad,true,true); });
+  }
+  for (auto key : {"write_yaml", "hot_reload", "lock_gripper"}) {
+    auto bad = managed; bad.put(key,!managed.get<bool>(key));
+    rejects([&]{ parse_gravity_id_goal(bad,true,true); });
+  }
+  for (auto start : {"", "1,2,3", "0,0,0,0,0,1,", "0,0,0,0,0,+2", "0,0,0,0,0,-0", "0,0,0,0,0,1.2"}) {
+    auto bad = managed; bad.put("managed_start_urad",start);
+    rejects([&]{ parse_gravity_id_goal(bad,true,true); });
+  }
+  if (has_wide_identification) {
+    auto wide = managed; wide.put("range_confirmation", "URDF_90"); wide.put("range_preview",gravity_preview);
+    auto converted = parse_gravity_id_goal(wide, true, true);
+    assert(converted.mode==5 && converted.pose_set_id[0]==gravity_preview);
+  }
   auto narrow = json(R"({"confirmation":"ARMED","max_effort_nm":28})");
   rejects([&]{ parse_gravity_id_goal(narrow, false); });
   if (has_wide_identification) {

@@ -1,10 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { armLimits, matchesSweep, smallSweep, buildWideRange, gravityWidePoses, sweepFitsCapture, wideStartIssue, wideSweepSeconds } from "./identificationRangeLogic";
+import { gravityStandardPoses, gravityStart, matchesGravityStart, armLimits, matchesSweep, smallSweep, buildWideRange, gravityWidePoses, sweepFitsCapture, wideStartIssue, wideSweepSeconds } from "./identificationRangeLogic";
 
 const xml = "<robot>" + Array.from({ length: 6 }, (_, axis) =>
   `<joint name="joint${axis + 1}" type="revolute"><limit lower="-2" upper="2"/></joint>`).join("") + "</robot>";
 
 describe("identification range preview", () => {
+  it("mirrors the standard route and binds all six independently measured angles", () => {
+    const poses=gravityStandardPoses();
+    expect(poses).toHaveLength(12);
+    expect(poses[0]).toEqual([.45,-.3,-.35,.3,.25,.35]);
+    expect(poses[4]).toEqual([.45,-.3,-1.25,.3,.25,-.35]);
+    expect(poses[5]).toEqual([-.45,-.3,-1.25,-.3,.25,.35]);
+    expect(poses[11]).toEqual([0,-1.1,-.8,-.3,.25,0]);
+    const q=[0,-.7,-.8,0,0,0];
+    expect(gravityStart(q)).toBe("0,-700000,-800000,0,0,0");
+    expect(matchesGravityStart(gravityStart(q),[.003,...q.slice(1)])).toBe(true);
+    expect(matchesGravityStart(gravityStart(q),[...q.slice(0,5),-.003001])).toBe(false);
+    for (const invalid of [undefined,[],[1,2,3,4,5,NaN],new Array(6),[...q,0]]) {
+      expect(gravityStart(invalid)).toBeUndefined();
+      expect(matchesGravityStart(gravityStart(q),invalid)).toBe(false);
+    }
+  });
   it("uses all six effective ranges and gravity pose combinations independent of the fitted axes", () => {
     const { preview, ranges } = buildWideRange(xml);
     expect(preview).toBe("-1200000:1200000,-1600000:-150000,-1800000:-150000,-1000000:1000000,-1000000:1000000,-1500000:1500000");

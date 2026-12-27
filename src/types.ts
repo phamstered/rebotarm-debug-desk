@@ -381,6 +381,8 @@ export type BridgeEnvelope = {
   confirmation?: string;
   range_confirmation?: "URDF_90";
   range_preview?: string;
+  gravity_route?: "managed_mit_v1";
+  managed_start_urad?: string;
   sequence?: number;
   joint_names?: string[];
   trajectory_points?: TrajectoryPoint[];
@@ -454,6 +456,7 @@ export type BridgeEnvelope = {
   friction_direction_supported?: boolean;
   friction_triple_supported?: boolean;
   wide_identification_supported?: boolean;
+  managed_gravity_supported?: boolean;
   friction_joint?: string;
   friction_direction?: "negative" | "positive";
   friction_profile?: import("./frictionSweepLogic").TripleProfile;
@@ -643,6 +646,7 @@ export type NativeCollectionOperation = {
 
 /** Independently observed plugin session, cross-checked against firmware. */
 export interface TrajectoryDriveStatus {
+  identification?: "none" | "gravity" | "friction";
   discovered: boolean;
   fresh: boolean;
   managed: boolean;

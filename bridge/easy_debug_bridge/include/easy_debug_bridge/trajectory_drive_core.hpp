@@ -10,8 +10,12 @@ struct TrajectoryDriveRuntime {
   uint32_t mask{}, epoch{}, lease{};
   uint64_t boot{}, source{};
   double speed{};
+  std::string identification{"none"};
   bool valid() const {
-    return (mode == motor_v2::mit || mode == motor_v2::pos_vel) &&
+    const bool preset_ok = identification == "none" ||
+      (managed && mode == motor_v2::mit &&
+        ((identification == "gravity" && mask == 127) || identification == "friction"));
+    return preset_ok && (mode == motor_v2::mit || mode == motor_v2::pos_vel) &&
         motor_v2::mask_valid(mask) && std::isfinite(speed) && speed > 0 &&
         (!managed || (boot && epoch && source));
   }

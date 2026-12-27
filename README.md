@@ -67,7 +67,7 @@ Bridge 只监听 Jetson 的 `127.0.0.1:8765`，不应直接开放到局域网。
 | Robot View（URDF） | [§3](docs/features.md#3-robot-viewurdf) · [Pages](https://phamstered.github.io/rebotarm-debug-desk/features#_3-robot-view-urdf) |
 | MIT 电机控制 | [§4](docs/features.md#4-mit-电机控制) · [Pages](https://phamstered.github.io/rebotarm-debug-desk/features#_4-mit-电机控制) |
 | TCP 拖拽轨迹 | [§5](docs/features.md#5-tcp-拖拽轨迹) · [Pages](https://phamstered.github.io/rebotarm-debug-desk/features#_5-tcp-拖拽轨迹) |
-| 重力与摩擦力辨识 | [§8](docs/features.md#8-重力与摩擦力辨识) · [采样、摩擦自动选方向、三档小行程与可选大行程、力矩上限及运行时补偿](docs/gravity-identification.md) · [Pages](https://phamstered.github.io/rebotarm-debug-desk/gravity-identification) |
+| 重力与摩擦力辨识 | [§8](docs/features.md#8-重力与摩擦力辨识) · [辨识模式、三档摩擦往返、可选大行程、力矩上限及应用结果](docs/gravity-identification.md) · [Pages](https://phamstered.github.io/rebotarm-debug-desk/gravity-identification) |
 | 工具栏：rosbag / 诊断 / 布局 | [§7](docs/features.md#7-工具栏rosbag--诊断--布局) · [Pages](https://phamstered.github.io/rebotarm-debug-desk/features#_7-工具栏-rosbag-诊断-布局) |
 
 Navigation 的 **Motion** 位于 Topics 后，集中提供 Robot View、URDF 模型分析、姿态库、动作组和 Controller 操作；Topics 保留 Graph / Inspector 与 Controller 只读状态，整栈 Teleop / Trajectory / VLA 模式管理仍在 Status。Motion 使用紧凑工作栏、按需连接详情/工具、图标导航、可恢复的专注模式和默认收起的 Controllers/输出区；动作组提供资源 Tab、右键/`⋯` 编辑、可固定属性及预览/时间轴布局切换。未就绪时也可进入 Motion 查看原因，执行仍受反馈、控制器和安全确认门禁约束。运动进行中，各页显示任务阶段及本会话取消入口。
@@ -90,6 +90,8 @@ Robot View 的[快速点动](docs/basic-features.md#快速点动)支持基座和
 
 在 Robot View 中，MIT 手动 TCP 和机械臂点动收到 MoveIt 成功回执并连续停稳 200 ms 后，可以从新鲜实测位置再次规划。「运动控制」显示实际偏差，超出参考值时也不会仅因该偏差进入 HOLD。完成不代表末端精确到位。POS_VEL、自动抓取和夹爪仍按原规则验收。此功能需要配套更新桌面端和 Bridge。
 
+**辨识入口**在「控制模式 → 模式预设」。选择「重力辨识 · MIT」或「摩擦辨识 · MIT」，支撑机械臂和夹爪后单独确认重建。会话就绪后保持当前位置。再到[辨识页](docs/gravity-identification.md)核对行程并单独启动。重力使用专用控制器和 JTC，默认拟合 J2–J5。摩擦使用标准 JTC 与重力补偿，已有受管 MIT 轨迹会话也可直接使用。两者均无避障规划，结果都需复核后手动应用。
+
 Robot View 的 TCP 操作区底部可保存当前实测姿态，姿态库页支持编辑、删除及点击执行：控制模式页的 Trajectory 支持 MIT / POS_VEL：确认现场支撑后切换驱动，MIT 启用重力补偿，POS_VEL 停用 effort 输出；核验实际模式与轨迹控制器后启动 MoveIt。会话安全解锁后，MoveIt2 规划并执行到保存的六关节位置和可选夹爪（joint7）目标；HOME 从当前 SRDF 同步并保持夹爪当前开度，支持取消、停稳确认和实际位置误差诊断。Robot View 的关节调整与 TCP 预览也通过同一运动入口执行；TCP 保留青色球自由拖拽快速定位，使用 XYZ 平移箭头与 RPY 旋转圆环（支持基座/工具坐标）或输入 mm/度微调；松手保留位姿预览，点击确认后以完整 Pose 目标交给 MoveIt 执行。夹爪需要配套控制栈的独立轨迹控制器和标定配置。详见 [已实现功能](docs/basic-features.md)；[设计文档](docs/positions-moveit-design.md) 中的独立窗口等内容仍为后续方案。
 
 Status 与 Robot View 显示 STM32 相对 Jetson 的时间同步状态；Bridge 校验源时间戳和新版固件同步诊断，失步期间阻止 MoveIt 执行，时间基准改变后重建 RGBD 的 TF 历史。时钟偏差由 Jetson 测量，不依赖 Mac 校时；固件周期同步和控制栈时间过滤需要配套部署。
@@ -105,7 +107,7 @@ npm run tauri dev
 
 ### 一次更新 Mac 和 Jetson
 
-已有标准安装时，在 Mac 上用 `./scripts/update-latest.command --host jetson --dry-run` 预览。按[配套更新步骤](docs/deploy-bridge.md#paired-update)先保存样本、确认设备已安全失能、断开所有客户端并退出旧应用，再运行 `./scripts/update-latest.command --host jetson`。启动器在临时工作区提取最新合并版，预装 Robot Console，隔离编译和测试 Bridge，备份切换后验证实际进程和七轴反馈。保留控制栈、JTC 和固件。使用当前干净提交时可执行 `npm run update:all -- --host jetson`。
+本版要求先安装支持 `managed_gravity.hpp` 与三档摩擦往返的配套控制栈，更新脚本只替换桌面与 Bridge。已有标准安装时，在 Mac 上用 `./scripts/update-latest.command --host jetson --dry-run` 预览。按[配套更新步骤](docs/deploy-bridge.md#paired-update)先保存样本、确认设备已安全失能、断开所有客户端并退出旧应用，再运行 `./scripts/update-latest.command --host jetson`。启动器在临时工作区提取最新合并版，预装 Robot Console，隔离编译和测试 Bridge，备份切换后验证实际进程和七轴反馈。保留控制栈、JTC 和固件。使用当前干净提交时可执行 `npm run update:all -- --host jetson`。
 
 ### 安装到 macOS（`install:mac`）
 

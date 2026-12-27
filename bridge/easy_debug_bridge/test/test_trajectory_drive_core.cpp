@@ -21,6 +21,16 @@ TrajectoryDriveCore drive(uint8_t mode) {
 }
 template<class F> void rejects(F f) {bool failed=false;try{f();}catch(const std::exception&){failed=true;}assert(failed);}
 int main() {
+  auto preset = drive(motor_v2::mit).runtime;
+  preset.identification="gravity";
+  assert(!preset.valid());
+  preset.mask=127;
+  assert(preset.valid());
+  preset.mode=motor_v2::pos_vel;
+  assert(!preset.valid());
+  preset.identification="other";
+  preset.mode=motor_v2::mit;
+  assert(!preset.valid());
   TrajectoryDriveCore legacy; motor_v2::Cache old;
   assert(legacy.error(old,now,63,false,false).empty());
   auto pos=firmware(motor_v2::pos_vel);

@@ -40,6 +40,7 @@ import { AppNav } from "./AppNav";
 import { HandeyeCalibrationPage, useHandeyeSession } from "./HandeyeCalibrationPage";
 import { DataCollectionPage } from "./DataCollectionPage";
 import type { AppPage } from "./AppNav";
+import { identificationControllers, isIdentification, type IdentificationMode } from "./identificationModeLogic";
 import { GravityIdentificationPage } from "./GravityIdentificationPage";
 import { MotorPage } from "./MotorPage";
 import { MonitorPage } from "./MonitorPage";
@@ -923,6 +924,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           frictionDirectionSupported: message.friction_direction_supported,
           frictionTripleSupported: message.friction_triple_supported,
           wideIdentificationSupported: message.wide_identification_supported,
+        managedGravitySupported: message.managed_gravity_supported,
           bridgeBuildId: message.bridge_build_id,
           rosDistro: message.ros_distro,
           topicUnsubscribeSupported: message.topic_unsubscribe_supported,
@@ -1190,7 +1192,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     }
   }
 
-  async function runStatusRestart(actionId: string, mode: "teaching" | "teleop" | "trajectory" | "stop" | "agent" | "moveit", trajectoryDrive?: TrajectoryDriveRequest) {
+  async function runStatusRestart(actionId: string, mode: IdentificationMode | "teaching" | "teleop" | "trajectory" | "stop" | "agent" | "moveit", trajectoryDrive?: TrajectoryDriveRequest) {
     if (controllerAction && mode !== "stop") { setStatusActionNotice("Controller 切换进行中，请等待完成"); return; }
     if (statusActionBusy || statusActionInFlightRef.current) return;
     const actionGeneration = connectionGenerationRef.current;
@@ -1214,8 +1216,8 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         }
         return;
       }
-      if (["teleop", "trajectory", "teaching", "moveit"].includes(mode)) await checkControllerQueryForRestore(actionGeneration);
-      if (mode === "teleop" || mode === "trajectory" || mode === "teaching") {
+      if (["teleop", "trajectory", "teaching", "moveit", "gravity-id", "friction-id"].includes(mode)) await checkControllerQueryForRestore(actionGeneration);
+      if (isIdentification(mode) || mode === "teleop" || mode === "trajectory" || mode === "teaching") {
         if (isFault11Latched(hardwareStatus)) {
           throw new Error("需先安全回零/托住，再重启 STM32（无软恢复）");
         }
@@ -1227,11 +1229,15 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       if (actionGeneration !== connectionGenerationRef.current) return;
       setStatusActionNotice(result.ok ? result.message : `${result.message}：${result.detail || result.exitCode}`,!result.ok);
       await refreshUsbAndArm();
-      if (result.ok && ["teleop", "trajectory", "teaching", "moveit"].includes(mode)) {
+      if (result.ok && ["teleop", "trajectory", "teaching", "moveit", "gravity-id", "friction-id"].includes(mode)) {
         const verified = await fetchRosControllers(true, true);
         if (actionGeneration !== connectionGenerationRef.current) return;
         if (!controllerStatusFresh(verified)) throw new Error(`模式启动后 Controller 状态未确认：${verified.message}`);
-        if (mode === "teaching" ? !teachingControllersReady(verified) : mode === "teleop" ? !isArmTeleopControllerActive(verified) : !isArmTrajectoryControllerActive(verified)) throw new Error("模式启动后目标 Controller 未确认 active");
+        const confirmed = isIdentification(mode)
+          ? identificationControllers(mode, verified, verified.controllers.some(c => c.name === "gripper_trajectory_controller") ? 127 : 63)
+          : mode === "teaching" ? teachingControllersReady(verified)
+          : mode === "teleop" ? isArmTeleopControllerActive(verified) : isArmTrajectoryControllerActive(verified);
+        if (!confirmed) throw new Error("模式启动后目标 Controller 未确认 active");
       } else await refreshRosControllers();
     } catch (reason) {
       if (actionGeneration !== connectionGenerationRef.current) return;
@@ -1276,10 +1282,10 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     }
   }
 
-  function handleStatusQuickAction(id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop" | "force-exit", trajectoryDrive?: TrajectoryDriveRequest) {
+  function handleStatusQuickAction(id: IdentificationMode | "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop" | "force-exit", trajectoryDrive?: TrajectoryDriveRequest) {
     if (id === "teaching") void runStatusRestart("teaching-restart", "teaching");
     else if (id === "teleop") void runStatusRestart("teleop-restart", "teleop");
-    else if (id === "trajectory") void runStatusRestart("trajectory-restart", "trajectory", trajectoryDrive);
+    else if (id === "trajectory" || isIdentification(id)) void runStatusRestart("trajectory-restart", id, trajectoryDrive);
     else if (id === "vla") void runVlaStart();
     else void runVlaStop(true, id === "disable-stop" || id === "force-exit", id === "force-exit");
   }
@@ -1365,6 +1371,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         frictionDirectionSupported: hello.friction_direction_supported,
         frictionTripleSupported: hello.friction_triple_supported,
         wideIdentificationSupported: hello.wide_identification_supported,
+        managedGravitySupported: hello.managed_gravity_supported,
         rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported,
         rgbdSubscriptionIdSupported: hello.rgbd_subscription_id_supported,
@@ -1439,6 +1446,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         frictionDirectionSupported: hello.friction_direction_supported,
         frictionTripleSupported: hello.friction_triple_supported,
         wideIdentificationSupported: hello.wide_identification_supported,
+        managedGravitySupported: hello.managed_gravity_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported }));
       const versionCheck = checkBridgeVersion(hello);
       setBridgeVersionCheck(versionCheck);
@@ -2184,6 +2192,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           actionNotice={statusActionNotice}
           onCardAction={handleStatusCardAction}
           onQuickAction={handleStatusQuickAction}
+          onIdentify={() => setAppPage("gravity")}
        />
       ) : appPage === "collection" ? (
         <DataCollectionPage observations={nativeDesktop() ? sharedObservations : undefined} connected={stage === "connected"} onBusyChange={setPageBusy} profile={profile} topics={topics} rosReady={rosReady} hardwareStatus={hardwareStatus} topicSamples={messages} />
@@ -2203,9 +2212,15 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
             !hardwareStatus || hardwareStatus.fault_code !== 0 ? "硬件反馈缺失或有故障" :
             !(performance.now() - messages[profile.statusTopic]?.lastAt < 500) ? "硬件反馈已过期" : ""}
           sweepSupported={bridgeHello?.frictionSweepSupported === true}
+          sweepModelReady={positionMotion.homePositions.length === 6}
           directionSupported={bridgeHello?.frictionDirectionSupported === true}
           tripleSupported={bridgeHello?.frictionTripleSupported === true}
           wideSupported={bridgeHello?.wideIdentificationSupported === true}
+          managedSupported={bridgeHello?.managedGravitySupported === true}
+          trajectoryDrive={positionMotion.trajectoryDrive}
+          controllers={rosControl}
+          hardwareMode={hardwareStatus?.mode}
+          onControl={() => setAppPage("control")}
           onSessionActiveChange={setGravitySessionActive}
           onBusyChange={setPageBusy}
        />

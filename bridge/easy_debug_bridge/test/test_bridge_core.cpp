@@ -243,6 +243,36 @@ int main() {
   {
     using namespace easy_debug_bridge;
     using namespace std::chrono_literals;
+    ControllerRegistrySnapshot gravity;
+    gravity.fresh = gravity.has_snapshot = true;
+    const char *jtc = "joint_trajectory_controller/JointTrajectoryController";
+    gravity.controllers = {
+      {"joint_state_broadcaster", "joint_state_broadcaster/JointStateBroadcaster", "active", {}},
+      {"gravity_id_arm_controller", jtc, "active", {}},
+      {"gravity_id_gripper_controller", jtc, "active", {"gripper_finger_left_joint/velocity", "gripper_finger_left_joint/position"}},
+      {"gravity_identification_controller", "microros_stm32h723_bridge/GravityIdentificationController", "active", {}}};
+    for (int j=1; j<=6; ++j) {
+      const auto name = "joint"+std::to_string(j);
+      gravity.controllers[1].claimed_interfaces.push_back(name+"/position");
+      gravity.controllers[1].claimed_interfaces.push_back(name+"/velocity");
+      gravity.controllers[3].claimed_interfaces.push_back(name+"/effort");
+    }
+    assert(gravity_id_group(gravity));
+    for (int fault=0; fault<9; ++fault) {
+      auto bad=gravity;
+      switch (fault) {
+        case 0: bad.fresh=false; break;
+        case 1: bad.failed=true; break;
+        case 2: bad.has_snapshot=false; break;
+        case 3: bad.controllers[0].state="inactive"; break;
+        case 4: bad.controllers[2].type_name="other"; break;
+        case 5: bad.controllers[1].claimed_interfaces.pop_back(); break;
+        case 6: bad.controllers[3].claimed_interfaces[5]="joint1/effort"; break;
+        case 7: bad.controllers[3].name="gravity_compensation_controller"; break;
+        case 8: bad.controllers.push_back({"joint4_calibration_controller","other","active",{}}); break;
+      }
+      assert(!gravity_id_group(bad));
+    }
     ControllerRegistryCore registry;
     ControllerRequestBudget budget;
     for (uint64_t owner = 1; owner <= 8; ++owner) {

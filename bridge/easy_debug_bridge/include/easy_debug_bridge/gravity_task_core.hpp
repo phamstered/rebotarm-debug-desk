@@ -13,7 +13,8 @@ class GravityTaskCore {
   struct Task {
     std::string id, phase{"accepted"}, result_phase, result_json;
     uint64_t owner{};
-    bool cancel_requested{}, result_received{}, disable_requested{};
+    bool cancel_requested{}, result_received{}, disable_requested{}, managed{};
+    std::string drive_identity;
     std::optional<uint32_t> disable_sequence;
     Clock::time_point disable_at{};
     Clock::time_point lease, result_at{}, settled_at{}, cancel_at{};
@@ -22,11 +23,13 @@ class GravityTaskCore {
   const std::optional<Task> &active() const { return task_; }
   bool busy() const { return task_.has_value(); }
   bool matches(const std::string &id) const { return task_ && task_->id == id; }
-  void start(uint64_t owner, const std::string &id, Clock::time_point now) {
+  void start(uint64_t owner, const std::string &id, Clock::time_point now,
+             const std::string &drive_identity = {}) {
     if (!valid_motion_command_id(id)) throw std::runtime_error("重力辨识 command_id 无效");
     if (busy()) throw std::runtime_error("已有重力辨识任务，需等待停止确认");
     if (history_.find(id)) throw std::runtime_error("重力辨识 command_id 已使用");
-    Task task; task.id=id;task.owner=owner;task.lease=now;task_=std::move(task);
+    Task task; task.id=id;task.owner=owner;task.lease=now;
+    task.managed=!drive_identity.empty();task.drive_identity=drive_identity;task_=std::move(task);
   }
   bool renew(uint64_t owner, const std::string &id, Clock::time_point now) {
     if (!matches(id) || task_->owner!=owner || task_->cancel_requested || task_->result_received) return false;
@@ -48,6 +51,10 @@ class GravityTaskCore {
   }
   void disabled_sent(uint32_t sequence, Clock::time_point now) {
     if (task_) {task_->disable_sequence=sequence;task_->disable_at=now;task_->settled_at={};}
+  }
+  bool send_managed_lease(Clock::time_point now) const {
+    return task_ && task_->managed && task_->phase=="executing" && !task_->cancel_requested &&
+      !task_->result_received && now >= task_->lease && now - task_->lease < std::chrono::seconds(5);
   }
   bool cancel_due(Clock::time_point now) {
     if (!task_ || task_->result_received) return false;
@@ -72,6 +79,8 @@ class GravityTaskCore {
   std::optional<Task> observe_stop(Clock::time_point now, int64_t status_stamp, int64_t joint_stamp,
                                   bool stopped_and_fresh, uint8_t mode=0, uint32_t sequence=0) {
     if (!task_ || !task_->result_received) return std::nullopt;
+    // Only a managed controller continues TRACK after a proven action result.
+    if (mode == 1 && !task_->managed) stopped_and_fresh=false;
     if (task_->disable_requested) stopped_and_fresh=stopped_and_fresh && mode==3 &&
       task_->disable_sequence && sequence>=*task_->disable_sequence && now>=task_->disable_at;
     if (!stopped_and_fresh) {task_->settled_at={};return std::nullopt;}

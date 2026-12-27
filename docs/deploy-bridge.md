@@ -8,6 +8,8 @@ Bridge 源码在仓库 `bridge/easy_debug_bridge`，依赖 ROS 2 Humble、Boost.
 
 适用于已有安装的 macOS 和 Jetson。两个组件从同一个 Git 提交构建。脚本只切换 Robot Console 和指定的 Bridge 进程，保留控制栈、JTC 参数、micro-ROS Agent、固件和其他工作区包。**不会自动失能、使能、解除 Hold、恢复控制会话或发起辨识。**
 
+**首次升级辨识模式前**，先在 Jetson 安装支持 `--identification=gravity|friction` 的[控制栈](https://phamstered.github.io/rebotarm-ros2-stack/trajectory-session)。配套更新脚本检查头文件及新进程 `hello.managed_gravity_supported:true`。仅升级 Bridge 或仅更新磁盘文件不能替换正在运行的控制器。若连接配置已关闭「连接时启动 host Bridge」，重连会复用已启动的进程。
+
 ### 下一次更新
 
 在 Mac 上进入项目目录，先预览。把 `jetson` 换成已经核对主机密钥、可以免交互登录的 SSH 别名。
@@ -33,11 +35,28 @@ Bridge 源码在仓库 `bridge/easy_debug_bridge`，依赖 ROS 2 Humble、Boost.
 ### 安装要求和验证
 
 - Mac 需要本项目的 [构建环境](./install)、可写的 `/Applications` 和已签名的 `Robot Console.app`。脚本校验应用标识、签名完整性、内置 Bridge 源码及构建 ID，并核对新进程路径和 PID。支持本机临时签名。
-- Jetson 使用 Ubuntu 22.04、ROS 2 Humble、Python 3.10、`~/Project/rebotarm-ros2-stack/install/setup.bash` 和 `~/easy_debug_bridge` 下的独立包 `--symlink-install` 布局。需要现有的重力 Action、可选大行程、自动方向和三档往返头文件（`REBOTARM_HAS_TRIPLE_FRICTION=1`）、JTC 测试依赖。仅适用于 ROS 域 0、`127.0.0.1:8765` 和标准的 `/stm32/joint_states`、`/stm32/joint_commands`、`/stm32/status`。自定义启动参数、其他端口或首次安装请使用分项部署。
+- Jetson 使用 Ubuntu 22.04、ROS 2 Humble、Python 3.10、`~/Project/rebotarm-ros2-stack/install/setup.bash` 和 `~/easy_debug_bridge` 下的独立包 `--symlink-install` 布局。需要重力 Action、受管重力接口 `managed_gravity.hpp`、可选大行程、自动方向和三档往返头文件（`REBOTARM_HAS_TRIPLE_FRICTION=1`）、JTC 测试依赖。仅适用于 ROS 域 0、`127.0.0.1:8765` 和标准的 `/stm32/joint_states`、`/stm32/joint_commands`、`/stm32/status`。自定义启动参数、其他端口或首次安装请使用分项部署。
 - 预检要求反馈新鲜且七轴失能已核验，没有租约、切换、错误、轨迹交接保持或已报告的忙碌任务。某些状态查询仅对指定任务 ID 有效，请先在原会话确认任务均已结束。任何客户端仍保持连接时禁止切换。
 - 两端按更新 ID 加锁后，先预装桌面。调用 `deploy:bridge` 使用的同一部署模块同步到独立工作区，低优先级、两路并行编译 Release，检查依赖并运行 8 项隔离测试，覆盖辨识、直接轨迹、JTC 接收时序和视觉核心。旧进程在准备期间继续使用原来的文件。若同名现场配置与仓库不一致，脚本停止并列出冲突路径。
 - 切换前再次检查 PID、启动时间、监听者、映像、硬件启动标识、控制代次和序列号。只向已核对的进程句柄发出退出请求，逐项交换该包的源码、运行时构建产物和安装目录。保留额外的现场源文件。新编译的测试与 CMake 缓存留在候选工作区，生产 `build/easy_debug_bridge` 仅保留安装所需的文件。要在生产路径重新执行 CTest 须先重新构建。
 - 只有 ROS 包路径、运行二进制、监听地址、`hello` 版本、辨识和轨迹能力及连续七轴反馈都匹配，才启动新桌面。确认输出「完成」后手动重连。重连不会恢复运动许可。可从摩擦力辨识页导入之前保存的样本进行只读复算。
+
+### 在隔离环境验证两个辨识预设
+
+`scripts/smoke-managed-identification.py` 用真实 Bridge、受管 JTC、模拟 MCU 和控制栈的 `smoke_gravity_controller.py` 夹具验证任务。仅在 `--network none`、不透传硬件和主机 DDS 的独立 Linux 容器运行，检查只有回环接口启用，固定使用本机域 209。此测试不在现场更新脚本内执行。
+
+加载 Humble 和已编译的配套控制栈、Bridge 两个 overlay。控制栈须包含 `microros_stm32h723_bridge` 和 `rebotarm_moveit_config`。从桌面仓库根目录运行，`STACK` 指向匹配控制栈的源码根目录。
+
+```bash
+export ROS_LOCALHOST_ONLY=1 ROS_DOMAIN_ID=209
+export FASTRTPS_DEFAULT_PROFILES_FILE="$STACK/src/joint_state_relay/config/fastdds_udp.xml"
+export PYTHONPATH="$STACK/src/plugin/microros_stm32h723_bridge/test:$PYTHONPATH"
+python3 scripts/smoke-managed-identification.py --full
+python3 scripts/smoke-managed-identification.py --wide
+python3 scripts/smoke-managed-identification.py --preset friction
+```
+
+重力用例先中止再执行 12 个姿态，核验 J2–J5 合成比例和偏置、夹爪保持及终态。摩擦用例启动模型服务，验证错误模式被拒绝并完成 J1 三档往返。退出前检查是否误触保持，模拟失能后再卸载。该测试不覆盖实际接线、负载或运动安全。
 
 ### 失败与恢复
 

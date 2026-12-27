@@ -17,10 +17,11 @@ describe("arm mode workflow", () => {
       mode:"trajectory",supportConfirmed:true,trajectoryDrive:{mode:"POS_VEL",speedLimit:.2},
     }));
   });
-  it("shows planner startup only for Trajectory and independent MoveIt calls", () => {
+  it("shows MoveIt for regular trajectories, friction model discovery and independent planner calls", () => {
     expect(workflowSteps("trajectory").map((s) => s.id)).toContain("planner");
+    expect(workflowSteps("friction-id").map((s) => s.id)).toContain("planner");
     expect(workflowSteps("moveit").map((s) => s.id)).toEqual(["prepare", "planner", "ready"]);
-    for (const mode of ["teleop", "vla", "stop", "disable-stop"]) {
+    for (const mode of ["teleop", "vla", "gravity-id", "stop", "disable-stop"]) {
       expect(workflowSteps(mode).map((s) => s.id)).not.toContain("planner");
     }
   });

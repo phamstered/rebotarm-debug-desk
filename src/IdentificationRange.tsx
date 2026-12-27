@@ -14,11 +14,12 @@ type Inputs = {
   locked?: boolean;
   running: boolean;
   blocked: boolean;
+  standardBlocked?: boolean;
   disarm(): void;
 };
 
 export function useIdentificationRange({
-  urdf, positions, latestStationaryPositions, axis, connected, supported, velocity, inMotion, locked, running, blocked, disarm,
+  urdf, positions, latestStationaryPositions, axis, connected, supported, velocity, inMotion, locked, running, blocked, standardBlocked, disarm,
 }: Inputs) {
   const [wide, setWide] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -36,7 +37,7 @@ export function useIdentificationRange({
     (inMotion ? "请等待六轴停稳，速度绝对值均须 ≤ 0.02 rad/s" : "") ||
     (axis === undefined && !speedValid ? "大行程换姿速度须在 0.001–0.15 rad/s 范围内" : "") : "";
   const shown = running ? submitted : plan;
-  const ready = !blocked && !running && !issue;
+  const ready = !blocked && !running && !issue && (wide || !standardBlocked);
 
   function clear() {
     setConfirmed(false);

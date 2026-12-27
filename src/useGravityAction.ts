@@ -176,7 +176,7 @@ export function useGravityAction(bridge: BridgeClient, connected: boolean, start
     return () => { active = false; ++version.current; unsubscribe(); };
   }, [bridge, connected, connectionKey]);
 
-  async function start(form: GravityIdGoalForm, widePreview?: string) {
+  async function start(form: GravityIdGoalForm, widePreview?: string, managedStart?: string) {
     const task = current.current;
     if (startBlocked || !armedRef.current || !actions(task, connected, connectionKey).available) return;
     const id = crypto.randomUUID();
@@ -190,8 +190,10 @@ export function useGravityAction(bridge: BridgeClient, connected: boolean, start
     const turn = ++version.current;
     replace({ status: "submitting", id, connectionKey, requestId: built.payload.request_id, mask: form.jointMask });
     try {
-      const reply = await bridge.request(widePreview === undefined ? built.payload : {
-        ...built.payload, range_confirmation: "URDF_90", range_preview: widePreview,
+      const reply = await bridge.request({
+        ...built.payload,
+        ...(widePreview === undefined ? {} : { range_confirmation: "URDF_90", range_preview: widePreview }),
+        ...(managedStart === undefined ? {} : { gravity_route: "managed_mit_v1" as const, managed_start_urad: managedStart }),
       });
       if (current.current.id !== id || current.current.status === "offline" || current.current.connectionKey !== connectionKey) return;
       if (reply.op === "gravity_id_send_goal_ack" && reply.command_id === id && reply.accepted === false &&

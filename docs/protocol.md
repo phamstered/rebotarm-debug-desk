@@ -259,15 +259,19 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 - `refresh:true` 为强制核验：只能由本请求进入之后才发起的 ROS 查询完成，不能用旧缓存或预先在途的响应证明刷新成功。多个等待者合并后续请求；既有请求先结束或超时，再进行新查询，显式强制查询可跳过成功后的轮询间隔，失败退避仍有效。每个等待者最长 5 秒，全局最多 64 个、每连接最多 8 个；断开清理该连接等待者。
 - 桌面每秒读取缓存；手动刷新和 Controller 切换前后使用强制核验。切换后先排空操作期间发起的界面查询，再请求新的核验，避免用切换前的状态确认结果。Controller 类型、active/interface、硬件、时钟、反馈及运动门禁继续独立校验。
 
-### GravityIdentification（`/StartGravityID`）
+### GravityIdentification
 
-Bridge 通过 `rclcpp_action` 调用 Jetson 的 `/StartGravityID`。先更新 ROS 2 控制栈并在加载了对应 overlay 的环境中构建 Bridge。缺少 Action 头或找不到服务器时返回错误。使用 `stm32h723_arm.launch.py state_only:=true` 和 `gravity_identification.launch.py`，保持指令通道独占。Desk 不会自动启动节点或切换驱动。自动执行仅在原生桌面开放，任务依赖原生会话续租。
+`hello.gravity_task_supported` 表示支持既有重力任务生命周期。`hello.managed_gravity_supported:true` 另外要求兼容模式、配套 Action 和 `managed_gravity.hpp`、大行程与直接轨迹支持、Controller 查询能力和标准 `/stm32` 话题。它描述构建能力。运行中的控制器组合由 `controllers_info` 和 `position_motion_observe.trajectory_drive` 独立核验。自动执行仅在原生桌面开放，依赖原生会话续租。
 
-当前桌面默认提交以下目标。每次启动均需重新进行安全确认。更改参数、切换页面或失去连接后撤销确认。
+#### 受管重力辨识
+
+受管会话的桌面请求示例如下。起点只用于一致性复核。每次启动均需重新进行安全确认。更改参数、切换页面或失去连接后撤销确认。
 
 ```json
 {
   "op": "gravity_id_send_goal",
+  "gravity_route": "managed_mit_v1",
+  "managed_start_urad": "0,-700000,-800000,0,0,0",
   "command_id": "goal-uuid",
   "request_id": "request-uuid",
   "confirmation": "ARMED",
@@ -286,8 +290,18 @@ Bridge 通过 `rclcpp_action` 调用 Jetson 的 `/StartGravityID`。先更新 RO
 }
 ```
 
+- 两个受管字段必须同时出现。`managed_start_urad` 是按 J1–J6 排列的 6 个十进制 int32 微弧度值，用逗号分隔，禁止空格、前导零、加号或负零。任一轴起点变化超过 0.003 rad 须重新确认。`mode=0`、`joint_mask=1..63`，禁止自定义姿态。锁定夹爪，禁止写 YAML 和热加载，路径为空。只有拟合轴受到掩码筛选，六轴均可运动。
+- 受管速度 0.001–0.15 rad/s，静稳时间大于 0 且至多 60 s，单姿采样 0.1–60 s，至少 5 个独立样本。前馈上限大于 0 且至多 28 N·m，实际仍逐轴限幅。`command_timeout_ms` 为正数，受管控制器核验关节反馈年龄时最多取 250 ms。大行程还需 `range_confirmation:"URDF_90"` 和六组 `range_preview`。
+- 只允许 `identification="gravity"` 的七轴受管 MIT 会话。Bridge 核验专用控制器组合、关节接口、正常命令与失能订阅者后，向 `/gravity_identification_controller/identify` 发送原有 Action 类型。小行程转换为 ROS `mode=4`、`pose_set_id=["STANDARD_12_V1",managed_start_urad]`。大行程转换为 `mode=5`、`pose_set_id=[range_preview,managed_start_urad]`。控制器按本地模型生成目标。服务缺失或能力不符时拒绝，禁止回退到旧节点。
+- ROS 接受目标后，Bridge 在 50 ms 定时器内向 `/gravity_identification_controller/lease` 发布含 Goal UUID 和当前时间戳的 `action_msgs/msg/GoalInfo`。首个有效租约须在 3 s 内到达，此后超过 1 s 未续约会中止。取消或原连接租约过期停止续约。Controller 仅取消本任务对应的 JTC 目标，等待其终态，取消后 2 s 未确认时请求锁存保持。
+- 反馈及结果沿用下文格式。成功仅表示完成拟合与停稳核验，`yaml_path` 为空，不代表参数已生效。
+
+#### 旧版独占重力辨识
+
+旧版请求省略 `gravity_route`、`managed_start_urad`，只允许走 `/StartGravityID`。不得与受管会话并用。按[重力任务操作说明](./gravity-identification)启动 `state_only:=true` 和独立 Action，核对整组指令通道独占。
+
 - 大行程另需上述两个行程字段，显式指定 `mode=0`、非零的六位拟合掩码、`max_velocity_rad_s`（0.001–0.15）、`write_yaml` 与 `hot_reload`。禁止 WebSocket 传非空姿态集。只有 Bridge 可以将通过检查的大行程请求转换为 ROS Action `mode=2`、`pose_set_id=["URDF_90", range_preview]`。控制栈保留原重力软限位并预检换姿力矩。
-- 小行程且前馈上限超过 10 N·m 时，Bridge 使用 ROS Action `mode=3` 和空姿态集。沿用小行程姿态，新版节点核验扩展前馈请求，旧节点会拒绝未知模式。WebSocket 不能直接指定 ROS 模式 2 或 3。
+- 小行程且前馈上限超过 10 N·m 时，Bridge 使用 ROS Action `mode=3` 和空姿态集。沿用小行程姿态，新版节点核验扩展前馈请求，旧节点会拒绝未知模式。WebSocket 不能直接指定 ROS 模式 2 至 5。
 - WebSocket 只支持 `mode=0`（FULL_ARM），拒绝 `mode=1`（PAYLOAD）。默认 12 个姿态，不做避障规划。`joint_mask` **仅选拟合轴，全部六轴都可能运动**。默认选 J2–J5（`0x1E`）。常用模型的 J1、J6 重力变化通常不足。Desk 禁止空选。小行程旧客户端省略掩码或传零时 Bridge 仍按 `0x3F` 处理。
 - 配套节点在运动前根据模型核验所选轴的可观测性。要求三路新鲜的 JointState、HardwareStatus 和 MotorControlStatus，六轴静稳、七轴 MIT 均已核验、无 V2 所有者和租约，命令有订阅者。起始时 HardwareStatus 与 MotorControlStatus 必须同为 DISABLE，最后接纳序号一致且非零，驱动回读须为 `disabled_verified=true` 且 `enabled_joint_mask=0`。节点接续已接纳序号，首个 HOLD 经回读确认后才进入 TRACK。掩码和 V2 通道不能同时控制。若启用 `lock_gripper`，配套节点保持启动时的夹爪原始位置。关闭该项只将夹爪控制字段清零，七轴命令仍可能使能夹爪。旧版节点可能给出 0 rad 目标。
 - Desk 提交的数值必须为有限正数，静稳与单姿态采样时长各不超过 60 秒，前馈上限默认 10 N·m、最大 28 N·m，超过 10 的输入须在转换为 ROS float32 后仍高于 10（J1–J3 编码 28，J4–J6 编码 10）。实际前馈还受节点配置及 MIT 命令上限 24.3 / 6.3 N·m 约束，换姿速度不低于 0.001 rad/s。静置采样仍用 TRACK、零目标速度与重力前馈。`command_timeout_ms` 只传给主机端，不能改写固件约 100 ms 的保护 HOLD 和约 500 ms 的故障 11 超时。
@@ -966,7 +980,7 @@ hello.gravity_task_supported=true 表示支持本节协议。开始和取消必�
 
 gravity_id_heartbeat 带 command_id，仅原 WebSocket 所属者可续租；响应 gravity_id_heartbeat_ack.renewed。5 秒无有效续租或连接退出请求取消；普通 gravity_id_status / gravity_id_task_status 查询不续租。原生 Rust 每 500 ms 为仍存活的所属页面续租，所属页面退出/失联则按编号取消。页面不能直接调用原生心跳。无能力标志的 Bridge 拒绝原生重力辨识执行。
 
-反馈、状态、结果都带 command_id。数值反馈 phase 不表示执行终态。Action 返回之后为 status=awaiting_stop，仍持锁；等待结果之后的 HardwareStatus（HOLD 或 DISABLE）及 joint1–joint6 的有限位置、速度 ≤0.02 rad/s，原生接收龄 <500 ms、源时刻距 ROS 当前时刻 <1 秒，两路源时间均推进，连续满足 200 ms 且距 Action 返回至少 300 ms，才发送 gravity_id_result。该事件 terminal=true，task_phase 为 succeeded/failed/canceled。明确未受理的拒绝可以立即返回失败终态。反馈不完整、过期、倒退或 Action 结果未知时不释放。HOLD 是维持输出，不等于 DISABLE。若仍有控制权，配套节点在 Action 结束后仅继续发送约 200 ms 的零前馈 HOLD。需事先安排安全交接或显式 DISABLE。若仍处于非 DISABLE 且停止续发合法命令，固件会在超时后锁存故障 11。
+反馈、状态、结果都带 command_id。数值反馈 phase 不表示执行终态。Action 返回之后为 status=awaiting_stop，仍持锁；等待结果之后的 HardwareStatus（HOLD 或 DISABLE，受管重力另接受同一已核验驱动身份的健康 TRACK）及 joint1–joint6 的有限位置、速度 ≤0.02 rad/s，原生接收龄 <500 ms、源时刻距 ROS 当前时刻 <1 秒，两路源时间均推进，连续满足 200 ms 且距 Action 返回至少 300 ms，才发送 gravity_id_result。该事件 terminal=true，task_phase 为 succeeded/failed/canceled。明确未受理的拒绝可以立即返回失败终态。反馈不完整、过期、倒退或 Action 结果未知时不释放。HOLD 是维持输出，不等于 DISABLE。受管正常结束后保持当前位置。旧版独占节点若仍有控制权，在 Action 结束后仅继续发送约 200 ms 的零前馈 HOLD。需事先安排安全交接或显式 DISABLE。若仍处于非 DISABLE 且停止续发合法命令，固件会在超时后锁存故障 11。
 
 gravity_id_task_status 按 command_id 返回 known、terminal、status 和完整 result；未知编号不代表任务结束。最多保留 256 项 / 2 MiB，每项最多 256 KiB；Bridge 重启或淘汰后返回未知。恢复必须核验原连接、任务编号及完整匹配终态。切换到其他机器人时保留未确认任务，不向新连接发送原任务的查询或取消。前端忽略旧编号、早到的 DONE/FAILED 反馈及晚到 ACK，不让它们解除当前任务占用。运行环境须使用声明相应能力的 Bridge，部署验证见多窗口实现记录。
 
@@ -1121,7 +1135,7 @@ Bridge 保留互斥，先发布 DISABLE 并等待源时间、序列号推进，�
 
 `position_motion_info`（含只读 `position_motion_observe`）增加 `trajectory_drive`：
 `discovered/fresh/managed/ready/active/motion_inhibited/hold_for_switch` 布尔值、
-`drive_mode`（`MIT` / `POS_VEL` / `unknown`）、`message`；有效快照还包含
+`drive_mode`（`MIT` / `POS_VEL` / `unknown`）、`identification`（`none` / `gravity` / `friction`，旧版本省略按 `none` 处理）及 `message`。有效快照还包含
 `joint_mask`、`motor_speed_limit`（电机 rad/s）、`boot_id/source_id`（十进制字符串）、
 `control_epoch/lease_id` 和 `age_ms`。`ready` 只是驱动准入，不能代替整条运动链的 `available`。
 
@@ -1149,16 +1163,20 @@ MoveIt 执行 Action 已返回失败时，保持造成的运动准入拒绝不�
 
 只有已确认支撑的 `mode="force-exit"` 允许传入 `trajectory_shutdown.py --recover-reset`。该选项仅用于新固件已连续证明全局关闭、旧非零启动标识不同且插件已禁止运动并报告未就绪的恢复。旧常驻驱动的 `hold_for_switch=true` 还要求未配置或未激活的硬件、已禁止运动的旧会话、匹配驱动类型的首次应答和稳定的非零发布序列。在线切换的写服务在 HOLD 和 DISABLE 前都要复核进程启动时间、受管 launch、域和节点唯一性。缺失验证脚本将拒绝在线切换。
 
+桌面原生 `start_arm_mode` 新增 `mode="gravity-id"` 与 `mode="friction-id"`。两个预设均须传 `supportConfirmed=true` 和 `trajectoryDrive:{mode:"MIT",speedLimit:0.2}`。远端通过 `--identification=gravity` 或 `--identification=friction` 启动并在回执增加 `identification`。该值与驱动读回、启动预设及 Controller 组必须匹配。进入或退出辨识模式均使用完整重建。普通控制器切换不会隐式对辨识会话发送 RETURN。重力预设使用专用 JTC 和重力辨识控制器。摩擦预设复用普通受管 MIT 轨迹与补偿，并启动或复用 MoveIt 提供模型。
+
 桌面原生 `start_arm_mode` 在 `mode="trajectory"` 时接受可选
 `trajectoryDrive:{mode:"MIT"|"POS_VEL",speedLimit:number}`，并要求 `supportConfirmed=true`。
-未知字段、非有限/非正速度、其他模式携带此选项会被拒绝。省略选项保持旧调用兼容；页面新入口发送显式选项。
+未知字段、非有限或非正速度、上述三种模式之外携带此选项均会被拒绝。仅普通 trajectory 可省略该选项以兼容旧调用。
 远端单次任务日志以 `ROBOT_CONSOLE_TRAJECTORY_RECEIPT=` 保存 `kind="trajectory_drive",schema_version=1`
 及上述模式身份字段；回执只表示远端步骤完成，原生还要核对同一连接中新鲜驱动读回和 active Controller 集合。
 该回执纳入原有任务编号与命令摘要绑定，重连/恢复仅查询，不重新执行切换。
 
 支持常驻切换的插件在 `trajectory_drive_status` 运行时快照中追加 `resident_switch=true`、`launch_drive_mode` 和布尔值 `prepared`。`launch_drive_mode` 对应进程启动时的预设，`drive_mode` 对应当前驱动配置。准备完成但尚未激活时 `prepared=true`，不得授权运动。旧版插件省略新增字段，要求启动与运行模式一致。
 
-桌面固定 SSH 任务中，`prepare` 只在受管会话更换预设且关节组相同时传递常驻切换凭据。准备时先验证 `~/.cache/robot-console/arm-trajectory.pid` 对应 launch 的直接父进程及本工作区原始启动命令。写服务发现不提交指令，HOLD 和 DISABLE 仍分别只请求一次。它将 Manager 和 launch 的 PID、启动时刻绑定到本次停稳后前进的 DISABLE 序号以及同一 STM32 启动标识与控制代次。通过进程核验后，任务以 `--manager-pid`、`--drive`、`--speed`、`--gripper`、`--boot-id`、`--control-epoch`、`--disable-sequence` 和 `--support-confirmed` 调用一次 `trajectory_switch.py`，限时 75 秒。凭据缺失、脚本不匹配、执行异常或超时均不自动重发。此路径不新增 WebView、Bridge 或 STM32 消息。
+切入或切出辨识预设时，`prepare` 在发现两项写服务和唯一节点后，使用本次切换进程的 ROS 节点读取 `trajectory_drive_status`。发现及首次双向通信共用 5 秒期限。只有白名单内的状态查询可在丢失响应时重读一次。回读过期、驱动未就绪或身份不符时，切换在 HOLD 前中止。回读成功后仍需获取新鲜固件和驱动状态。HOLD 和 DISABLE 各自的回执期限仍为 500 ms，均禁止重发。
+
+桌面固定 SSH 任务中，`prepare` 只在普通受管轨迹会话切换 MIT 与 POS_VEL 且关节组相同时传递常驻切换凭据。准备时先验证 `~/.cache/robot-console/arm-trajectory.pid` 对应 launch 的直接父进程及本工作区原始启动命令。写服务发现不提交指令，HOLD 和 DISABLE 仍分别只请求一次。它将 Manager 和 launch 的 PID、启动时刻绑定到本次停稳后前进的 DISABLE 序号以及同一 STM32 启动标识与控制代次。通过进程核验后，任务以 `--manager-pid`、`--drive`、`--speed`、`--gripper`、`--boot-id`、`--control-epoch`、`--disable-sequence` 和 `--support-confirmed` 调用一次 `trajectory_switch.py`，限时 75 秒。凭据缺失、脚本不匹配、执行异常或超时均不自动重发。此路径不新增 WebView、Bridge 或 STM32 消息。
 
 ### Controller 接口读回与桌面刷新
 
