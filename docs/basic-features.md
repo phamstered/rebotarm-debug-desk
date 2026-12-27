@@ -38,6 +38,10 @@ macOS 本机安装使用 `npm run install:mac`：先编译 release 版，再将
 
 Motor 的 POS_VEL「执行目标并保持」由 Bridge 在 ROS 侧每 20 ms 续发已确认的目标，到位后继续保持该目标。安装版原生也每 20 ms 向 Bridge 续发当前目标，页面每 50 ms 确认一次以维持操作权限，短暂页面/SSH 调度抖动不再直接造成固件 100 ms 续帧租约失效。本机续帧不会延长客户端权限：250 ms 客户端指令超时、离开页面、断开、显式停止或反馈/故障校验失败仍撤销续发并请求 DISABLE。不会自动恢复失效租约或故障后的运动。
 
+## 配套替换桌面与 Bridge
+
+在 Mac 上运行 `./scripts/update-latest.command --host jetson --dry-run`，可预览最新合并版本、连接和设备状态。按[配套更新步骤](./deploy-bridge#paired-update)保存样本并退出应用后，去掉 `--dry-run` 一次更新两端。已有安装、反馈新鲜、七轴确认失能、任务和连接空闲是切换前提。脚本先在独立位置构建和测试，切换后验证运行中的版本及七轴反馈，再打开应用。现场配置冲突、设备身份改变或并发更新会阻止替换。不会自动运动或修改 JTC。
+
 ## 0. Jetson Bridge 部署脚本
 
 - `npm run deploy:bridge`（`scripts/deploy-bridge.mjs`）用于把本地 `bridge/easy_debug_bridge` 同步到 Jetson colcon 工作区、执行 `colcon build`，并校验安装二进制与 `127.0.0.1:8765` 监听状态。

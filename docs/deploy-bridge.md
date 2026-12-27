@@ -4,6 +4,49 @@ Bridge 源码在仓库 `bridge/easy_debug_bridge`，依赖 ROS 2 Humble、Boost.
 
 可靠预览的逐帧认证使用 OpenSSL 3。Ubuntu 22.04 构建环境需安装 `libssl-dev`，启用选配 QUIC 时还需要 [MsQuic SDK 与 Zstd](./quic)。
 
+## 一次替换桌面和 Bridge {#paired-update}
+
+适用于已有安装的 macOS 和 Jetson。两个组件从同一个 Git 提交构建。脚本只切换 Robot Console 和指定的 Bridge 进程，保留控制栈、JTC 参数、micro-ROS Agent、固件和其他工作区包。**不会自动失能、使能、解除 Hold、恢复控制会话或发起辨识。**
+
+### 下一次更新
+
+在 Mac 上进入项目目录，先预览。把 `jetson` 换成已经核对主机密钥、可以免交互登录的 SSH 别名。
+
+```bash
+./scripts/update-latest.command --host jetson --dry-run
+```
+
+预览读取当前版本、进程、端口、连接数、任务状态与七轴反馈，并比较远端源码。没有编译、远端写入或进程切换。文件时间戳不同也会出现在比较结果中。看到「暂不可切换」时先核对原因。
+
+1. 导出仍需保留的样本，结束所有控制、标定、录制和采集任务。提前确认现场有可靠支撑及可用急停。由现场人员按设备既有安全流程确认七轴均已失能。
+2. 保留 Bridge 进程，断开全部客户端并退出 Robot Console。整个更新期间不要连接或操作设备。脚本检查已有的七轴状态、端口连接及可观测任务，无法代替现场确认。
+3. 在 Mac 上执行一次更新。
+
+```bash
+./scripts/update-latest.command --host jetson
+```
+
+启动器从项目的 GitHub `origin/main` 获取最新合并提交，在独立临时工作区运行 `npm ci` 和更新脚本。原目录的分支、未提交改动和依赖保持不动。也可将启动器单独复制到自己可执行的目录。独立副本默认使用 `$HOME/Project/easy_debug`，可用 `REBOTARM_DESK_REPO` 指定仓库。主机按 `--host`、`BRIDGE_DEPLOY_HOST`、`jetson` 顺序选择。
+
+如需严格使用当前提交，在安装过依赖的干净工作区运行 `npm run update:all -- --host jetson`。可追加 `--dry-run`。此入口不会拉取其他版本。
+
+### 安装要求和验证
+
+- Mac 需要本项目的 [构建环境](./install)、可写的 `/Applications` 和已签名的 `Robot Console.app`。脚本校验应用标识、签名完整性、内置 Bridge 源码及构建 ID，并核对新进程路径和 PID。支持本机临时签名。
+- Jetson 使用 Ubuntu 22.04、ROS 2 Humble、Python 3.10、`~/Project/rebotarm-ros2-stack/install/setup.bash` 和 `~/easy_debug_bridge` 下的独立包 `--symlink-install` 布局。需要现有的重力 Action、可选大行程和自动方向头文件、JTC 测试依赖。仅适用于 ROS 域 0、`127.0.0.1:8765` 和标准的 `/stm32/joint_states`、`/stm32/joint_commands`、`/stm32/status`。自定义启动参数、其他端口或首次安装请使用分项部署。
+- 预检要求反馈新鲜且七轴失能已核验，没有租约、切换、错误、轨迹交接保持或已报告的忙碌任务。某些状态查询仅对指定任务 ID 有效，请先在原会话确认任务均已结束。任何客户端仍保持连接时禁止切换。
+- 两端按更新 ID 加锁后，先预装桌面。调用 `deploy:bridge` 使用的同一部署模块同步到独立工作区，低优先级、两路并行编译 Release，检查依赖并运行 8 项隔离测试，覆盖辨识、直接轨迹、JTC 接收时序和视觉核心。旧进程在准备期间继续使用原来的文件。若同名现场配置与仓库不一致，脚本停止并列出冲突路径。
+- 切换前再次检查 PID、启动时间、监听者、映像、硬件启动标识、控制代次和序列号。只向已核对的进程句柄发出退出请求，逐项交换该包的源码、运行时构建产物和安装目录。保留额外的现场源文件。新编译的测试与 CMake 缓存留在候选工作区，生产 `build/easy_debug_bridge` 仅保留安装所需的文件。要在生产路径重新执行 CTest 须先重新构建。
+- 只有 ROS 包路径、运行二进制、监听地址、`hello` 版本、辨识和轨迹能力及连续七轴反馈都匹配，才启动新桌面。确认输出「完成」后手动重连。重连不会恢复运动许可。可从摩擦力辨识页导入之前保存的样本进行只读复算。
+
+### 失败与恢复
+
+终端打印阶段、更新 ID 和备份位置。收到中断时，脚本在替换前的检查点取消。若已进入交接，优先核对结果。切换前失败不会停止原 Bridge。切换中若新进程退出或版本核验失败，在确认仍无客户端和控制占用、进程身份可核实时，脚本自动恢复旧版，重新核验反馈后恢复桌面文件。若仅新应用启动失败，两端的新版文件均保留，核对日志后可重新打开应用。
+
+- Mac 上一版保存在 `/Applications/.robot-console-releases/<ID>/previous.app`。
+- Jetson 对应目录为 `~/easy_debug_bridge/.console-releases/<ID>/`。成功后 `swap/` 保留原来的三个包目录，`candidate/` 留存编译工作区。用 `before.json`、`target.json`、`receipt.json` 核对版本、映像和最终状态。检查 `ctest.log`、`bridge.log` 和 `restore.log` 定位失败。自动回退后 `swap/` 保存的是本次未启用的版本。
+- 遇到 SSH 中断、其他进程接管或切换后出现新会话时，若无法确认结果，保留两端文件和锁。先停止后续更新，检查现场与对应 ID 的回执，用 `--dry-run` 复核实际 PID 和版本。不要直接删锁、覆盖运行目录或批量杀进程。若确认未切换或已回退，可在验证没有更新进程、两端版本一致且设备空闲后清理对应的遗留锁，再运行更新。锁位于 Mac 的 `/Applications/.robot-console-update-lock` 和 Jetson 的 `~/easy_debug_bridge/.console-update-lock`。
+
 ## 在应用内升级
 
 版本不匹配时，点击「升级」会按当前 SSH Profile 调用 `deploy_bridge`，同步、构建并重启 Bridge（`--restart`）。升级不会烧录 STM32，也不会同步 ros2-stack。Mac 需有 Node.js、`ssh` 和 `rsync`。
