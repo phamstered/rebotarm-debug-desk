@@ -190,6 +190,7 @@ describe("identification operation transitions", () => {
     expect(confirmation()).not.toBeChecked();
     expect(status()).toHaveTextContent("只读采样中");
     expect(screen.queryByRole("img", { name: "实测点和拟合直线" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "分速率实测力矩" })).toBeNull();
     expect(button("导出参数报告")).toBeDisabled();
     sample(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(150); });
@@ -214,6 +215,7 @@ describe("identification operation transitions", () => {
     click("停止采样并拟合");
     expect(status()).toHaveTextContent("未收到新样本");
     expect(screen.getByRole("heading", { name: /上一次逐轴结果.*6 \/ 6/ })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "上一次 · J2 · 库仑与黏性摩擦" })).toBeVisible();
     expect(button("导出样本")).toBeEnabled();
   });
 
@@ -650,6 +652,8 @@ it("separates measured pairing, a weak viscous term and the frame cap on an offl
   const stats = screen.getByRole("group", { name: "实测配对统计" });
   expect(stats).toHaveTextContent(/时间窗复核.*正向 \d+ 帧.*反向 \d+ 帧.*初配 \d+ 对.*保留 \d+ 对/);
   expect(stats).toHaveTextContent("请勿直接用于补偿");
+  expect(screen.getByRole("group", { name: "分速率实测力矩" })).toBeVisible();
+  expect(screen.getByRole("img", { name: "实测点和拟合直线" }).querySelector("line")).not.toBeNull();
   expect(screen.getByRole("status")).toHaveTextContent(/J1 · \d+ 对 · 黏性待复核/);
   expect(screen.getByText(/上限 8,?000/)).toBeVisible();
   expect(button("导出样本")).toBeEnabled();
@@ -657,5 +661,38 @@ it("separates measured pairing, a weak viscous term and the frame cap on an offl
   click("J2");
   expect(screen.getByText("未形成有效配对")).toBeVisible();
   expect(screen.getByRole("status")).toHaveTextContent("J2 · 0 对");
+  expect(screen.queryByRole("group", { name: "分速率实测力矩" })).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("exposes measured torque on the sampled axis without authorizing a rejected model or motion", async () => {
+  const { bridge, request } = fixture();
+  render(<GravityIdentificationPage bridge={bridge} connected={false} />);
+  click("摩擦力辨识");
+  const rows = [.078, -.078, .153, -.153].flatMap((speed, pass) =>
+    Array.from({ length: 51 }, (_, i) => ({
+      timeS: (51 * pass + i) / 50,
+      position: [speed * (i - 25) / 50, 0, 0, 0, 0, 0],
+      velocity: [speed, 0, 0, 0, 0, 0],
+      effort: [2 + Math.sign(speed) * (pass < 2 ? 1.3785 : 1.3398), 0, 0, 0, 0, 0],
+    })));
+  const f = { name: "J1.json", size: 100, text: async () => encodeSamples(rows) };
+  fireEvent.change(screen.getByLabelText("样本文件"), { target: { files: [f] } });
+  const other = await screen.findByRole("button", { name: "查看 J1 的实测配对" });
+  expect(button("J2")).toHaveAttribute("aria-pressed", "true");
+  fireEvent.click(other);
+  const bands = screen.getByRole("group", { name: "分速率实测力矩" });
+  expect(bands).toHaveTextContent(/0.0780 rad\/s.*1.3785 N·m.*0.1530 rad\/s.*1.3398 N·m/);
+  expect(screen.getByRole("status")).toHaveTextContent(/J1 · \d+ 对 · 模型不适用/);
+  expect(screen.getByRole("group", { name: "实测配对统计" })).toHaveTextContent(/未生成参数.*阻力随速率升高而下降/);
+  const plot = screen.getByRole("img", { name: "实测配对点" });
+  expect(plot.querySelectorAll("circle").length).toBeGreaterThan(6);
+  expect(plot.querySelector("line")).toBeNull();
+  expect(screen.queryByText("━ 拟合")).toBeNull();
+  expect(button("导出参数报告")).toBeDisabled();
+  expect(button("导出样本")).toBeEnabled();
+  expect(button("启动 J1 自动往返")).toBeDisabled();
+  click("清空");
+  expect(screen.queryByRole("group", { name: "分速率实测力矩" })).toBeNull();
   expect(request).not.toHaveBeenCalled();
 });

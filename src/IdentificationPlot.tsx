@@ -9,14 +9,15 @@ export function IdentificationPlot({ fit, kind }: { fit?: JointFit; kind: Identi
   const xValues = fit.points.map(p => p.x);
   const yValues = fit.points.map(p => p.y);
   const min = Math.min(...xValues), max = Math.max(...xValues);
-  const line = fit.slope !== undefined && fit.intercept !== undefined
+  const line = !fit.error && fit.slope !== undefined && fit.intercept !== undefined
     ? [min * fit.slope + fit.intercept, max * fit.slope + fit.intercept] : [];
   const bottom = Math.min(...yValues, ...line), top = Math.max(...yValues, ...line);
   const x = (v: number) => 64 + (max === min ? 192 : (v - min) * 384 / (max - min));
   const y = (v: number) => 182 - (top === bottom ? 74 : (v - bottom) * 148 / (top - bottom));
   const ticks = [0, .25, .5, .75, 1];
   const sampled = fit.points.filter((_, i) => i % Math.ceil(fit.points.length / 800) === 0);
-  return <svg className="id-plot" viewBox="0 0 480 236" role="img" aria-label="实测点和拟合直线">
+  const label = line.length ? "实测点和拟合直线" : kind === "gravity" ? "静稳姿态实测点" : "实测配对点";
+  return <svg className="id-plot" viewBox="0 0 480 236" role="img" aria-label={label}>
     <text x="12" y="15">{kind === "gravity" ? "实测力矩" : "正反向力矩半差"} (N·m)</text>
     {ticks.map(t => <g key={t}>
       <path d={`M54 ${182 - 148 * t}H458 M${64 + 384 * t} 25V191`} stroke="#213743" />

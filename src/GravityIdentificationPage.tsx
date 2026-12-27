@@ -8,7 +8,7 @@ import { IdentificationPlot } from "./IdentificationPlot";
 import { NativePageActions } from "./NativePageActions";
 import { operationFailureSummary, useTerminalMessage } from "./terminalLogLogic";
 import { buildGravityModel } from "./identificationGravityLogic";
-import { fitIdentification, weakViscousSignal, type JointFit } from "./identificationFitLogic";
+import { fitIdentification, frictionMeasurements, weakViscousSignal, type JointFit } from "./identificationFitLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
 import { nativeDesktop } from "./nativeWorkspaceLogic";
 import {
@@ -44,13 +44,28 @@ const fileLabels = { import: "正在导入样本", samples: "正在导出样本"
 
 function FrictionDiagnostics({ fit }: { fit: JointFit }) {
   const p = fit.pairing;
+  const bands = useMemo(() => frictionMeasurements(fit), [fit]);
   if (!p) return null;
+  const measured = bands.map(({ speed, torque, count }, i) =>
+    <div className="id-band" key={i}>
+      <span>{fmt(speed)} rad/s</span>
+      <strong>{fmt(torque)} N·m</strong>
+      <span>{count} 对</span>
+    </div>);
   return <div className="id-pairing" role="group" aria-label="实测配对统计">
     <div className="id-summary">
       <span>{p.windowed ? "时间窗复核" : "连续匀速段"}</span>
       <span>正向 <b>{p.forward}</b> 帧</span><span>反向 <b>{p.reverse}</b> 帧</span>
       <span>初配 <b>{p.matched}</b> 对</span><span>保留 <b>{fit.count}</b> 对</span>
     </div>
+    {bands.length > 0 && <div className="id-measured" role="group" aria-label="分速率实测力矩">
+      <div className="id-band"><span>平均速率</span><span>平均力矩半差</span><span>配对</span></div>
+      {measured.slice(0, 3)}
+      {bands.length > 3 && <details>
+        <summary>其余 {bands.length - 3} 组实测值</summary>{measured.slice(3)}
+      </details>}
+    </div>}
+    {fit.error && fit.count > 0 && <p className="id-warning">仅显示实测值，未生成参数。{fit.error}</p>}
     {weakViscousSignal(fit) && <p className="id-warning">
       拟合力矩变化 {fmt(fit.slope! * fit.span)} N·m 小于残差 RMSE {fmt(fit.rmse)} N·m。黏性项待复核，请勿直接用于补偿。
     </p>}
@@ -122,6 +137,9 @@ export function GravityIdentificationPage({
   const duration = progress?.duration ?? (dataset ? dataset.samples.at(-1)!.timeS - dataset.samples[0].timeS : 0);
 
   const otherFit = !gravity && fit?.error ? fits?.findIndex(row => !row.error) ?? -1 : -1;
+  const otherMeasured = !gravity && fit?.count === 0 && otherFit < 0
+    ? fits?.findIndex(row => row.count > 0) ?? -1 : -1;
+  const showPairs = !gravity && !previous && fits?.some(row => row.count > 0);
   const selectedStatus = fit?.pairing
     ? `J${axis + 1} · ${fit.count} 对 · ${fit.error ? fit.pairing.covered ? "模型不适用" : "样本不足或无效" :
       weakViscousSignal(fit) ? "黏性待复核" : "拟合完成"}`
@@ -241,6 +259,7 @@ export function GravityIdentificationPage({
           </small>
           {!gravity && <div className="id-auto">
             <div className="id-row"><h3>自动往返 · J{axis + 1}</h3><small>选择测试轴</small></div>
+            <small>自动往返会采样并尝试拟合，无需点击「开始只读采样」。</small>
             {axes}
             {range.picker}
             {!range.wide && (preview && !unsupported ? <SweepPreview plan={preview} /> :
@@ -260,13 +279,15 @@ export function GravityIdentificationPage({
           </div>}
           {connected && files}
         </section>
-        <section className="id-card id-chart">
-          <div className="id-row"><h2>J{axis + 1} · {gravity ? "静态重力" : "库仑与黏性摩擦"}</h2>
-            {progress ? <small>本轮反馈 · 最近 6 s</small> : <span className="id-legend">● 实测　<em>━ 拟合</em></span>}</div>
+        <section className="id-card id-chart" data-pairs={showPairs}>
+          <div className="id-row"><h2>{previous && !progress && dataset && "上一次 · "}J{axis + 1} · {gravity ? "静态重力" : "库仑与黏性摩擦"}</h2>
+            {progress ? <small>本轮反馈 · 最近 6 s</small> : <span className="id-legend">● 实测
+              {fit && !fit.error && <em>　━ 拟合</em>}</span>}</div>
           {gravity && axes}
           {progress ? <IdentificationLivePlot samples={progress.recent} axis={axis} kind={kind} /> : <>
             {fit?.pairing && <FrictionDiagnostics fit={fit} />}
             {otherFit >= 0 && !previous && <button disabled={busy} onClick={() => setAxis(otherFit)}>查看已拟合的 J{otherFit + 1}</button>}
+            {otherMeasured >= 0 && !previous && <button disabled={busy} onClick={() => setAxis(otherMeasured)}>查看 J{otherMeasured + 1} 的实测配对</button>}
             <IdentificationPlot fit={fit} kind={kind} />
             <div className="id-summary">
               {fit && !fit.error ? <>
@@ -274,13 +295,13 @@ export function GravityIdentificationPage({
                 <span>{gravity ? "偏置" : "库仑"} <b>{fmt(fit.intercept)}</b> N·m</span>
                 <span>RMSE <b>{fmt(fit.rmse)}</b> N·m</span>
                 <span>{fit.count} {gravity ? "个姿态" : "对"} · 未采用 {fit.rejected} 帧</span>
-              </> : <span>{gravity ? "实测力矩 = 比例 × 模型力矩 + 偏置" : "力矩半差 = 库仑摩擦 + 黏性系数 × 速率"}</span>}
+              </> : <span>{gravity ? "实测力矩 = 比例 × 模型力矩 + 偏置" : "力矩半差 =（正向实测力矩 − 反向实测力矩）÷ 2"}</span>}
             </div>
-            {fit?.error && fit.count > 0 && <p className="id-warning">{fit.error}</p>}
+            {gravity && fit?.error && fit.count > 0 && <p className="id-warning">{fit.error}</p>}
           </>}
         </section>
         <section className="id-card id-results">
-          <div className="id-row"><h2>{dataset && (progress || previous) ? "上一次逐轴结果" : "逐轴结果"}　{valid} / 6</h2>
+          <div className="id-row"><h2>{dataset && (progress || previous) ? "上一次逐轴结果" : "逐轴结果"}　{valid} / 6 轴已拟合</h2>
             <small>{dataset?.label || "暂无数据"}</small>
             <button disabled={busy || !valid} onClick={() => save(true)}>{fileTask === "report" ? "导出中…" : "导出参数报告"}</button>
           </div>

@@ -112,6 +112,20 @@
 .id-pairing .id-summary { gap: 5px 12px; }
 .id-pairing .id-summary span { white-space: nowrap; }
 .id-pairing p { font-size: 12px; }
+.id-measured { border-top: 1px solid var(--line); padding-top: 6px; }
+.id-band {
+  display: grid;
+  grid-template-columns: 1fr 1.1fr .6fr;
+  align-items: baseline;
+  gap: 3px;
+  padding: 2px 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.id-band > :not(:first-child) { text-align: right; }
+.id-band:first-child, .id-measured summary { color: #9fbdcd; }
+.id-band strong { color: #7de4d7; font-size: 14px; font-weight: 600; }
+.id-measured summary { cursor: pointer; font-size: 12px; }
 .id-summary b { color: #e1f1fa; font-weight: 600; }
 .id-axes { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; }
 .id-axes button { padding: 6px 0; }
@@ -146,7 +160,7 @@
   .id-content { grid-template-columns: minmax(0, 1fr); }
   .id-body, .id-card { padding: 12px; }
   .id-content { gap: 10px; }
-  .id-task[data-active=true] ~ .id-chart { grid-row: 2; }
+  .id-task[data-active=true] ~ .id-chart, .id-chart[data-pairs=true] { grid-row: 2; }
   .id-header, .id-tabs { padding: 0 12px; }
   .id-header > div:first-child span { display: none; }
   .id-tabs { gap: 12px; font-size: 12px; }

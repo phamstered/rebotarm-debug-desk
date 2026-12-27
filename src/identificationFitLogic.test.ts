@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitIdentification, type IdentificationSample } from "./identificationFitLogic";
+import { fitIdentification, frictionMeasurements, type IdentificationSample } from "./identificationFitLogic";
 
 const six = (value = 0) => Array<number>(6).fill(value);
 function poses(angles: number[]) {
@@ -212,6 +212,28 @@ describe("friction under fluctuating speed feedback", () => {
     expect(fit.error).toContain("下降");
     expect(fit.slope).toBeUndefined();
     expect(fit.intercept).toBeUndefined();
+    const bands = frictionMeasurements(fit);
+    expect(bands).toHaveLength(2);
+    expect(bands[0].count + bands[1].count).toBe(fit.count);
+    expect(bands[0].speed).toBeCloseTo(.08, 2);
+    expect(bands[1].speed).toBeCloseTo(.16, 2);
+    expect(bands[0].torque).toBeGreaterThan(bands[1].torque);
+  });
+  it("describes the actual retained pairs, including missing, single and multiple measured speeds", () => {
+    expect(frictionMeasurements(fitIdentification("friction", passes([.08]))[1])).toEqual([]);
+    expect(frictionMeasurements(fitIdentification("gravity", poses([0, 1, 2, 3]))[1])).toEqual([]);
+    const single = fitIdentification("friction", passes([.11, -.11]))[1];
+    expect(single.error).toContain("两档");
+    const [band] = frictionMeasurements(single);
+    expect(band.count).toBe(single.count);
+    expect(band.speed).toBeCloseTo(.11);
+    expect(band.torque).toBeCloseTo(.12 + .4 * .11);
+    const multi = fitIdentification("friction", passes([.11, -.11, .16, -.16, .25, -.25]))[1];
+    const before = JSON.stringify(multi);
+    const bands = frictionMeasurements(multi);
+    expect(bands.map(b => b.speed.toFixed(2))).toEqual(["0.11", "0.16", "0.25"]);
+    expect(bands.reduce((n, b) => n + b.count, 0)).toBe(multi.count);
+    expect(JSON.stringify(multi)).toBe(before);
   });
   it("does not rescue one-way travel, a single speed or disjoint poses", () => {
     expect(fitIdentification("friction", noisyPasses(0, [.08, .16]))[0].count).toBe(0);
