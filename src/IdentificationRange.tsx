@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { buildWideRange, gravityWidePoses, sweepFitsCapture, wideStartIssue, wideSweepSeconds, type WideRange } from "./identificationRangeLogic";
+import { buildWideRange, gravityWidePoses, sweepFitsCapture, wideStartCheck, wideSweepSeconds, type WideRange, type WideStart } from "./identificationRangeLogic";
 import { nativeDesktop } from "./nativeWorkspaceLogic";
 
 type Inputs = {
   urdf: string;
   positions?: number[];
-  latestStationaryPositions?(): number[] | undefined;
+  managedHard?: WideRange["ranges"];
   axis?: number;
   connected: boolean;
   supported?: boolean;
@@ -19,7 +19,7 @@ type Inputs = {
 };
 
 export function useIdentificationRange({
-  urdf, positions, latestStationaryPositions, axis, connected, supported, velocity, inMotion, locked, running, blocked, standardBlocked, disarm,
+  urdf, positions, managedHard, axis, connected, supported, velocity, inMotion, locked, running, blocked, standardBlocked, disarm,
 }: Inputs) {
   const [wide, setWide] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -31,8 +31,8 @@ export function useIdentificationRange({
   const speedValid = velocity !== undefined && velocity >= .001 && velocity <= .15;
   const exceedsCapacity = axis !== undefined && plan?.ranges.length && positions &&
     !sweepFitsCapture(plan.ranges[0], positions[axis]);
-  const startIssue = plan && !plan.error && wideStartIssue(plan.ranges, positions);
-  const issue = plan ? unavailable || plan.error || startIssue ||
+  const start = plan && !plan.error ? wideStartCheck(plan.ranges, positions, managedHard) : undefined;
+  const issue = plan ? unavailable || plan.error || start?.issue ||
     (exceedsCapacity ? "预计行程超出采样容量，无法启动自动往返" : "") ||
     (inMotion ? "请等待六轴停稳，速度绝对值均须 ≤ 0.02 rad/s" : "") ||
     (axis === undefined && !speedValid ? "大行程换姿速度须在 0.001–0.15 rad/s 范围内" : "") : "";
@@ -46,19 +46,23 @@ export function useIdentificationRange({
   }
 
   // New frames inside the same limits keep the confirmation valid.
-  useEffect(clear, [axis, urdf, unavailable, ready, wide]);
+  useEffect(clear, [axis, urdf, unavailable, ready, wide, start?.homeEntry?.joints]);
   useEffect(() => { if (!running) setSubmitted(undefined); }, [running]);
 
-  function submit(send: (preview?: string) => void) {
+  function gravityStartIssue(actual?: number[]) {
+    if (!plan || axis !== undefined) return "";
+    if (!actual) return "缺少新鲜的六轴停稳反馈";
+    const current = wideStartCheck(plan.ranges, actual, managedHard);
+    return current.issue || (current.homeEntry?.joints !== start?.homeEntry?.joints ? "起步路径已变化" : "");
+  }
+
+  function submit(send: (preview?: string) => void, actual?: number[]) {
     if (!ready || (wide && (!confirmed || !plan?.preview))) return;
-    if (plan && axis === undefined) {
-      const actual = latestStationaryPositions?.();
-      const problem = actual ? wideStartIssue(plan.ranges, actual) : "缺少新鲜的六轴停稳反馈";
-      if (problem) {
-        clear();
-        setRefusal(`本次未发送，${problem}。请重新核验行程。`);
-        return;
-      }
+    const problem = gravityStartIssue(actual);
+    if (problem) {
+      clear();
+      setRefusal(`本次未发送，${problem}。请重新核验行程。`);
+      return;
     }
     setSubmitted(plan);
     send(plan?.preview);
@@ -67,10 +71,10 @@ export function useIdentificationRange({
   }
 
   return {
-    clear, submit,
+    clear, submit, gravityStartIssue,
     canArm: ready && (!wide || confirmed),
     wide: !!shown,
-    outside: !running && !!positions && !!startIssue,
+    outside: !running && !!positions && !!start?.issue,
     picker: <div className="id-range">
       <div role="group" aria-label="运动行程" className="id-range-options">
         {[false, true].map(value => <button type="button" key={String(value)}
@@ -80,7 +84,8 @@ export function useIdentificationRange({
         </button>)}
       </div>
       {!running && !wide && unavailable && <small>{unavailable}</small>}
-      {shown && <Preview plan={shown} positions={running ? undefined : positions} issue={running ? "" : issue || refusal} />}
+      {shown && <Preview plan={shown} positions={running ? undefined : positions} issue={running ? "" : issue || refusal}
+        homeEntry={running ? undefined : start?.homeEntry} />}
       {wide && !running && <label className="ga-check">
         <input type="checkbox" aria-label="大行程确认" checked={confirmed} disabled={!ready}
           onChange={event => { disarm(); setRefusal(""); setConfirmed(event.target.checked); }} />
@@ -91,7 +96,9 @@ export function useIdentificationRange({
 }
 
 const fmt = (v: number) => v.toFixed(4);
-function Preview({ plan: { ranges }, positions, issue }: { plan: WideRange; positions?: number[]; issue: string }) {
+function Preview({ plan: { ranges }, positions, issue, homeEntry }: {
+  plan: WideRange; positions?: number[]; issue: string; homeEntry?: WideStart["homeEntry"];
+}) {
   const gravity = ranges.length === 6;
   return <>
     {!!ranges.length && <>
@@ -100,11 +107,15 @@ function Preview({ plan: { ranges }, positions, issue }: { plan: WideRange; posi
         <thead><tr><th>轴</th>{positions && <th>起点</th>}<th>低端</th><th>高端</th></tr></thead>
         <tbody>{ranges.map(({ axis, lower, upper }) => <tr key={axis}>
           <th scope="row">J{axis + 1}</th>
-          {positions && <td className={positions[axis] < lower || positions[axis] > upper ? "ga-warning" : ""}>
+          {positions && <td className={positions[axis] < lower || positions[axis] > upper ? (homeEntry ? "ga-entry" : "ga-warning") : ""}>
             {Number.isFinite(positions[axis]) ? fmt(positions[axis]) : "—"}</td>}
           <td>{fmt(lower)}</td><td>{fmt(upper)}</td>
         </tr>)}</tbody>
       </table></div>
+      {homeEntry && <div className="ga-entry">
+        <b>HOME 附近起步</b> · 六轴最大偏差 J{homeEntry.peakAxis + 1} 为 {fmt(homeEntry.deviation)} rad，容差 0.1 rad。
+        {homeEntry.joints} 将从实测位置随首段进入区间，不先回 HOME。确认后起点变化不得超过 0.003 rad。
+      </div>}
       {gravity && <small>采用三次曲线平滑换姿，峰值速度不超过 0.15 rad/s。</small>}
       {gravity ? <details>
         <summary>查看六轴 12 个目标姿态（rad）</summary>

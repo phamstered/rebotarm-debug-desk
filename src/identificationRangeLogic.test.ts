@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { gravityStandardPoses, gravityStart, matchesGravityStart, armLimits, matchesSweep, smallSweep, buildWideRange, gravityWidePoses, sweepFitsCapture, wideStartIssue, wideSweepSeconds } from "./identificationRangeLogic";
+import { gravityStandardPoses, gravityStart, matchesGravityStart, armLimits, matchesSweep, smallSweep, buildWideRange, gravityWidePoses, sweepFitsCapture, wideStartCheck, wideStartIssue, wideSweepSeconds } from "./identificationRangeLogic";
 
 const xml = "<robot>" + Array.from({ length: 6 }, (_, axis) =>
   `<joint name="joint${axis + 1}" type="revolute"><limit lower="-2" upper="2"/></joint>`).join("") + "</robot>";
@@ -31,6 +31,40 @@ describe("identification range preview", () => {
     expect(poses[10]).toEqual([0, -.15, -.975, 1, -1, 0]);
     expect(wideStartIssue(ranges, [0, 0, 0, 0, 0, 0])).toContain("J2、J3");
     expect(wideStartIssue(ranges, [1.2, -.15, -1.8, 0, 0, 0])).toBe("");
+  });
+
+  it("only admits a complete HOME posture outside the managed gravity sampling intervals", () => {
+    const model = xml.replace(/(name="joint[23]".*?lower=)"-2" upper="2"/g, '$1"-3.14" upper="0"');
+    const hard = armLimits(model).ranges;
+    const { ranges } = buildWideRange(model);
+    const q = [-.0700, -.0105, -.0280, .0181, .0143, -.0158];
+    expect(wideStartCheck(ranges, q, hard)).toEqual({
+      issue: "", homeEntry: { joints: "J2、J3", peakAxis: 0, deviation: .07 },
+    });
+    expect(wideStartIssue(ranges, q)).toContain("J2、J3");
+    expect(wideStartCheck(buildWideRange(model, 1).ranges, q, hard).issue).toContain("J2");
+    expect(wideStartCheck(ranges, [1.2, -.7, -.8, 0, 0, 0], hard)).toEqual({ issue: "" });
+    expect(wideStartCheck(ranges, [0, -.14, -.8, 0, 0, 0], hard).issue).toContain("HOME");
+    expect(wideStartCheck(ranges, [0, -.01, -.8, 0, 0, 0], hard).issue).toContain("J3");
+    expect(wideStartCheck(ranges, [0, .000001, -.01, 0, 0, 0], hard).issue).toContain("硬限位");
+    expect(wideStartCheck(ranges, q, []).issue).toContain("硬限位");
+    for (const bad of [undefined, [], new Array(6), [...q, 0], [0, -.01, 0, 0, 0, NaN]]) {
+      expect(wideStartCheck(ranges, bad, hard).issue).toContain("等待");
+    }
+  });
+
+  it("includes exactly 0.1 rad from HOME on each axis without rounding the live values", () => {
+    const hard = armLimits(xml).ranges, { ranges } = buildWideRange(xml);
+    const home = [0, -.01, -.01, 0, 0, 0];
+    for (const j of home.keys()) {
+      for (const sign of [-1, 1]) {
+        const q = [...home];
+        q[j] += sign * .1;
+        expect(wideStartCheck(ranges, q, hard).homeEntry?.peakAxis).toBe(j);
+        q[j] += sign * .000001;
+        expect(wideStartCheck(ranges, q, hard).issue).toContain(`J${j + 1} 距 HOME 0.100001`);
+      }
+    }
   });
 
   it("uses only the selected axis for the friction start and accounts for the approach from that position", () => {

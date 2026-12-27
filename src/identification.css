@@ -192,5 +192,6 @@
 .id-range .id-range-options button[aria-pressed=true] { background: #123936; border-color: #4abcb3; color: #7de4d7; }
 .id-range-options button:disabled { opacity: .55; }
 .id-range strong, .id-range .ga-warning { color: #f3bb72; font-size: 12px; }
+.id-range .ga-entry { color: #7de4d7; font-size: 12px; line-height: 1.6; }
 .id-range .ga-table { font-size: 12px; }
 .id-range .ga-table :is(th, td) { padding: 4px; }

@@ -100,10 +100,40 @@ export function matchesSweep(confirmed: SweepPlan, current?: SweepPlan) {
     Math.abs(current.start - confirmed.startUrad / 1e6) <= .003 + 1e-12;
 }
 
-export function wideStartIssue(ranges: WideRange["ranges"], positions?: readonly number[]): string {
-  if (positions?.length !== 6 || !positions.every(Number.isFinite)) return "等待新鲜的六轴实测位置";
+// The managed MIT preset has no dependency on move_group. Mirror arm/home
+// in rebotarm.srdf and managed_gravity.hpp. Never use this as a motion target.
+const managedHome = [0, -.01, -.01, 0, 0, 0];
+const homeTolerance = .1;
+export type WideStart = {
+  issue: string;
+  homeEntry?: { joints: string; peakAxis: number; deviation: number };
+};
+
+export function wideStartCheck(ranges: Interval[], positions?: readonly number[], managedHard?: Interval[]): WideStart {
+  if (positions?.length !== 6 || !Array.from(positions).every(Number.isFinite)) return { issue: "等待新鲜的六轴实测位置" };
   const outside = ranges.filter(({ axis, lower, upper }) => positions[axis] < lower || positions[axis] > upper);
-  return outside.length ? outside.map(({ axis }) => "J" + (axis + 1)).join("、") + " 起点超出大行程区间" : "";
+  const joints = outside.map(({ axis }) => "J" + (axis + 1)).join("、");
+  const issue = joints ? joints + " 起点超出大行程区间" : "";
+  if (!managedHard || ranges.length !== 6 || !issue) return { issue };
+  if (managedHard.length !== 6) return { issue: "缺少六轴 URDF 硬限位" };
+  for (const { axis, lower, upper } of managedHard) {
+    if (!(positions[axis] >= lower && positions[axis] <= upper)) return { issue: `J${axis + 1} 实测起点超出 URDF 硬限位` };
+    if (!(managedHome[axis] >= lower && managedHome[axis] <= upper)) return { issue: `J${axis + 1} HOME 超出 URDF 硬限位` };
+  }
+  // This is one six-joint HOME posture, not an axis-by-axis union of ranges.
+  const errors = managedHome.map((home, axis) => Math.abs(positions[axis] - home));
+  const deviation = Math.max(...errors);
+  const peakAxis = errors.indexOf(deviation);
+  if (deviation > homeTolerance) {
+    const value = deviation.toFixed(6);
+    const detail = Number(value) > homeTolerance ? ` ${value} rad，` : "";
+    return { issue: `${issue}。J${peakAxis + 1} 距 HOME${detail}超过 ${homeTolerance} rad。区间外起步要求六轴均满足 HOME 容差` };
+  }
+  return { issue: "", homeEntry: { joints, peakAxis, deviation } };
+}
+
+export function wideStartIssue(ranges: Interval[], positions?: readonly number[]): string {
+  return wideStartCheck(ranges, positions).issue;
 }
 
 // Wide pose order used by GravityIdentificationNode. Poses 5 and 6 take J2 low.

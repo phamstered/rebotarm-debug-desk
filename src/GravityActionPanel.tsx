@@ -147,7 +147,7 @@ export function GravityActionPanel({
   const validEffort = form.maxEffortNm > 0 && form.maxEffortNm <= MAX_GRAVITY_EFFORT_NM &&
     (form.maxEffortNm <= 10 || wideSupported);
   const range = useIdentificationRange({
-    urdf, positions, inMotion, latestStationaryPositions, connected, supported: wideSupported, running, velocity: form.maxVelocityRadS,
+    urdf, positions, inMotion, managedHard: limits?.ranges, connected, supported: wideSupported, running, velocity: form.maxVelocityRadS,
     blocked: !available || !!issue || !!startBlocked || !!pathIssue, standardBlocked: !!standardIssue, disarm: () => setArmed(false),
   });
   const canArm = range.canArm;
@@ -165,10 +165,12 @@ export function GravityActionPanel({
   }, [positions, managed, origin, armed]);
   function arm(checked: boolean) {
     refuse("");
-    const start = checked && managed ? gravityStart(latestStationaryPositions?.()) : undefined;
-    if (checked && managed && !matchesGravityStart(start, positions)) {
-      refuse("无法确认实测起点，请等待六轴停稳并重新预览。");
-      setArmed(false);
+    const actual = checked && managed ? latestStationaryPositions?.() : undefined;
+    const start = gravityStart(actual);
+    const problem = checked && managed && range.gravityStartIssue(actual);
+    if (checked && managed && (problem || !matchesGravityStart(start, positions))) {
+      refuse(problem || "无法确认实测起点，请等待六轴停稳并重新预览。");
+      range.clear();
       return;
     }
     setOrigin(start);
@@ -176,12 +178,13 @@ export function GravityActionPanel({
   }
   function submit() {
     if (!canArm || !armed) return;
-    if (managed && (!origin || !matchesGravityStart(origin, latestStationaryPositions?.()))) {
+    const actual = managed || range.wide ? latestStationaryPositions?.() : undefined;
+    if (managed && (!origin || !matchesGravityStart(origin, actual))) {
       range.clear();
       refuse("本次未发送。起点变化超过 0.003 rad 或反馈已失效，请重新确认。");
       return;
     }
-    range.submit(preview => void start(form, preview, managed ? origin : undefined));
+    range.submit(preview => void start(form, preview, managed ? origin : undefined), actual);
   }
   const headline = wrongRobot ? "机器人不匹配，停止未确认" : !online && running ? "连接中断，停止未确认" :
     pending === "cancel" ? "正在请求中止" : STATUS[status];
