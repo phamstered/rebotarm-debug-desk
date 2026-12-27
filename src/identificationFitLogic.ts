@@ -27,6 +27,7 @@ export type JointFit = {
 const AXES = [0, 1, 2, 3, 4, 5];
 const STILL = 0.02;
 const POSE_TOLERANCE = 0.01;
+const MIN_SPEED_SEPARATION = 0.05;
 const GAP_S = 0.2;
 const EPS = 1e-6; // Allow for subtraction of epoch timestamps.
 
@@ -263,7 +264,7 @@ function frictionPairs(moving: readonly SteadySample[], j: number): Observation[
 function coversSpeeds(rows: Point[]) {
   if (rows.length < 6) return false;
   const speeds = rows.map(r => r.x).sort((a, b) => a - b);
-  return speeds.at(-3)! - speeds[2] >= .05 - EPS;
+  return speeds.at(-3)! - speeds[2] >= MIN_SPEED_SEPARATION - EPS;
 }
 
 function fitFriction(samples: readonly IdentificationSample[], j: number): JointFit {
@@ -297,6 +298,27 @@ function fitFriction(samples: readonly IdentificationSample[], j: number): Joint
 export function weakViscousSignal(fit?: JointFit) {
   return !!fit?.pairing && fit.slope !== undefined && fit.rmse !== undefined &&
     fit.rmse > Math.max(EPS, fit.slope * fit.span);
+}
+
+/** Descriptive only. fitLine returns retained pairs ordered by measured speed.
+ * Split at gaps without assuming the commanded speeds or a valid model. */
+export function frictionMeasurements(fit: JointFit) {
+  const groups: { speed: number; torque: number; count: number }[] = [];
+  if (!fit.pairing) return groups;
+  const { points } = fit;
+  let start = 0;
+  for (let i = 1; i <= points.length; ++i) {
+    if (i < points.length && points[i].x - points[i - 1].x < MIN_SPEED_SEPARATION - EPS) continue;
+    const count = i - start;
+    let speed = 0, torque = 0;
+    for (let j = start; j < i; ++j) {
+      speed += points[j].x / count;
+      torque += points[j].y / count;
+    }
+    groups.push({ speed, torque, count });
+    start = i;
+  }
+  return groups;
 }
 
 /** Start with repeated median slopes on bounded, evenly spaced anchors.
@@ -334,7 +356,7 @@ function fitLine(gravity: boolean, observations: Observation[], total: number): 
       if (span() < 0.15 - EPS) return "模型力矩跨度不足 0.15 N·m";
     } else {
       if (rows.length < 6) return "至少需要 6 对同姿态、同速的正反向匀速样本";
-      if (rows.at(-3)!.x - rows[2].x < 0.05 - EPS) return "至少两档速度相差 0.05 rad/s，每档至少 3 对";
+      if (rows.at(-3)!.x - rows[2].x < MIN_SPEED_SEPARATION - EPS) return "至少两档速度相差 0.05 rad/s，每档至少 3 对";
     }
     if (!Number.isFinite(span())) return "样本跨度超出计算范围";
   }
