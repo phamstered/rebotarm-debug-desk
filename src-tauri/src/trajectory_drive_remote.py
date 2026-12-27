@@ -17,6 +17,7 @@ import time
 
 IDENTITY = ('drive_mode', 'joint_mask', 'motor_speed_limit', 'boot_id',
             'control_epoch', 'source_id', 'lease_id')
+TRANSITION_IDENTITY = (*IDENTITY, 'identification', 'manager_pid', 'resident_switch', 'launch_drive_mode', 'prepared')
 
 
 def validate_request(drive, mask, speed):
@@ -136,8 +137,36 @@ def resident_handoff(io, original, before):
             status.control_epoch, status.last_command_sequence)
 
 
-def transition(io, phase, drive, mask, speed):
+def require_identification_install(root):
+    package = 'microros_stm32h723_bridge'
+    prefix = root / 'install' / package
+    share = prefix / 'share' / package
+    # A matching GUI/Bridge alone cannot prove that the deployed supervisor,
+    # controller plugin and its shutdown handler are installed.
+    required = {
+        root / 'scripts/start_arm_teleop.sh': '--identification=',
+        prefix / 'lib' / package / 'activate_pos_vel.py': 'gravity_id_arm_controller',
+        prefix / 'lib' / package / 'trajectory_shutdown.py': 'GRAVITY_ID_CONTROLLERS',
+        prefix / 'lib' / package / 'trajectory_services.py': 'def read_service(',
+        share / 'launch/stm32h723_arm.launch.py': 'arm_gravity_id.yaml',
+        share / 'config/arm_gravity_id.yaml': 'gravity_identification_controller',
+        share / 'gravity_compensation_controller.xml': 'GravityIdentificationController',
+        share / 'urdf/rebotarm.arm.micro_ros.xacro': 'gravity_id',
+    }
+    for path, marker in required.items():
+        if not path.is_file() or marker not in path.read_text():
+            raise RuntimeError(f'辨识模式尚未安装完整，请先更新 Jetson 控制栈（{path.name}）')
+    for library in ('hardware', 'gravity_controller'):
+        path = prefix / 'lib' / f'lib{package}_{library}.so'
+        if not path.is_file() or b'gravity_id' not in path.read_bytes():
+            raise RuntimeError(f'请重新构建并安装 Jetson 控制栈（{path.name}）')
+
+
+def transition(io, phase, drive, mask, speed, identification='none'):
     validate_request(drive, mask, speed)
+    if identification not in ('none', 'gravity', 'friction') or (identification != 'none' and (
+            drive != 'MIT' or (identification == 'gravity' and mask != 127))):
+        raise ValueError('辨识需要 MIT，重力辨识还需要七轴含夹爪')
     status = io.status()
     target_capability(status, drive, mask, speed)
     if phase == 'ready':
@@ -146,14 +175,20 @@ def transition(io, phase, drive, mask, speed):
         runtime = check_current(io, status)
         if runtime['drive_mode'] != drive or runtime['joint_mask'] != mask or abs(runtime['motor_speed_limit'] - speed) > 1e-7 or runtime.get('hold_for_switch') is not False:
             raise RuntimeError('new runtime does not match the requested drive')
-        return dict(kind='trajectory_drive', schema_version=1, **{key: runtime[key] for key in IDENTITY})
+        if runtime.get('identification', 'none') != identification:
+            raise RuntimeError('运行中的控制器与辨识预设不匹配')
+        receipt = dict(kind='trajectory_drive', schema_version=1, **{key: runtime[key] for key in IDENTITY})
+        if identification != 'none':
+            receipt['identification'] = identification
+        return receipt
     if status.mode == 3:
         require_disabled_readback(status)
         io.guard('disabled', drive, mask, speed)
         io.guard('preflight', drive, mask, speed)
         return None
     original = check_current(io, status)
-    resident = (original.get('resident_switch') is True and original['drive_mode'] != drive
+    resident = (identification == 'none' and original.get('identification', 'none') == 'none'
+                and original.get('resident_switch') is True and original['drive_mode'] != drive
                 and original['joint_mask'] == mask)
     if phase == 'prepare':
         # Establish both clients before reading the identity that authorizes
@@ -164,8 +199,7 @@ def transition(io, phase, drive, mask, speed):
         if status.mode == 3:
             raise RuntimeError('drive stopped during discovery; no mutation submitted')
         current = check_current(io, status)
-        if any(current.get(key) != original.get(key) for key in
-               (*IDENTITY, 'manager_pid', 'resident_switch', 'launch_drive_mode', 'prepared')):
+        if any(current.get(key) != original.get(key) for key in TRANSITION_IDENTITY):
             raise RuntimeError('drive identity changed during discovery; no command sent')
     if phase == 'preflight':
         return None
@@ -175,8 +209,7 @@ def transition(io, phase, drive, mask, speed):
     io.guard('stationary', original['drive_mode'], original['joint_mask'], original['motor_speed_limit'])
     stationary = io.status()
     current = check_current(io, stationary)
-    if (any(current.get(key) != original.get(key) for key in
-            (*IDENTITY, 'manager_pid', 'resident_switch', 'launch_drive_mode', 'prepared'))
+    if (any(current.get(key) != original.get(key) for key in TRANSITION_IDENTITY)
             or current.get('hold_for_switch') is not True):
         raise RuntimeError('drive identity changed while stopping; output state preserved')
     # This is the sole output-off action, authorized by explicit mode-switch
@@ -256,8 +289,26 @@ class RosIO:
                 detail = ', '.join(missing) or 'managed nodes'
                 raise RuntimeError(detail + ' unavailable before HOLD; no command sent')
             if not missing and graph:
-                return
+                return end
             self.ros.spin_once(self.node, timeout_sec=min(.01, left))
+
+    def prove_status_round_trip(self, runtime, deadline, read_service):
+        # The observer is a different DDS participant. Its readback does not
+        # prove that this new writer can receive a response. Use the stack's
+        # allowlisted read helper, never a HOLD or DISABLE, as the first RPC.
+        client = self.node.create_client(
+            self.trigger_type, '/microros_stm32h723_hardware/trajectory_drive_status')
+        try:
+            reply = read_service(self.ros, self.node, client, deadline)
+            status = json.loads(reply.message) if reply.success else None
+            if (time.monotonic() >= deadline or not isinstance(status, dict)
+                    or status.get('ready') is not True or status.get('managed') is not True
+                    or status.get('active') is not True or status.get('motion_inhibited') is not False
+                    or any(status.get(key) != runtime.get(key) for key in
+                           (*TRANSITION_IDENTITY, 'hold_for_switch'))):
+                raise RuntimeError('unconfirmed drive identity on transition client; no command sent')
+        finally:
+            self.node.destroy_client(client)
 
     def verify_owner(self):
         if self.ownership.manager_identity(self.pid) != self.process:
@@ -324,7 +375,9 @@ def load_module(path):
 class SessionIO:
     """Reuse the Jetson observer across SSH calls. No mutations cross its socket."""
 
-    def __init__(self, directory):
+    def __init__(self, directory, identification='none'):
+        self.directory = directory
+        self.identification = identification
         self.request = load_module(directory / 'trajectory_session.py').request
         guard = load_module(directory / 'trajectory_drive_guard.py')
         self.status_error = guard.status_error
@@ -354,7 +407,10 @@ class SessionIO:
             import rclpy
             rclpy.init()
             self.writer = RosIO(services_only=True)
-            self.writer.prepare_services(runtime, resident=resident)
+            deadline = self.writer.prepare_services(runtime, resident=resident)
+            if self.identification != 'none' or runtime.get('identification', 'none') != 'none':
+                read_service = load_module(self.directory / 'trajectory_services.py').read_service
+                self.writer.prove_status_round_trip(runtime, deadline, read_service)
 
     def trigger(self, name):
         if self.writer is None:
@@ -373,7 +429,10 @@ def main():
     parser.add_argument('--drive', choices=('MIT', 'POS_VEL'), required=True)
     parser.add_argument('--mask', type=int, required=True)
     parser.add_argument('--speed', type=float, required=True)
+    parser.add_argument('--identification', choices=('none', 'gravity', 'friction'), default='none')
     args = parser.parse_args()
+    if args.identification != 'none':
+        require_identification_install(Path(os.environ['LEADER_FOLLOWER_WS']))
     validate_request(args.drive, args.mask, args.speed)
     # No linear algebra here. Do not start a BLAS pool alongside the 100 Hz writer.
     os.environ['OPENBLAS_NUM_THREADS'] = '1'
@@ -381,7 +440,7 @@ def main():
                  'install/microros_stm32h723_bridge/lib/microros_stm32h723_bridge')
     observer = directory.is_absolute() and (directory / 'trajectory_session.py').is_file()
     if observer:
-        io = SessionIO(directory)
+        io = SessionIO(directory, args.identification)
     else:
         # Older overlays lack the observer. Never fall back on an RPC failure.
         import rclpy
@@ -389,7 +448,7 @@ def main():
         io = RosIO()
     started = time.monotonic()
     try:
-        receipt = transition(io, args.phase, args.drive, args.mask, args.speed)
+        receipt = transition(io, args.phase, args.drive, args.mask, args.speed, args.identification)
         if args.phase == 'prepare':
             if receipt is None:
                 print('cold', flush=True)

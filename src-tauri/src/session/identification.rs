@@ -1,6 +1,15 @@
 //! The UI supplies a preview for comparison. Only the remote model determines targets.
 use serde_json::Value;
 
+pub(super) fn managed(message: &Value) -> bool {
+    message.get("gravity_route").is_some() || message.get("managed_start_urad").is_some()
+}
+
+fn valid_start(start: &str) -> bool {
+    start.len() <= 71 && start.split(',').count() == 6
+        && start.split(',').all(|q| q.parse::<i32>().is_ok_and(|v| v.to_string() == q))
+}
+
 pub(super) fn wide(message: &Value) -> bool {
     message.get("range_confirmation").is_some() || message.get("range_preview").is_some()
 }
@@ -39,6 +48,21 @@ fn valid_preview(text: &str, axes: usize) -> bool {
 
 pub(super) fn validate(op: &str, message: &Value) -> Result<(), String> {
     let gravity = op == "gravity_id_send_goal";
+    if managed(message) && (!gravity || message["gravity_route"] != "managed_mit_v1"
+        || message["confirmation"] != "ARMED" || message["mode"] != 0
+        || !message["managed_start_urad"].as_str().is_some_and(valid_start)
+        || !message["joint_mask"].as_u64().is_some_and(|n| (1..=63).contains(&n))
+        || message["lock_gripper"] != true || message["write_yaml"] != false || message["hot_reload"] != false
+        || message.get("output_yaml_path").is_some_and(|path| path != "")
+        || !message["max_velocity_rad_s"].as_f64().is_some_and(|v| (0.001..=0.15).contains(&v))
+        || message.get("max_effort_nm").is_none()
+        || !message["capture_window_s"].as_f64().is_some_and(|v| (0.1..=60.0).contains(&v))
+        || !message["settle_time_s"].as_f64().is_some_and(|v| v > 0.0 && v <= 60.0)
+        || !message["command_timeout_ms"].as_f64().is_some_and(|v| (v as f32) > 0.0 && (v as f32).is_finite())
+        || message.get("friction_joint").is_some())
+    {
+        return Err("受管重力辨识需确认起点和参数、锁定夹爪且禁止自动应用".into());
+    }
     if gravity
         && (message.get("mode").is_some_and(|m| m != 0)
             || message
@@ -119,6 +143,26 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn identification_controller_is_explicit_locked_and_bound_to_six_angles() {
+        let op = "gravity_id_send_goal";
+        let valid = json!({"op":op,"gravity_route":"managed_mit_v1","confirmation":"ARMED","mode":0,
+            "managed_start_urad":"-11023,2,3,4,5,6","joint_mask":30,"lock_gripper":true,
+            "capture_window_s":0.2,"settle_time_s":0.3,"command_timeout_ms":100,
+            "max_velocity_rad_s":0.15,"max_effort_nm":10,"hot_reload":false,"write_yaml":false});
+        assert!(validate(op, &valid).is_ok());
+        assert!(validate("trajectory_command", &valid).is_err());
+        for (key, invalid) in [("gravity_route",json!("unknown")),("managed_start_urad",json!("-0,0,0,0,0,0")),
+            ("managed_start_urad",json!("1,2,3,4,5")),("managed_start_urad",json!("1,2,3,4,5,2147483648")),
+            ("joint_mask",json!(64)),("lock_gripper",json!(false)),("write_yaml",json!(true)),("hot_reload",json!(true)),
+            ("output_yaml_path",json!("/tmp/a")),("max_velocity_rad_s",json!(0.16)),("command_timeout_ms",json!(0)),
+            ("capture_window_s",json!(0.09)),("settle_time_s",json!(0)),("confirmation",json!("")),
+            ("friction_joint",json!("joint1")), ("pose_set_id",json!(["override"]))] {
+            let mut msg = valid.clone();
+            msg[key] = invalid;
+            assert!(validate(op, &msg).is_err(), "{key}");
+        }
+    }
     #[test]
     fn identification_effort_accepts_the_encoding_boundary_without_an_implicit_upgrade() {
         let op = "gravity_id_send_goal";

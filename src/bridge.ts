@@ -6,6 +6,7 @@ export type BridgeHello = {
   friction_direction_supported?: boolean;
   friction_triple_supported?: boolean;
   wide_identification_supported?: boolean;
+  managed_gravity_supported?: boolean;
   split_preview?: boolean;
   split_resources?: boolean;
   motor_control_supported?: boolean;
@@ -123,6 +124,7 @@ export class BridgeClient {
             friction_direction_supported: message.friction_direction_supported,
             friction_triple_supported: message.friction_triple_supported,
             wide_identification_supported: message.wide_identification_supported,
+            managed_gravity_supported: message.managed_gravity_supported,
             rgbd_subscription_id_supported: message.rgbd_subscription_id_supported,
             object_detection_supported: message.object_detection_supported,
             visual_pick_supported: message.visual_pick_supported,

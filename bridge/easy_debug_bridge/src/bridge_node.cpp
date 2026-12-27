@@ -30,6 +30,7 @@
 #endif
 #if __has_include(<microros_stm32h723_bridge/action/gravity_identification.hpp>)
 #define EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID 1
+#include <action_msgs/msg/goal_info.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
 #include <microros_stm32h723_bridge/action/gravity_identification.hpp>
 #endif
@@ -1016,6 +1017,7 @@ class BridgeNode : public rclcpp::Node {
                      ",\"friction_sweep_supported\":" + (friction ? "true" : "false") +
                      ",\"friction_direction_supported\":" + (friction && easy_debug_bridge::has_directional_friction ? "true" : "false") +
                      ",\"friction_triple_supported\":" + (friction && easy_debug_bridge::has_triple_friction ? "true" : "false") +
+                     ",\"managed_gravity_supported\":" + (managed_gravity_supported() ? "true" : "false") +
                      ",\"wide_identification_supported\":" + (wide_identification_supported() ? "true" : "false") +
                      ",\"trajectory_task_supported\":" + (position_motion_->trajectory_supported() ? "true" : "false") +
                      ",\"trajectory_action_supported\":" + (!runtime_mode_ && position_motion_->trajectory_supported() ? "true" : "false") +
@@ -1744,9 +1746,23 @@ class BridgeNode : public rclcpp::Node {
     if (!gravity_id_client_) {
       gravity_id_client_ = rclcpp_action::create_client<GravityIdentification>(
           this, "/StartGravityID");
+      managed_gravity_client_ = rclcpp_action::create_client<GravityIdentification>(
+          this, "/gravity_identification_controller/identify");
+      managed_gravity_lease_ = create_publisher<action_msgs::msg::GoalInfo>(
+          "/gravity_identification_controller/lease", rclcpp::QoS(1));
     }
   }
 #endif
+
+  bool managed_gravity_supported() const {
+#if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && __has_include(<microros_stm32h723_bridge/managed_gravity.hpp>)
+    return wide_identification_supported() && controller_registry_->supported() &&
+      command_topic_ == "/stm32/joint_commands" && status_topic_ == "/stm32/status" &&
+      joint_state_topic_ == "/stm32/joint_states";
+#else
+    return false;
+#endif
+  }
 
   bool wide_identification_supported() const {
 #ifdef EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
@@ -1802,18 +1818,20 @@ class BridgeNode : public rclcpp::Node {
   }
 #if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
   void gravity_id_tick() {
+    if (!gravity_id_busy()) return;
     using Clock=std::chrono::steady_clock;
     const auto at=Clock::now();
     int64_t status_stamp=0,joint_stamp=0;
     uint8_t mode=0;uint32_t sequence=0;
-    bool stopped=false;
+    bool stopped=false, healthy_track=false;
     {
       std::lock_guard<std::mutex> lock(control_mutex_);
       const auto stamp=[](const auto &s){return static_cast<int64_t>(s.sec)*1000000000LL+s.nanosec;};
       status_stamp=stamp(latest_status_.header.stamp);joint_stamp=stamp(latest_joint_state_.header.stamp);
       mode=latest_status_.mode;sequence=latest_status_.last_command_sequence;
       const auto ros_now=now().nanoseconds();
-      stopped=have_status_ && have_joint_state_ && (latest_status_.mode==0 || latest_status_.mode==3) &&
+      healthy_track=mode==1 && latest_status_.fault_code==0 && latest_status_.active_joint_mask==127;
+      stopped=have_status_ && have_joint_state_ && (mode==0 || mode==3 || healthy_track) &&
         at-status_received_at_<std::chrono::milliseconds(500) && at-joint_received_at_<std::chrono::milliseconds(500) &&
         status_stamp>0 && joint_stamp>0 && ros_now>=status_stamp && ros_now-status_stamp<1000000000LL &&
         ros_now>=joint_stamp && ros_now-joint_stamp<1000000000LL;
@@ -1828,10 +1846,18 @@ class BridgeNode : public rclcpp::Node {
           std::abs(latest_joint_state_.velocity[index])<=0.02;
       }
     }
+    const auto drive = healthy_track ? trajectory_drive_->snapshot() : easy_debug_bridge::TrajectoryDriveRegistry::Snapshot{};
     std::shared_ptr<GoalHandleGravityId> handle;
+    auto client=gravity_id_client_;
     std::optional<easy_debug_bridge::GravityTaskCore::Task> done;
     {
       std::lock_guard<std::mutex> lock(gravity_id_mutex_);
+      const auto &task=gravity_task_.active();
+      if (task && task->managed) client=managed_gravity_client_;
+      if (healthy_track) {
+        stopped=stopped && task && task->managed && drive.verified_arm_mit() &&
+          drive.drive.runtime.identification=="gravity" && drive.identity()==task->drive_identity;
+      }
       done=gravity_task_.observe_stop(at,status_stamp,joint_stamp,stopped,mode,sequence);
       // A canceled orchestrator briefly publishes HOLD after its Action result.
       // Reassert an explicitly requested DISABLE after that interval, then
@@ -1846,10 +1872,16 @@ class BridgeNode : public rclcpp::Node {
         gravity_task_.disabled_sent(sequences.back(),at);
       }
       if (gravity_task_.cancel_due(at)) handle=gravity_id_goal_handle_;
+      if (gravity_task_.send_managed_lease(at) && gravity_id_goal_handle_) {
+        action_msgs::msg::GoalInfo lease;
+        lease.goal_id.uuid=gravity_id_goal_handle_->get_goal_id();
+        lease.stamp=now();
+        managed_gravity_lease_->publish(lease);
+      }
     }
     if (done) broadcast(done->result_json);
     if (handle) {
-      try { gravity_id_client_->async_cancel_goal(handle); }
+      try { client->async_cancel_goal(handle); }
       catch (const std::exception &error) {RCLCPP_WARN(get_logger(),"Gravity cancel pending: %s",error.what());}
     }
   }
@@ -1858,17 +1890,33 @@ class BridgeNode : public rclcpp::Node {
   void gravity_id_send_goal(const std::shared_ptr<WebSocketSession> &session,
                             const boost::property_tree::ptree &request,
                             const std::string &request_id) {
-    const auto fields = easy_debug_bridge::parse_gravity_id_goal(request, wide_identification_supported());
+    const auto fields = easy_debug_bridge::parse_gravity_id_goal(
+      request, wide_identification_supported(), managed_gravity_supported());
     if (position_motion_->busy() || visual_pick_->busy()) { session->send(error_message(request_id, "MoveIt 点位运动正在执行，请先取消")); return; }
 #if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
     const auto id=request.get<std::string>("command_id","");
+    const bool managed = fields.mode==4 || fields.mode==5;
+    const auto drive = trajectory_drive_->snapshot();
+    const auto controllers = controller_registry_->snapshot();
+    const auto group = easy_debug_bridge::gravity_id_group(controllers);
+    if (managed) {
+      if (!drive.verified_arm_mit() || drive.drive.runtime.identification!="gravity" ||
+          !group || !count_subscribers(command_topic_ + "_masked") ||
+          !command_publisher_->get_subscription_count()) {
+        throw std::runtime_error("请先在控制模式启动重力辨识 · MIT，并核验七轴、专用控制器和命令订阅");
+      }
+    } else if (group || (drive.drive.have && drive.drive.runtime.managed && drive.drive.runtime.active)) {
+      throw std::runtime_error("受管会话禁止调用旧的 /StartGravityID，请使用重力辨识 · MIT");
+    }
+    const auto client=managed ? managed_gravity_client_ : gravity_id_client_;
     {
       std::lock_guard<std::mutex> lock(gravity_id_mutex_);
-      gravity_task_.start(session->id(),id,std::chrono::steady_clock::now());
+      gravity_task_.start(session->id(),id,std::chrono::steady_clock::now(),managed ? drive.identity() : "");
     }
-    if (!gravity_id_client_->wait_for_action_server(std::chrono::milliseconds(500))) {
+    if (!client->wait_for_action_server(std::chrono::milliseconds(500))) {
       {std::lock_guard<std::mutex> lock(gravity_id_mutex_);gravity_task_.rejected(id,gravity_rejected_json(id,"Action server unavailable"));}
-      session->send(error_message(request_id, "GravityIdentification action 服务器 /StartGravityID 不可用"));
+      session->send(error_message(request_id, managed ?
+        "重力辨识 Controller 的 Action 不可用，请核验控制模式" : "GravityIdentification action 服务器 /StartGravityID 不可用"));
       return;
     }
     using GravityIdentification = microros_stm32h723_bridge::action::GravityIdentification;
@@ -1888,7 +1936,7 @@ class BridgeNode : public rclcpp::Node {
 
     auto options = rclcpp_action::Client<GravityIdentification>::SendGoalOptions();
     options.goal_response_callback =
-        [this, session, request_id, id](std::shared_ptr<GoalHandleGravityId> handle) {
+        [this, session, request_id, id, managed](std::shared_ptr<GoalHandleGravityId> handle) {
           if (!handle) {
             const auto event=gravity_rejected_json(id,"GravityIdentification goal 被拒绝");
             {std::lock_guard<std::mutex> lock(gravity_id_mutex_);gravity_task_.rejected(id,event);}
@@ -1896,7 +1944,10 @@ class BridgeNode : public rclcpp::Node {
           }
           {
             std::lock_guard<std::mutex> lock(gravity_id_mutex_);
-            if (!gravity_task_.matches(id)) {gravity_id_client_->async_cancel_goal(handle);return;}
+            if (!gravity_task_.matches(id)) {
+              (managed ? managed_gravity_client_ : gravity_id_client_)->async_cancel_goal(handle);
+              return;
+            }
             gravity_id_goal_handle_=handle;gravity_task_.accepted(id);
             gravity_id_last_feedback_at_={};
           }
@@ -1974,7 +2025,7 @@ class BridgeNode : public rclcpp::Node {
           }
           broadcast("{\"op\":\"gravity_id_status\",\"command_id\":"+json_quote(id)+",\"status\":\"awaiting_stop\",\"terminal\":false,\"busy\":true}");
         };
-    try {gravity_id_client_->async_send_goal(goal, options);}
+    try {client->async_send_goal(goal, options);}
     catch (const std::exception &error) {
       {std::lock_guard<std::mutex> lock(gravity_id_mutex_);gravity_task_.cancel(id);}
       // An async send exception is not proof that the ROS goal was rejected.
@@ -3098,7 +3149,8 @@ class BridgeNode : public rclcpp::Node {
   std::chrono::steady_clock::time_point joint_received_at_{};
 #if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
   rclcpp_action::Client<microros_stm32h723_bridge::action::GravityIdentification>::SharedPtr
-      gravity_id_client_;
+      gravity_id_client_, managed_gravity_client_;
+  rclcpp::Publisher<action_msgs::msg::GoalInfo>::SharedPtr managed_gravity_lease_;
   std::shared_ptr<rclcpp_action::ClientGoalHandle<
       microros_stm32h723_bridge::action::GravityIdentification>> gravity_id_goal_handle_;
 #endif

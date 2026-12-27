@@ -419,6 +419,15 @@ impl Runtime {
         self.with_mode_owner(label, profile, |owner| self.tasks.camera_operation(&owner.window.label))
     }
 
+    pub(super) fn require_identification_modes(&self) -> Result<(), String> {
+        let core = self.core.lock().unwrap();
+        let transport = core.transport.as_ref().ok_or("Bridge 尚未连接")?;
+        if transport.hello.metadata["managed_gravity_supported"] != true {
+            return Err("当前 Bridge 不支持受管辨识模式，请先更新 Bridge 和控制栈".into());
+        }
+        Ok(())
+    }
+
     pub fn begin_arm_mode(&self, label: &str, profile: &crate::ConnectionProfile) -> Result<u64, String> {
         self.with_mode_owner(label, profile, |owner| self.tasks.begin_arm_mode(owner))
     }
@@ -1222,6 +1231,9 @@ impl Runtime {
         if super::identification::directional(&message) && transport.hello.metadata["friction_direction_supported"] != true {
             return reject_before_dispatch(&message, "单侧摩擦往返需要新版 Bridge 和控制栈".into());
         }
+        if super::identification::managed(&message) && transport.hello.metadata["managed_gravity_supported"] != true {
+            return reject_before_dispatch(&message, "受管重力辨识需要新版 Bridge 和控制栈".into());
+        }
         if super::identification::needs_upgraded_stack(&message) && transport.hello.metadata["wide_identification_supported"] != true {
             return reject_before_dispatch(&message, "大行程或超过 10 N·m 的重力任务需要新版 Bridge 和控制栈".into());
         }
@@ -1708,6 +1720,10 @@ mod tests {
             json!({"op":"gravity_id_send_goal","command_id":"wide","confirmation":"ARMED","mode":0,
                 "joint_mask":30,"write_yaml":false,"hot_reload":false,"max_velocity_rad_s":0.15,
                 "range_confirmation":"URDF_90","range_preview":"-1:1,-2:0,-3:5,-4:6,-5:7,-6:9"}),
+            json!({"op":"gravity_id_send_goal","command_id":"managed","mode":0,"confirmation":"ARMED",
+                "gravity_route":"managed_mit_v1","managed_start_urad":"-11023,2,3,4,5,6","joint_mask":30,"lock_gripper":true,
+                "capture_window_s":0.2,"settle_time_s":0.3,"command_timeout_ms":100,
+                "max_velocity_rad_s":0.15,"max_effort_nm":10,"hot_reload":false,"write_yaml":false}),
             json!({"op":"gravity_id_send_goal","command_id":"effort","confirmation":"ARMED","max_effort_nm":28}),
         ] {
             let reply = hub.request("page-gravity", &page, "test", msg.clone(), Duration::from_secs(2)).await.unwrap();

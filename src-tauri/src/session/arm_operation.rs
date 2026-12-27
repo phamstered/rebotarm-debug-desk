@@ -18,7 +18,7 @@ use std::{sync::Arc, time::Duration};
 use tauri::{ipc::Channel, AppHandle, Emitter, Manager};
 
 fn requires_mit(mode: &str) -> bool {
-    matches!(mode, "manager-activate" | "teleop" | "trajectory" | "vla" | "teaching")
+    matches!(mode, "manager-activate" | "teleop" | "trajectory" | "gravity-id" | "friction-id" | "vla" | "teaching")
 }
 
 async fn read_only_preflight(profile: &ConnectionProfile, mode: &str, drive: Option<crate::trajectory_drive::Request>) -> Result<(), String> {
@@ -164,7 +164,8 @@ fn verified_drive(snapshot: &Snapshot, mode: &str, drive: Option<crate::trajecto
     };
     let gravity = active("gravity_compensation_controller");
     let trajectory_drive_ready = drive.is_none_or(|request| fresh_drive(snapshot)
-        .is_some_and(|actual| request.verified(actual, receipt, controllers)));
+        .is_some_and(|actual| request.verified(actual, receipt, controllers)
+            && crate::trajectory_drive::identification_ready(mode, actual, receipt, controllers)));
     let trajectory_gravity = drive.map_or(gravity, |request|
         if request.mode == crate::trajectory_drive::Mode::MIT { gravity } else { !gravity });
     match mode {
@@ -178,6 +179,11 @@ fn verified_drive(snapshot: &Snapshot, mode: &str, drive: Option<crate::trajecto
                 && !active("arm_trajectory_controller")
                 && !active("vla_position_controller")
                 && !active("joint4_calibration_controller")
+        }
+        "gravity-id" | "friction-id" => {
+            drive.is_some() && trajectory_drive_ready
+                && trajectory == Some(true) && teleop == Some(false) && teaching == Some(false)
+                && arm["trajectoryOwnsRos2Control"] == true
         }
         "trajectory" => {
             trajectory == Some(true)
@@ -311,6 +317,9 @@ pub async fn start(
             &hub.tasks,
             id,
             async {
+                if crate::trajectory_drive::identification(&mode) != "none" {
+                    hub.require_identification_modes()?;
+                }
                 read_only_preflight(&profile, &mode, drive).await?;
                 if drive.is_some() { hub.tasks.trajectory_activation_ready()?; }
                 else if requires_mit(&mode) { hub.tasks.manager_activation_ready()?; }
@@ -384,7 +393,7 @@ pub async fn start(
                         return Err(format!("远端确认未启动控制环境操作：{detail}"));
                     }
                 }
-                Some(Proof::TrajectoryStartExited(detail)) if mode == "trajectory" && drive.is_some() => {
+                Some(Proof::TrajectoryStartExited(detail)) if drive.is_some() => {
                     hub.tasks.controller_remote_completed(id);
                     let result = super::arm_exit::settle_failed_start(
                         &hub, id, task.epoch, &label, &profile, exit_boot.as_deref(),
@@ -639,7 +648,7 @@ mod tests {
     }
     #[test]
     fn preset_start_requires_mit_but_stops_and_inactive_loading_do_not() {
-        for mode in ["manager-activate", "teleop", "trajectory", "vla", "teaching"] {
+        for mode in ["manager-activate", "teleop", "trajectory", "gravity-id", "friction-id", "vla", "teaching"] {
             assert!(requires_mit(mode));
         }
         for mode in ["stop", "disable-stop", "manager", "realsense", "moveit"] {
@@ -836,6 +845,45 @@ mod tests {
             .as_mut()
             .unwrap()["trajectoryOwnsRos2Control"] = Value::Null;
         assert!(!verified(&unknown, "trajectory"));
+    }
+    #[test]
+    fn identification_requires_matching_exclusive_active_owners_and_receipt() {
+        let request = crate::trajectory_drive::Request { mode: crate::trajectory_drive::Mode::MIT, speed_limit: 0.2 };
+        for (mode, id, arm, gripper, effort, kind) in [
+            ("gravity-id","gravity","gravity_id_arm_controller","gravity_id_gripper_controller",
+                "gravity_identification_controller","GravityIdentificationController"),
+            ("friction-id","friction","arm_trajectory_controller","gripper_trajectory_controller",
+                "gravity_compensation_controller","GravityCompensationController")
+        ] {
+            let mut current = snapshot();
+            let drive = json!({"identification":id,"discovered":true,"fresh":true,"managed":true,"active":true,"ready":true,"age_ms":12.5,
+                "motion_inhibited":false,"hold_for_switch":false,"drive_mode":"MIT","joint_mask":127,
+                "motor_speed_limit":0.2,"boot_id":"99","control_epoch":4,"source_id":"123","lease_id":0});
+            let mut receipt = drive.clone();
+            receipt["kind"] = json!("trajectory_drive");
+            receipt["schema_version"] = json!(1);
+            current.entries.insert(Source::Motion, Observation { sequence:1,age_ms:0,ttl_ms:1500,error:None,value:Some(json!({"trajectory_drive":drive})) });
+            let arm_claims: Vec<_> = (1..=6).flat_map(|i| [format!("joint{i}/position"),format!("joint{i}/velocity")]).collect();
+            let effort_claims: Vec<_> = (1..=6).map(|i| format!("joint{i}/effort")).collect();
+            current.entries.get_mut(&Source::Controllers).unwrap().value.as_mut().unwrap()["controllers"] = json!([
+                {"name":"joint_state_broadcaster","type_name":"joint_state_broadcaster/JointStateBroadcaster","state":"active","claimed_interfaces":[]},
+                {"name":arm,"type_name":"joint_trajectory_controller/JointTrajectoryController","state":"active","claimed_interfaces":arm_claims},
+                {"name":gripper,"type_name":"joint_trajectory_controller/JointTrajectoryController","state":"active","claimed_interfaces":["gripper_finger_left_joint/position","gripper_finger_left_joint/velocity"]},
+                {"name":effort,"type_name":format!("microros_stm32h723_bridge/{kind}"),"state":"active","claimed_interfaces":effort_claims}
+            ]);
+            assert!(verified_drive(&current, mode, Some(request), &receipt));
+            assert!(!verified_drive(&current, "trajectory", Some(request), &receipt));
+            assert!(!verified_drive(&current, mode, None, &receipt));
+            let mut wrong = receipt.clone();
+            wrong["identification"] = json!("none");
+            assert!(!verified_drive(&current, mode, Some(request), &wrong));
+            for (row, field, value) in [(3, "state", json!("inactive")), (1, "claimed_interfaces", json!([])),
+                (2,"type_name",json!("other")), (0,"name",json!("joint4_calibration_controller"))] {
+                let mut copy = current.clone();
+                copy.entries.get_mut(&Source::Controllers).unwrap().value.as_mut().unwrap()["controllers"][row][field] = value;
+                assert!(!verified_drive(&copy, mode, Some(request), &receipt));
+            }
+        }
     }
     #[test]
     fn managed_completion_requires_correlated_drive_and_current_effort_free_controller_set() {

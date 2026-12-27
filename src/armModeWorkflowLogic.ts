@@ -23,7 +23,7 @@ export function isExplicitDisable(mode: string) {
 export function workflowSteps(mode: string) {
   if (isExplicitDisable(mode)) return ARM_STEPS.filter((s) => !["startup", "planner"].includes(s.id));
   if (mode === "moveit") return ARM_STEPS.filter((s) => ["prepare", "planner", "ready"].includes(s.id));
-  return ARM_STEPS.filter((s) => (mode === "trajectory" || s.id !== "planner") &&
+  return ARM_STEPS.filter((s) => (mode === "trajectory" || mode === "friction-id" || s.id !== "planner") &&
     (mode !== "stop" || !["startup", "verify"].includes(s.id)));
 }
 

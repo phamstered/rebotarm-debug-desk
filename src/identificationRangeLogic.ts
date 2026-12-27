@@ -116,6 +116,26 @@ const poseSigns = [
   [0, 1, 0, 1, -1, 0], [0, -1, 0, -1, 1, 0],
 ];
 
+// STANDARD_12_V1 has a smaller shoulder amplitude, so poses 5/6 use J2 high.
+export function gravityStandardPoses() {
+  const centers = [0, -.7, -.8, 0, 0, 0];
+  const amplitudes = [.45, .4, .45, .3, .25, .35];
+  return poseSigns.map((signs, i) => signs.map((sign, j) =>
+    microrad(centers[j] + amplitudes[j] * (j === 1 && (i === 4 || i === 5) ? 1 : sign)) / 1e6));
+}
+
+export function gravityStart(positions?: number[]) {
+  if (positions?.length !== 6 || !Array.from(positions).every(q =>
+    Number.isFinite(q) && microrad(q) >= -2147483648 && microrad(q) <= 2147483647)) return;
+  return positions.map(microrad).join(",");
+}
+
+export function matchesGravityStart(confirmed?: string, actual?: number[]) {
+  if (!confirmed || !gravityStart(actual)) return false;
+  const q = confirmed.split(",").map(Number);
+  return q.length === 6 && actual!.every((value, j) => Math.abs(value - q[j] / 1e6) <= .003);
+}
+
 export function gravityWidePoses(ranges: Interval[]) {
   return poseSigns.map(signs => ranges.map(({ axis, lower, upper }) =>
     signs[axis] === 0 ? (lower + upper) / 2 : signs[axis] < 0 ? lower : upper));

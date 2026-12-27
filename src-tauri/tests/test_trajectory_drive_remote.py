@@ -1,5 +1,6 @@
 import copy
 import importlib.util
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -63,6 +64,31 @@ class IO:
 
 
 class Tests(unittest.TestCase):
+    def test_identification_requires_cold_mit_and_matching_receipt(self):
+        for preset in ('gravity', 'friction'):
+            io = self.resident('POS_VEL', 'POS_VEL')
+            self.assertIsNone(remote.transition(io, 'prepare', 'MIT', 127, .2, preset))
+            self.assertFalse(io.resident)
+            self.assertEqual(io.events.count('disable'), 1)
+            io = IO()
+            with self.assertRaisesRegex(RuntimeError, '预设'):
+                remote.transition(io, 'ready', 'MIT', 127, .2, preset)
+            io.current['identification'] = preset
+            receipt = remote.transition(io, 'ready', 'MIT', 127, .2, preset)
+            self.assertEqual(receipt['identification'], preset)
+            io = self.resident('MIT')
+            io.current['identification'] = preset
+            self.assertIsNone(remote.transition(io, 'prepare', 'POS_VEL', 127, .2))
+            self.assertFalse(io.resident)
+        for mode, mask in [('POS_VEL', 127), ('MIT', 63)]:
+            io = IO()
+            with self.assertRaises(ValueError):
+                remote.transition(io, 'prepare', mode, mask, .2, 'gravity')
+            self.assertEqual(io.events, [])
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, '更新 Jetson'):
+                remote.require_identification_install(Path(tmp))
+
     def resident(self, mode='MIT', launch='MIT'):
         io = IO(mode)
         io.current.update(manager_pid=123, resident_switch=True, prepared=False, launch_drive_mode=launch)
@@ -210,6 +236,61 @@ class Tests(unittest.TestCase):
                 self.assertLessEqual(max(waits), .01)
                 self.assertEqual(calls, [])
                 self.assertEqual(run.events, [])
+
+    def test_identification_switch_requires_same_writer_read_before_hold(self):
+        cases = [
+            ('friction', 'gravity', {}), ('none', 'friction', {}), ('gravity', 'none', {}),
+            ('none', 'none', {}), ('friction', 'gravity', {'identification': 'gravity'}),
+            ('gravity', 'none', {'manager_pid': 81}), ('none', 'friction', {'source_id': '41'}),
+            ('friction', 'gravity', {'ready': False}), ('gravity', 'none', {'hold_for_switch': True}),
+            ('none', 'gravity', 'timeout'), ('gravity', 'friction', 'expired'),
+            ('none', 'gravity', 'rejected'),
+        ]
+        for before, after, problem in cases:
+            with self.subTest(before=before, after=after, problem=problem):
+                io = IO()
+                io.current.update(identification=before, manager_pid=80)
+                session = remote.SessionIO.__new__(remote.SessionIO)
+                session.directory, session.identification, session.writer = Path('/installed'), after, None
+                io.prepare_services = session.prepare_services
+                writer = remote.RosIO.__new__(remote.RosIO)
+                writer.prepare_services = lambda runtime, **kwargs: 5.
+                writer.trigger_type, writer.ros = object(), object()
+                clients, destroyed, reads = [], [], []
+
+                def client(kind, name):
+                    self.assertIs(kind, writer.trigger_type)
+                    clients.append(name)
+                    return name
+
+                writer.node = SimpleNamespace(create_client=client, destroy_client=destroyed.append)
+
+                def read(ros, node, target, deadline):
+                    self.assertIs(ros, writer.ros)
+                    self.assertIs(node, writer.node)
+                    self.assertEqual(deadline, 5.)
+                    self.assertFalse(io.events)
+                    reads.append(target)
+                    if problem == 'timeout':
+                        raise RuntimeError('deadline')
+                    value = dict(io.current, **problem) if isinstance(problem, dict) else io.current
+                    return SimpleNamespace(success=problem != 'rejected', message=json.dumps(value))
+
+                with patch.dict('sys.modules', rclpy=SimpleNamespace(init=lambda: None)), \
+                        patch.object(remote, 'RosIO', return_value=writer), \
+                        patch.object(remote, 'load_module', return_value=SimpleNamespace(read_service=read)), \
+                        patch.object(remote.time, 'monotonic', return_value=5. if problem == 'expired' else 4.):
+                    if problem:
+                        with self.assertRaisesRegex(RuntimeError, 'deadline|unconfirmed drive'):
+                            remote.transition(io, 'prepare', 'MIT', 127, .2, after)
+                        self.assertFalse(io.events)
+                    else:
+                        remote.transition(io, 'prepare', 'MIT', 127, .2, after)
+                        self.assertEqual(io.events, ['hold_for_switch', 'stationary', 'disable', 'disabled', 'preflight'])
+                expected = [] if before == after == 'none' else ['/microros_stm32h723_hardware/trajectory_drive_status']
+                self.assertEqual(reads, expected)
+                self.assertEqual(clients, expected)
+                self.assertEqual(destroyed, clients)
 
     def test_session_observer_has_no_mutation_path_or_fallback(self):
         io = remote.SessionIO.__new__(remote.SessionIO)

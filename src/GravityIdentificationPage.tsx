@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BridgeClient } from "./bridge";
+import { identificationPreset, identificationIssue } from "./identificationModeLogic";
+import type { RosControlStatus, TrajectoryDriveStatus } from "./types";
 import { GravityActionPanel } from "./GravityActionPanel";
 import { IdentificationLivePlot } from "./IdentificationLivePlot";
 import { useIdentificationRange } from "./IdentificationRange";
@@ -30,6 +32,12 @@ type Props = {
   directionSupported?: boolean;
   tripleSupported?: boolean;
   wideSupported?: boolean;
+  managedSupported?: boolean;
+  sweepModelReady?: boolean;
+  trajectoryDrive?: TrajectoryDriveStatus;
+  controllers?: RosControlStatus | null;
+  hardwareMode?: number;
+  onControl?(): void;
   onBack?(): void;
   onSessionActiveChange?(active: boolean): void;
   onBusyChange?(reason: string): void;
@@ -103,9 +111,21 @@ function SweepPreview({ plan }: { plan: SweepPlan }) {
 
 export function GravityIdentificationPage({
   bridge, connected, connectionKey, topic = "/stm32/joint_states", urdf = "", liveBlocked = "", sweepSupported, directionSupported, tripleSupported, wideSupported,
-  onSessionActiveChange, onBusyChange, onBack,
+  onSessionActiveChange, onBusyChange, onBack, managedSupported, sweepModelReady, trajectoryDrive, controllers, hardwareMode, onControl,
 }: Props) {
+  const preset = identificationPreset(trajectoryDrive);
   const [tab, setTab] = useState<keyof typeof tabs>("gravity");
+  const [legacy, setLegacy] = useState(false);
+  const canUseLegacy = managedSupported && !trajectoryDrive?.managed && hardwareMode === 3;
+  const managed = !!((managedSupported && !(legacy && canUseLegacy)) || trajectoryDrive?.managed);
+  const modeIssue = !managed ? "" : !managedSupported ? "当前 Bridge 未提供受管辨识，请先升级 Bridge 与控制栈" :
+    topic !== "/stm32/joint_states" ? "受管重力辨识需要 /stm32/joint_states 原始反馈" :
+    identificationIssue("gravity-id", trajectoryDrive, controllers) ||
+    (hardwareMode === 0 || hardwareMode === 1 ? "" : "等待七轴 MIT 保持或跟踪反馈");
+  const presetKey = JSON.stringify([trajectoryDrive?.boot_id, trajectoryDrive?.control_epoch,
+    trajectoryDrive?.source_id, trajectoryDrive?.lease_id, preset, managed]);
+  useEffect(() => setLegacy(false), [bridge, connectionKey, canUseLegacy]);
+  const selectedSession = useRef("");
   const [remote, setRemote] = useState(false);
   const [axis, setAxis] = useState(1);
   const [triple, setTriple] = useState(false);
@@ -124,16 +144,29 @@ export function GravityIdentificationPage({
   const { progress, dataset, previous, notice, feedback, inMotion, fileTask, fileOperation, replaceDataset } = capture;
   const busy = !!progress || !!fileTask;
   const sweep = !!progress?.id;
+  useEffect(() => {
+    if (!connected) { selectedSession.current = ""; return; }
+    if (!preset || !trajectoryDrive?.fresh || !trajectoryDrive.ready || selectedSession.current === presetKey) return;
+    selectedSession.current = presetKey;
+    if (!busy && !remote) setTab(preset === "gravity-id" ? "action" : "friction");
+  }, [presetKey, preset, connected, trajectoryDrive?.fresh, trajectoryDrive?.ready, busy, remote]);
   const canCancel = progress?.phase === "submitting" || progress?.phase === "running";
   const reason = blocked || feedback || (gravity ? model.error : "");
+  const frictionIssue = preset === "gravity-id" ? "请先切换到摩擦辨识 · MIT 或普通 Trajectory · MIT" :
+    preset === "friction-id" ? identificationIssue(preset, trajectoryDrive, controllers) :
+    managedSupported && (!trajectoryDrive?.managed || !trajectoryDrive.fresh || !trajectoryDrive.ready ||
+      !trajectoryDrive.active || trajectoryDrive.drive_mode !== "MIT" || trajectoryDrive.hold_for_switch || trajectoryDrive.motion_inhibited)
+      ? "请核验摩擦辨识 · MIT 或普通 Trajectory · MIT 驱动已就绪" : "";
   const autoReason = reason || (!nativeDesktop() ? "自动往返需使用原生桌面" :
     !sweepSupported ? "请更新 ROS 2 控制栈和 Bridge，或检查运行模式" :
+    frictionIssue || (sweepModelReady === false ? "等待 MoveIt 提供六轴模型与限位，请核对规划服务" :
     !gravityAvailable ? "等待远端任务核验。如未恢复，请到自动重力任务页核验" :
-    inMotion ? "请等待六轴停稳，速度绝对值均须 ≤ 0.02 rad/s" : "");
+    inMotion ? "请等待六轴停稳，速度绝对值均须 ≤ 0.02 rad/s" : ""));
   const range = useIdentificationRange({
     urdf, positions: capture.positions, axis, connected, supported: wideSupported && sweepSupported,
     running: sweep, locked: busy, blocked: !!autoReason || busy || gravity, disarm: () => confirmSweep(undefined),
   });
+  useEffect(() => { range.clear(); }, [presetKey]);
   const limits = useMemo(() => armLimits(urdf), [urdf]);
   const tripleUnavailable = !nativeDesktop() || !connected ? "三档对照需要原生桌面实时连接" :
     !tripleSupported || !sweepSupported ? "三档对照需要更新 Bridge 和控制栈" :
@@ -258,7 +291,12 @@ export function GravityIdentificationPage({
     </nav>
     <div className="id-body">
       <div hidden={tab !== "action"}>
-        <GravityActionPanel bridge={bridge} connected={connected} connectionKey={connectionKey} onSessionActiveChange={setRemote}
+        {canUseLegacy && !remote && <details className="ga-legacy">
+          <summary>旧版独占环境</summary>
+          <label className="ga-check"><input type="checkbox" checked={legacy} onChange={e => setLegacy(e.target.checked)} />
+            已独立启动 state_only 和 /StartGravityID，使用旧版整组指令</label>
+        </details>}
+        <GravityActionPanel managed={managed} modeIssue={modeIssue} presetKey={presetKey} onControl={onControl} bridge={bridge} connected={connected} connectionKey={connectionKey} onSessionActiveChange={setRemote}
           onAvailabilityChange={setGravityAvailable} urdf={urdf} wideSupported={wideSupported}
           positions={feedback ? undefined : capture.positions} inMotion={inMotion}
           latestStationaryPositions={capture.latestStationaryPositions}
@@ -299,6 +337,9 @@ export function GravityIdentificationPage({
           {!gravity && <div className="id-auto">
             <div className="id-row"><h3>自动往返 · J{axis + 1}</h3><small>选择测试轴</small></div>
             <small>自动往返会采样并尝试拟合，无需点击「开始只读采样」。</small>
+            {managedSupported && !preset && frictionIssue && !busy && onControl &&
+              <button type="button" onClick={onControl}>前往控制模式选择摩擦辨识 · MIT</button>}
+            {preset === "gravity-id" && !busy && onControl && <button type="button" onClick={onControl}>切换辨识模式</button>}
             {axes}
             {range.picker}
             {!range.wide && <div className="id-range">

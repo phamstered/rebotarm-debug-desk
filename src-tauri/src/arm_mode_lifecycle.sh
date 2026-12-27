@@ -148,8 +148,12 @@ if r.get("resident_switch") is True:
         sys.exit("Resident launch identity is not verified")
 elif drive != sys.argv[2]:
     sys.exit("Running drive conflicts with launch")
+preset = r.get("identification", "none")
+if preset != "none":
+    if preset not in ("gravity", "friction") or drive != "MIT" or sys.argv[3] != "1":
+        sys.exit("请先支撑并退出辨识模式。未确认回零，不会自动执行 RETURN。")
 print(drive)
-' "$1" "$launch" <<<"$snapshot"
+' "$1" "$launch" "${arm_home_confirmed:-0}" <<<"$snapshot"
 }
 
 arm_has_controller() {

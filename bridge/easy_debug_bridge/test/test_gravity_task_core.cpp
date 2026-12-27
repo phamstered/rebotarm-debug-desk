@@ -37,5 +37,18 @@ int main() {
   assert(!task.observe_stop(t+std::chrono::seconds(2),3,3,true,3,41));
   assert(!task.observe_stop(t+std::chrono::seconds(3),4,4,true,3,42));
   assert(task.observe_stop(t+std::chrono::milliseconds(3201),5,5,true,3,42));
+  task.start(7,"managed",t,"boot-a");
+  assert(!task.send_managed_lease(t));
+  task.accepted("managed");
+  assert(task.send_managed_lease(t));
+  assert(!task.send_managed_lease(t+std::chrono::seconds(5)));
+  task.lost(7);
+  assert(!task.send_managed_lease(t));
+  task.result("managed","canceled","{}",t,10,10);
+  assert(!task.observe_stop(t+std::chrono::seconds(1),11,11,true,1));
+  assert(task.observe_stop(t+std::chrono::seconds(2),12,12,true,1));
+  task.start(7,"legacy",t);task.result("legacy","succeeded","{}",t,10,10);
+  assert(!task.observe_stop(t+std::chrono::seconds(1),11,11,true,1));
+  assert(!task.observe_stop(t+std::chrono::seconds(2),12,12,true,1));
   std::cout<<"Gravity task core tests passed\n";
 }

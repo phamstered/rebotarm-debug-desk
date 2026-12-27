@@ -29,6 +29,7 @@ TrajectoryDriveRuntime parse_runtime(const std::string &json) {
     return text == "true";
   };
   TrajectoryDriveRuntime r;
+  r.identification = tree.get<std::string>("identification", "none");
   const auto mode = tree.get<std::string>("drive_mode");
   if (mode != "MIT" && mode != "POS_VEL") throw std::runtime_error("未知轨迹驱动模式");
   r.mode = mode == "MIT" ? motor_v2::mit : motor_v2::pos_vel;
@@ -151,6 +152,7 @@ std::string TrajectoryDriveRegistry::Snapshot::identity() const {
   std::ostringstream out;
   out << std::setprecision(17) << r.managed << ':' << unsigned(r.mode) << ':' << r.mask << ':'
       << r.boot << ':' << r.epoch << ':' << r.source << ':' << r.lease << ':' << r.speed;
+  if (r.identification != "none") out << ':' << r.identification;
   return out.str();
 }
 std::string TrajectoryDriveRegistry::Snapshot::json() const {
@@ -161,6 +163,7 @@ std::string TrajectoryDriveRegistry::Snapshot::json() const {
       << "{\"discovered\":" << drive.discovered << ",\"fresh\":" << drive.fresh(at)
       << ",\"managed\":" << (drive.have && r.managed) << ",\"ready\":" << reason.empty()
       << ",\"message\":" << position_json_quote(reason)
+      << ",\"identification\":" << position_json_quote(drive.have ? r.identification : "none")
       << ",\"drive_mode\":" << position_json_quote(drive.have ? (r.mode == motor_v2::mit ? "MIT" : "POS_VEL") : "unknown")
       << ",\"active\":" << (drive.have && r.active) << ",\"motion_inhibited\":" << (drive.have && r.inhibited)
       << ",\"hold_for_switch\":" << (drive.have && r.switch_hold);
