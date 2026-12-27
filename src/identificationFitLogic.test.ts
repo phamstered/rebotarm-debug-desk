@@ -174,3 +174,80 @@ describe("six-axis identification", () => {
     expect(fitIdentification("gravity", samples)[1].error).toContain("有限值");
   });
 });
+
+// A 50 Hz encoder moves consistently even while individual speed codes wobble.
+// Synthetic data only. The model is independent of the recovery algorithm.
+function noisyPasses(axis = 0, speeds = [.08, -.08, .16, -.16], viscous = .45) {
+  const rows: IdentificationSample[] = [];
+  const still = (axis + 3) % 6;
+  for (const speed of speeds) {
+    for (let i = 0; i <= 90; i++) {
+      const t = (i - 45) * .02;
+      const position = six(), velocity = six(), effort = six();
+      position[axis] = Math.round((t * speed + .00045 * Math.sin(i * .8)) * 65535 / 25) * 25 / 65535;
+      velocity[axis] = speed + .027 * Math.cos(i * .8);
+      velocity[still] = i % 7 === 0 ? -.022 : 0;
+      effort[axis] = .5 + .7 * position[axis] + Math.sign(speed) * .14 + viscous * speed;
+      rows.push({ timeS: 1_800_000_000 + rows.length * .02, position, velocity, effort });
+    }
+  }
+  return rows;
+}
+
+describe("friction under fluctuating speed feedback", () => {
+  it.each([0, 1, 2, 3, 4, 5])("recovers two measured speeds and unique pairs on J%i (zero-based)", axis => {
+    const rows = noisyPasses(axis);
+    const fit = fitIdentification("friction", rows)[axis];
+    expect(fit.error).toBeUndefined();
+    expect(fit.count).toBeGreaterThan(25);
+    expect(fit.span).toBeCloseTo(.08, 2);
+    expect(fit.intercept).toBeCloseTo(.14, 2);
+    expect(fit.slope).toBeCloseTo(.45, 1);
+    expect(fit.rejected + 2 * fit.count).toBe(rows.length);
+    expect(fit.count).toBeLessThanOrEqual(rows.filter(s => s.velocity[axis] < 0 && !s.velocity[(axis + 3) % 6]).length);
+  });
+  it("preserves observations but refuses a strongly decreasing friction curve", () => {
+    const fit = fitIdentification("friction", noisyPasses(0, undefined, -.95))[0];
+    expect(fit.count).toBeGreaterThanOrEqual(6);
+    expect(fit.error).toContain("下降");
+    expect(fit.slope).toBeUndefined();
+    expect(fit.intercept).toBeUndefined();
+  });
+  it("does not rescue one-way travel, a single speed or disjoint poses", () => {
+    expect(fitIdentification("friction", noisyPasses(0, [.08, .16]))[0].count).toBe(0);
+    expect(fitIdentification("friction", noisyPasses(0, [.08, -.08]))[0].error).toContain("两档");
+    const rows = noisyPasses();
+    for (const s of rows) if (s.velocity[0] < 0) s.position[5] += .02;
+    expect(fitIdentification("friction", rows)[0].count).toBe(0);
+  });
+  it("never uses speed alone, stitches gaps or averages away reversals or sustained second-axis motion", () => {
+    for (const change of [
+      (s: IdentificationSample) => { s.position[0] = 0; },
+      (s: IdentificationSample) => { s.velocity[0] *= 1.6; },
+      (s: IdentificationSample, i: number) => { s.timeS += Math.floor(i / 8) * .25; },
+      (s: IdentificationSample, i: number) => { if (!(i % 6)) s.velocity[0] *= -1; },
+      (s: IdentificationSample, i: number) => { s.position[2] += .0015 * i; },
+      (s: IdentificationSample, i: number) => { s.velocity[2] = i % 2 ? .07 : 0; },
+    ]) {
+      const samples = noisyPasses();
+      samples.forEach(change);
+      expect(fitIdentification("friction", samples)[0].count).toBe(0);
+    }
+  });
+});
+
+it.each([.05, .1, .15, .25])("does not turn a continuous %f rad/s² ramp into distinct plateaus", acceleration => {
+  const rows: IdentificationSample[] = [];
+  for (const direction of [1, -1]) {
+    for (let i = 0; i <= .2 / acceleration * 50; i++) {
+      const t = direction > 0 ? i / 50 : .2 / acceleration - i / 50;
+      const v = direction * (.02 + acceleration * t);
+      const position = six(), velocity = six(), effort = six();
+      position[0] = .02 * t + acceleration * t * t / 2;
+      velocity[0] = v;
+      effort[0] = direction * .25 + v * .3;
+      rows.push({ timeS: rows.length * .02, position, velocity, effort });
+    }
+  }
+  expect(fitIdentification("friction", rows)[0].count).toBe(0);
+});

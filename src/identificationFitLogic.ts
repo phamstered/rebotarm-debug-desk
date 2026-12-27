@@ -20,6 +20,8 @@ export type JointFit = {
   slope?: number;
   rmse?: number;
   points: Point[];
+  /** Sampling diagnostics stay on the desktop, separate from exportable coefficients. */
+  pairing?: { forward: number; reverse: number; matched: number; windowed: boolean; covered: boolean };
 };
 
 const AXES = [0, 1, 2, 3, 4, 5];
@@ -71,8 +73,9 @@ function staticPoses(samples: readonly IdentificationSample[]) {
 // motor_bridge.c motor_limits and damiao_protocol.c: 12-bit feedback,
 // ±10 rad/s on DM4340P (J1–3), ±30 rad/s on DM4310 (J4–6).
 // Opposite signs can decode one code apart, plus float32 rounding.
+const speedStep = (j: number) => (j < 3 ? 20 : 60) / 4095;
 function sameSpeed(j: number, a: number, b: number) {
-  const step = (j < 3 ? 20 : 60) / 4095;
+  const step = speedStep(j);
   const tolerance = Math.max(0.008, 0.1 * Math.min(Math.abs(a), Math.abs(b)), step + 2e-6);
   return Math.abs(a - b) <= tolerance;
 }
@@ -92,7 +95,26 @@ function encoderSpeed(run: IdentificationSample[], j: number) {
   return tq / tt;
 }
 
-type SteadySample = IdentificationSample & { speed: number };
+// Without this guard even a smooth acceleration can be split into short
+// "plateaus". Reject sustained trends explaining at least half the velocity
+// variation, but do not mistake a single encoder code transition for a ramp.
+function sustainedRamp(run: IdentificationSample[], j: number) {
+  const t0 = run[0].timeS;
+  const meanT = run.reduce((sum, s) => sum + (s.timeS - t0), 0) / run.length;
+  const meanV = run.reduce((sum, s) => sum + s.velocity[j], 0) / run.length;
+  let vv = 0, vt = 0, tt = 0, min = Infinity, max = -Infinity;
+  for (const s of run) {
+    const v = s.velocity[j], dv = v - meanV, dt = s.timeS - t0 - meanT;
+    min = Math.min(min, v);
+    max = Math.max(max, v);
+    vv += dv * dv;
+    vt += dv * dt;
+    tt += dt * dt;
+  }
+  return max - min > speedStep(j) + 2e-6 && vt * vt >= .5 * tt * vv;
+}
+
+type SteadySample = IdentificationSample & { speed: number; measured: number };
 
 /** Ignore reversals, starts and stops. Confirm that the encoder actually traversed the interval. */
 function steadyMotion(samples: readonly IdentificationSample[], j: number) {
@@ -100,7 +122,7 @@ function steadyMotion(samples: readonly IdentificationSample[], j: number) {
   let run: IdentificationSample[] = [];
   function flush() {
     const first = run[0], last = run.at(-1)!;
-    if (run.length >= 5 && last.timeS - first.timeS >= 0.2 - EPS) {
+    if (run.length >= 5 && last.timeS - first.timeS >= 0.2 - EPS && !sustainedRamp(run, j)) {
       const travelSpeed = (last.position[j] - first.position[j]) / (last.timeS - first.timeS);
       const speed = encoderSpeed(run, j);
       const measured = median(run.map(s => s.velocity[j]));
@@ -108,7 +130,7 @@ function steadyMotion(samples: readonly IdentificationSample[], j: number) {
           Math.abs(travelSpeed - measured) <= Math.abs(measured) * 0.25) {
         for (const sample of run) {
           if (sample.timeS - first.timeS >= 0.05 - EPS && last.timeS - sample.timeS >= 0.05 - EPS) {
-            steady.push({ ...sample, speed });
+            steady.push({ ...sample, speed, measured });
           }
         }
       }
@@ -132,9 +154,73 @@ function steadyMotion(samples: readonly IdentificationSample[], j: number) {
   return steady;
 }
 
+// A velocity code is an instantaneous measurement. At low speed a sequence
+// of valid codes can fluctuate far more than the actual travel rate. Accept
+// a centre frame only with independent evidence on BOTH sides of it.
+function windowMotion(samples: readonly IdentificationSample[], i: number, j: number, radius: number): SteadySample | undefined {
+  const center = samples[i];
+  const sign = Math.sign(center.velocity[j]);
+  let lo = i, hi = i;
+  // Bound the work even for very dense or malformed imports. Live capture
+  // is capped at 50 Hz. A window never crosses a feedback gap or reversal.
+  while (lo > 0 && i - lo < 64 && center.timeS - samples[lo - 1].timeS <= radius + EPS) lo--;
+  while (hi + 1 < samples.length && hi - i < 64 && samples[hi + 1].timeS - center.timeS <= radius + EPS) hi++;
+  const first = samples[lo], last = samples[hi];
+  const before = center.timeS - first.timeS, after = last.timeS - center.timeS;
+  if (hi - lo < 8 || Math.min(before, after) < .8 * radius - EPS) return;
+  const elapsed = before + after;
+  const travel = (last.position[j] - first.position[j]) / elapsed;
+  if (sign * travel < .04 - EPS) return;
+  const run = samples.slice(lo, hi + 1);
+  const speed = encoderSpeed(run, j);
+  if (sign * speed < .04 - EPS || !sameSpeed(j, speed, travel)) return;
+  const left = (center.position[j] - first.position[j]) / before;
+  const right = (last.position[j] - center.position[j]) / after;
+  if (Math.max(Math.abs(left - speed), Math.abs(right - speed)) > .25 * Math.abs(speed)) return;
+
+  // Check the integral of the velocity feedback independently of the encoder.
+  // A spike on another axis cannot contribute a torque point; its neighbours
+  // still need a quiet average AND bounded position range on each held joint.
+  const min = first.position.slice(), max = first.position.slice(), motion = AXES.map(() => 0);
+  let moving = 0, meanResidual = 0;
+  for (let k = lo; k <= hi; k++) {
+    const s = samples[k];
+    if (s.velocity[j] * sign < -STILL) return;
+    if (s.velocity[j] * sign >= .04) moving++;
+    meanResidual += s.position[j] - speed * (s.timeS - center.timeS);
+    if (k === lo) continue;
+    const prev = samples[k - 1], dt = s.timeS - prev.timeS;
+    if (dt > GAP_S + EPS || (s.position[j] - prev.position[j]) * sign < -2 * 25 / 65535) return;
+    for (const axis of AXES) {
+      min[axis] = Math.min(min[axis], s.position[axis]);
+      max[axis] = Math.max(max[axis], s.position[axis]);
+      const a = s.velocity[axis], b = prev.velocity[axis];
+      motion[axis] += dt * (axis === j ? a + b : Math.abs(a) + Math.abs(b)) / 2;
+    }
+  }
+  if (moving < .6 * run.length || AXES.some(k => k !== j &&
+      (max[k] - min[k] > POSE_TOLERANCE || motion[k] / elapsed > STILL))) return;
+  const measured = motion[j] / elapsed;
+  if (sign * measured < .04 - EPS || !sameSpeed(j, speed, measured) || sustainedRamp(run, j)) return;
+  meanResidual /= run.length;
+  const tolerance = .12 * Math.abs(travel) * elapsed;
+  if (run.some(s => Math.abs(s.position[j] - speed * (s.timeS - center.timeS) - meanResidual) > tolerance)) return;
+  return { ...center, speed, measured };
+}
+
+function withWindowMotion(samples: readonly IdentificationSample[], j: number, strict: SteadySample[]) {
+  const byTime = new Map(strict.map(s => [s.timeS, s]));
+  const moving: SteadySample[] = [];
+  samples.forEach((s, i) => {
+    if (Math.abs(s.velocity[j]) < .04 || s.velocity.some((v, k) => k !== j && Math.abs(v) > STILL)) return;
+    const candidate = byTime.get(s.timeS) ?? windowMotion(samples, i, j, .5) ?? windowMotion(samples, i, j, .25);
+    if (candidate) moving.push(candidate);
+  });
+  return moving;
+}
+
 /** At equal poses, the half-difference removes gravity and constant torque offset. */
-function frictionPairs(samples: readonly IdentificationSample[], j: number): Observation[] {
-  const moving = steadyMotion(samples, j);
+function frictionPairs(moving: readonly SteadySample[], j: number): Observation[] {
   const cell = (s: IdentificationSample) => Math.floor(s.position[j] / POSE_TOLERANCE);
   const reverse = new Map<number, Set<SteadySample>>();
   for (const sample of moving) {
@@ -152,6 +238,7 @@ function frictionPairs(samples: readonly IdentificationSample[], j: number): Obs
     for (const key of [cell(forward), cell(forward) - 1, cell(forward) + 1]) {
       for (const candidate of reverse.get(key) ?? []) {
         if (!sameSpeed(j, speed, -candidate.velocity[j]) || !sameSpeed(j, forward.speed, -candidate.speed) ||
+            !sameSpeed(j, forward.measured, -candidate.measured) ||
             !samePose(forward, candidate)) continue;
         const d = AXES.reduce((sum, k) => sum + (forward.position[k] - candidate.position[k]) ** 2, 0);
         if (d < distance) {
@@ -169,6 +256,47 @@ function frictionPairs(samples: readonly IdentificationSample[], j: number): Obs
     });
   }
   return pairs;
+}
+
+// Only revisit missing speed coverage. Never retry based on the fitted
+// coefficients, residuals or torque sign. Every raw frame is paired at most once.
+function coversSpeeds(rows: Point[]) {
+  if (rows.length < 6) return false;
+  const speeds = rows.map(r => r.x).sort((a, b) => a - b);
+  return speeds.at(-3)! - speeds[2] >= .05 - EPS;
+}
+
+function fitFriction(samples: readonly IdentificationSample[], j: number): JointFit {
+  const strict = steadyMotion(samples, j);
+  let moving = strict, pairs = frictionPairs(moving, j);
+  if (!coversSpeeds(pairs)) {
+    const extra = withWindowMotion(samples, j, strict);
+    if (extra.length > strict.length) {
+      const combined = frictionPairs(extra, j);
+      if (coversSpeeds(combined) || combined.length >= pairs.length) {
+        moving = extra;
+        pairs = combined;
+      }
+    }
+  }
+  const forward = moving.filter(s => s.speed > 0).length;
+  const fit = fitLine(false, pairs, samples.length);
+  fit.pairing = {
+    forward, reverse: moving.length - forward, matched: pairs.length,
+    windowed: moving !== strict, covered: coversSpeeds(fit.points),
+  };
+  if (!pairs.length) {
+    if (moving.length === 0) fit.error = "未找到正反向匀速段，请核对位移、速度和其他轴是否静止";
+    else if (forward === 0 || forward === moving.length) fit.error = "只找到单向匀速段，请核对正反向实际行程";
+    else fit.error = "正反向匀速段的姿态或速率不匹配，请核对重合区间";
+  }
+  return fit;
+}
+
+/** A scale comparison for review, not a statistical confidence interval. */
+export function weakViscousSignal(fit?: JointFit) {
+  return !!fit?.pairing && fit.slope !== undefined && fit.rmse !== undefined &&
+    fit.rmse > Math.max(EPS, fit.slope * fit.span);
 }
 
 /** Start with repeated median slopes on bounded, evenly spaced anchors.
@@ -224,7 +352,10 @@ function fitLine(gravity: boolean, observations: Observation[], total: number): 
   let intercept = meanY - slope * meanX;
   if (gravity && slope <= 0) return { ...report(), error: "重力比例非正，请检查模型、力矩和轴方向" };
   if (!gravity) {
-    if (intercept < -0.02 || slope * span() < -0.02 || meanY <= 0) {
+    if (meanY > 0 && slope * span() < -0.02) {
+      return { ...report(), error: "阻力随速率升高而下降，非负黏性模型不适用。请复核匀速段和力矩方向" };
+    }
+    if (intercept < -0.02 || meanY <= 0) {
       return { ...report(), error: "摩擦参数为负或无阻力信号，请检查力矩方向与匀速区间" };
     }
     // For sub-noise negative estimates use the corresponding nonnegative LS boundary.
@@ -260,11 +391,12 @@ export function fitIdentification(kind: "gravity" | "friction", samples: readonl
   }
   const poses = gravity ? staticPoses(samples) : [];
   return AXES.map(j => {
-    const observations = gravity ? poses.map(pose => ({
+    if (!gravity) return fitFriction(samples, j);
+    const observations = poses.map(pose => ({
       x: median(pose.map(s => s.gravity![j])),
       y: median(pose.map(s => s.effort[j])),
       frames: pose.length,
-    })) : frictionPairs(samples, j);
+    }));
     return fitLine(gravity, observations, samples.length);
   });
 }

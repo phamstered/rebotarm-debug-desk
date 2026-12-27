@@ -465,7 +465,7 @@ Gravity ID status（推送或应答）：
 
 导出的 `rebotarm.samples.v1` JSON 包含 `joints`（按 joint1…joint6 排列）与 `samples`（只读或小行程采集最多 8,000 帧，大行程往返和样本导入最多 20,000 帧）。每帧有严格递增的 `timeS`、六项数组 `position/velocity/effort`，静态重力拟合另需六项模型力矩 `gravity`。同一数据集须全部提供或全部省略该字段。所有数值必须有限，样本文件上限 16 MiB。原生样本保存使用 `save_identification_samples`，只允许主窗口或辨识页写绝对路径的 `.json` 文件。普通诊断快照保持原限制。
 
-参数报告使用 `schema:"rebotarm.identification.v1"`、`kind:"gravity"|"friction"`、`source:"live"|"import"|"example"`。六行 `joints` 按臂关节顺序携带 `name/count/rejected/span`。未拟合轴给出 `error`。有效行包含 `rmse_nm` 及重力的 `scale/bias_nm` 或摩擦的 `coulomb_nm/viscous_nm_s_rad`。自动重力报告的 `count` 为反馈中的姿态总数，无法从 Action 获取的统计量填 `null`。
+参数报告使用 `schema:"rebotarm.identification.v1"`、`kind:"gravity"|"friction"`、`source:"live"|"import"|"example"`。六行 `joints` 按臂关节顺序携带 `name/count/rejected/span`。未拟合轴给出 `error`。摩擦的 `count` 统计保留的正反向配对，`rejected` 为未用作配对力矩的帧数。时间窗验速的辅助帧不会增加配对数，分阶段计数和黏性复核提示只在桌面展示。有效行包含 `rmse_nm` 及重力的 `scale/bias_nm` 或摩擦的 `coulomb_nm/viscous_nm_s_rad`。自动重力报告的 `count` 为反馈中的姿态总数，无法从 Action 获取的统计量填 `null`。
 
 除自动重力任务明确勾选热加载外，应用参数需要在 Jetson 调用控制栈 CLI。以下命令只预览所选轴。
 
