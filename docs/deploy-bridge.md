@@ -33,7 +33,7 @@ Bridge 源码在仓库 `bridge/easy_debug_bridge`，依赖 ROS 2 Humble、Boost.
 ### 安装要求和验证
 
 - Mac 需要本项目的 [构建环境](./install)、可写的 `/Applications` 和已签名的 `Robot Console.app`。脚本校验应用标识、签名完整性、内置 Bridge 源码及构建 ID，并核对新进程路径和 PID。支持本机临时签名。
-- Jetson 使用 Ubuntu 22.04、ROS 2 Humble、Python 3.10、`~/Project/rebotarm-ros2-stack/install/setup.bash` 和 `~/easy_debug_bridge` 下的独立包 `--symlink-install` 布局。需要现有的重力 Action、可选大行程和自动方向头文件、JTC 测试依赖。仅适用于 ROS 域 0、`127.0.0.1:8765` 和标准的 `/stm32/joint_states`、`/stm32/joint_commands`、`/stm32/status`。自定义启动参数、其他端口或首次安装请使用分项部署。
+- Jetson 使用 Ubuntu 22.04、ROS 2 Humble、Python 3.10、`~/Project/rebotarm-ros2-stack/install/setup.bash` 和 `~/easy_debug_bridge` 下的独立包 `--symlink-install` 布局。需要现有的重力 Action、可选大行程、自动方向和三档往返头文件（`REBOTARM_HAS_TRIPLE_FRICTION=1`）、JTC 测试依赖。仅适用于 ROS 域 0、`127.0.0.1:8765` 和标准的 `/stm32/joint_states`、`/stm32/joint_commands`、`/stm32/status`。自定义启动参数、其他端口或首次安装请使用分项部署。
 - 预检要求反馈新鲜且七轴失能已核验，没有租约、切换、错误、轨迹交接保持或已报告的忙碌任务。某些状态查询仅对指定任务 ID 有效，请先在原会话确认任务均已结束。任何客户端仍保持连接时禁止切换。
 - 两端按更新 ID 加锁后，先预装桌面。调用 `deploy:bridge` 使用的同一部署模块同步到独立工作区，低优先级、两路并行编译 Release，检查依赖并运行 8 项隔离测试，覆盖辨识、直接轨迹、JTC 接收时序和视觉核心。旧进程在准备期间继续使用原来的文件。若同名现场配置与仓库不一致，脚本停止并列出冲突路径。
 - 切换前再次检查 PID、启动时间、监听者、映像、硬件启动标识、控制代次和序列号。只向已核对的进程句柄发出退出请求，逐项交换该包的源码、运行时构建产物和安装目录。保留额外的现场源文件。新编译的测试与 CMake 缓存留在候选工作区，生产 `build/easy_debug_bridge` 仅保留安装所需的文件。要在生产路径重新执行 CTest 须先重新构建。
@@ -60,7 +60,7 @@ Bridge 源码在仓库 `bridge/easy_debug_bridge`，依赖 ROS 2 Humble、Boost.
 使用摩擦自动往返或直接轨迹时，先确认没有执行中或待核验的控制任务。Bridge 重启会丢失内存中的任务记录。
 
 1. **先更新并重新打开桌面应用。** 新桌面仍可读取旧版任务结果。若跳过 Bridge 升级，旧版仍按 Topic 和原来的反馈检查执行。
-2. 更新 Jetson Bridge 并重启。摩擦自动往返需要在含 `friction_sweep.hpp` 的 ROS 2 控制栈 overlay 下构建。缺少该头文件或需要单侧往返而头文件过旧时，先更新控制栈。
+2. 更新 Jetson Bridge 并重启。摩擦自动往返需要在含 `friction_sweep.hpp` 的 ROS 2 控制栈 overlay 下构建。若头文件过旧，先更新控制栈。三档小行程需要握手同时返回 `friction_triple_supported:true` 和 `trajectory_action_supported:true`。全量更新会检查头文件和新进程能力，分项部署连接旧版时三档入口不可用。
 3. 重新连接，核对运行中的 `bridge_build_id`。兼容模式下 `hello.trajectory_action_supported:true` 表示支持 JTC Action 结果。执行前仍需对应的控制器 active 且 `follow_joint_trajectory` Action 可用。
 
 新版 Bridge 会在发送前拒绝未声明支持新结果的旧客户端。详见[直接轨迹协议](./protocol#direct-jtc)。这次执行通道调整无需更改 JTC 容差或更新 STM32 固件。

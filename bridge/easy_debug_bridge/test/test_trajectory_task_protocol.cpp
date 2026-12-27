@@ -13,6 +13,68 @@ template<class F> void rejects(F operation) {
   bool failed=false;try {operation();} catch (const std::exception &) {failed=true;}assert(failed);
 }
 
+void three_speed_friction() {
+  auto base = json(R"({"result_protocol":"jtc_action_v1","friction_joint":"joint2","confirmation":"ARMED","friction_profile":"triple_negative_offset","friction_start_urad":-70000})");
+  for (auto key : {"friction_start_urad", "friction_profile", "friction_joint", "confirmation", "result_protocol"}) {
+    auto missing = base;
+    missing.erase(key);
+    rejects([&]{ parse_friction_request(missing); });
+    auto duplicate = base;
+    duplicate.add_child(key, base.get_child(key));
+    rejects([&]{ parse_friction_request(duplicate); });
+  }
+  for (auto key : {"friction_direction", "range_preview", "range_confirmation", "trajectory_points", "speeds"}) {
+    auto mixed = base;
+    mixed.put(key, "negative");
+    rejects([&]{ parse_friction_request(mixed); });
+  }
+  for (auto value : {"", "other", "triple", "triple_both_offset", "0.20", "TRIPLE_BOTH"}) {
+    auto bad = base;
+    bad.put("friction_profile", value);
+    rejects([&]{ parse_friction_request(bad); });
+  }
+  for (auto value : {"", "3.1", "-0", "01", "1e6", "9007199254740992"}) {
+    auto bad = base;
+    bad.put("friction_start_urad", value);
+    rejects([&]{ parse_friction_request(bad); });
+  }
+  if (!has_triple_friction) {
+    rejects([&]{ parse_friction_request(base); });
+    return;
+  }
+  PositionMotionModel model;
+  model.lower.assign(6,-1.);
+  model.upper.assign(6,1.);
+  model.upper[1] = 0;
+  std::vector<double> zeros(6), positions(6,0.1);
+  auto path = [&](const std::string &profile, double preview, double actual) {
+    auto fields = base;
+    fields.put("friction_profile", profile);
+    fields.put("friction_start_urad", std::llround(preview*1e6));
+    positions[1] = actual;
+    return friction_trajectory(parse_friction_request(fields),model,positions,zeros);
+  };
+  auto offset = path("triple_negative_offset", -.07, -.073);
+  assert(offset.points.size()==57 && std::abs(offset.points[4].positions[1]+.033)<1e-10);
+  assert(offset.points.back().positions==positions);
+  for (const auto &p: offset.points) {
+    assert(std::abs(p.velocities[1])<=.16);
+    for(size_t i=0;i<6;i++)if(i!=1)assert(p.positions[i]==positions[i]&&p.velocities[i]==0.);
+  }
+  rejects([&]{ path("triple_negative_offset", -.07, -.07301); });
+  rejects([&]{ path("triple_negative_offset", -.051, -.049); });
+  rejects([&]{ path("triple_negative", -.051, -.049); });
+  rejects([&]{ path("triple_both", -.13, -.129); });
+  rejects([&]{ path("triple_negative", -.01, -.009); });
+  assert(path("triple_negative",-.01,-.01).points.size()==49);
+  assert(path("triple_positive",-.99,-.99).points.size()==49);
+  assert(path("triple_positive_offset",-.935,-.935).points.size()==57);
+  const auto both = path("triple_both",-.5,-.5);
+  assert(both.points.size()==33 && both.points[21].velocities[1]==.20);
+  validate_direct_trajectory(both,model,positions,zeros,std::vector<double>(6,2.),std::vector<double>(6,2.));
+  rejects([&]{ friction_trajectory(parse_friction_request(base),model,positions,std::vector<double>(6,.03)); });
+}
+
 void directional_friction() {
   const auto home = json(R"({"result_protocol":"jtc_action_v1","friction_joint":"joint2","confirmation":"ARMED","friction_direction":"negative","friction_start_urad":-10000})");
   for (const auto *key : {"result_protocol", "friction_joint", "confirmation", "friction_direction", "friction_start_urad"}) {
@@ -218,6 +280,7 @@ void identification_ranges() {
 int main() {
   identification_ranges();
   directional_friction();
+  three_speed_friction();
   assert(parse_friction_request(json(R"({"result_protocol":"jtc_action_v1","friction_joint":"joint6","confirmation":"ARMED"})")).axis == 5);
   for (const auto &request : {R"({"result_protocol":"jtc_action_v1","friction_joint":"joint1"})",
         R"({"result_protocol":"jtc_action_v1","friction_joint":"joint7","confirmation":"ARMED"})",

@@ -93,6 +93,39 @@ mod tests {
     }
 
     #[test]
+    fn triple_sweep_requires_one_fixed_profile_and_confirmed_start() {
+        for profile in ["triple_both", "triple_negative", "triple_positive",
+                        "triple_negative_offset", "triple_positive_offset"] {
+            let tasks = configured();
+            let submit = |value: &Value| tasks.admit(owner("page-gravity", 1), value, Instant::now());
+            let msg = json!({"op":"trajectory_command","command_id":"direct-1","friction_joint":"joint2",
+                "confirmation":"ARMED","friction_profile":profile,"friction_start_urad":-70000});
+            for key in ["friction_profile", "friction_start_urad", "confirmation", "friction_joint"] {
+                let mut bad = msg.clone();
+                bad.as_object_mut().unwrap().remove(key);
+                assert!(submit(&bad).is_err());
+            }
+            for (key, value) in [
+                ("friction_direction", json!("negative")), ("friction_profile", json!("custom")),
+                ("friction_profile", Value::Null), ("friction_start_urad", json!("0")),
+                ("friction_start_urad", json!(0.5)), ("friction_start_urad", json!(9007199254740992_i64)),
+                ("velocities", json!([0.3])), ("trajectory_points", json!([])),
+                ("op", json!("gravity_id_send_goal")), ("friction_joint", json!("joint7")),
+            ] {
+                let mut bad = msg.clone();
+                bad[key] = value;
+                assert!(submit(&bad).is_err(), "{key}");
+            }
+            let mut mixed = msg.clone();
+            mixed["range_confirmation"] = json!("URDF_90");
+            mixed["range_preview"] = json!("-1000000:0");
+            assert!(submit(&mixed).is_err());
+            assert!(tasks.admit(owner("page-motion", 1), &msg, Instant::now()).is_err());
+            assert!(submit(&msg).unwrap().permit.unwrap()());
+        }
+    }
+
+    #[test]
     fn directional_sweep_requires_a_complete_preview_and_no_other_trajectory_fields() {
         let tasks = configured();
         let submit = |value: &Value| tasks.admit(owner("page-gravity", 1), value, Instant::now());

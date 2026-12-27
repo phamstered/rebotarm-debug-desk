@@ -571,6 +571,27 @@ def main(binary):
                 assert not robot.runtime['hold_for_switch']
                 print('PASS friction sweep admission, 25-point MIT action and verified cancellation', flush=True)
                 ready('MIT')
+                start = round(robot.positions['joint2'] * 1e6)
+                triple = dict(friction_profile='triple_both', friction_start_urad=start)
+                for extra in [dict(friction_start_urad=start + 4000), dict(friction_direction='negative'),
+                              dict(friction_profile='triple_positive'), dict(speeds=[0.08, 0.2])]:
+                    assert sweep(**{**triple, **extra})['evidence'] == 'not_published'
+                if ws.request('hello').get('friction_triple_supported'):
+                    reply = sweep(**triple)
+                    assert reply.get('accepted'), reply
+                    command = reply['command_id']
+                    wait_for(lambda: len(robot.trajectories) == total + 2)
+                    path = robot.trajectories[-1]
+                    assert len(path.points) == 33
+                    assert {p.velocities[1] for p in path.points} == {0., .08, -.08, .14, -.14, .20, -.20}
+                    assert ws.request('trajectory_cancel', command_id=command)['accepted']
+                    assert wait_for(finished)['result']['evidence'] == 'jtc_canceled'
+                    assert robot.holds == holds and robot.disables == disables
+                    print('PASS three-speed friction action and verified cancellation', flush=True)
+                    ready('MIT')
+                else:
+                    assert sweep(**triple)['evidence'] == 'not_published'
+                    assert len(robot.trajectories) == total + 1
             # A second client owns a stationary goal on the same mock server.
             # Delay the Bridge's goal response until after its user cancel ACK.
             # A broadcast cancellation would incorrectly cancel both goals.

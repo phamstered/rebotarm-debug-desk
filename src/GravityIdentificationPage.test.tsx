@@ -443,6 +443,151 @@ describe("wide identification plans", () => {
       expect(button("中止自动往返")).toBeEnabled();
     });
 
+  it.each([
+    [-.2, "triple_both", "0.08、0.14、0.20", "20.9"],
+    [-.068475, "triple_negative_offset", "0.06、0.09、0.16", "33.7"],
+    [-3.07, "triple_positive_offset", "0.06、0.09、0.16", "33.7"],
+    [-.01, "triple_negative", "0.06、0.11、0.16", "24.3"],
+  ] as const)("binds the three-speed preview from %s and sends no custom trajectory", async (q, profile, speeds, duration) => {
+    const api = fixture();
+    render(<GravityIdentificationPage bridge={api.bridge} connected sweepSupported directionSupported tripleSupported urdf={homeModel} />);
+    click("摩擦力辨识");
+    homeFrame(api, 101, q);
+    await refreshPosition();
+    expect(button("两档（默认）")).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(sweepCheck());
+    click("三档对照");
+    expect(sweepCheck()).not.toBeChecked();
+    expect(screen.getByLabelText("小行程预览")).toHaveTextContent(speeds);
+    expect(screen.getByLabelText("小行程预览")).toHaveTextContent(duration + " 秒");
+    if (profile === "triple_negative_offset") {
+      expect(screen.getByLabelText("小行程预览")).toHaveTextContent(/先向正方向.*→ -0.0285.*↔ -0.1885/);
+    }
+    fireEvent.click(sweepCheck());
+    click("启动 J2 自动往返");
+    expect(api.request.mock.calls.at(-1)![0]).toEqual({
+      op: "trajectory_command", command_id: expect.any(String), confirmation: "ARMED",
+      friction_joint: "joint2", friction_profile: profile, friction_start_urad: Math.round(q * 1e6),
+    });
+    homeFrame(api, 102, -.12);
+    await refreshPosition();
+    expect(button("两档（默认）")).toBeDisabled();
+    expect(screen.getByLabelText("小行程预览")).toHaveTextContent(speeds);
+  });
+
+  it("requires three-speed support and disarms when the offset or range changes", async () => {
+    const api = fixture();
+    const props = { bridge: api.bridge, connected: true, sweepSupported: true, directionSupported: true, wideSupported: true, urdf: homeModel };
+    const view = render(<GravityIdentificationPage {...props} />);
+    click("摩擦力辨识");
+    homeFrame(api, 10, -.051);
+    await refreshPosition();
+    expect(button("三档对照")).toBeDisabled();
+    view.rerender(<GravityIdentificationPage {...props} tripleSupported />);
+    click("三档对照");
+    fireEvent.click(sweepCheck());
+    homeFrame(api, 11, -.049);
+    click("启动 J2 自动往返");
+    expect(sweepCheck()).not.toBeChecked();
+    await refreshPosition();
+    fireEvent.click(sweepCheck());
+    click("大行程");
+    expect(screen.queryByText("三档对照")).toBeNull();
+    click("小行程");
+    expect(button("两档（默认）")).toHaveAttribute("aria-pressed", "true");
+    expect(sweepCheck()).not.toBeChecked();
+    click("三档对照");
+    fireEvent.click(sweepCheck());
+    view.rerender(<GravityIdentificationPage {...props} />);
+    expect(sweepCheck()).not.toBeChecked();
+    expect(api.request.mock.calls.every(([m]) => m.op === "gravity_id_status")).toBe(true);
+  });
+
+  it.each(["jtc_succeeded", "target_observed"])("only analyzes three stages after a matching JTC success (%s)", async evidence => {
+    const api = fixture();
+    render(<GravityIdentificationPage bridge={api.bridge} connected sweepSupported tripleSupported urdf={homeModel} />);
+    click("摩擦力辨识");
+    homeFrame(api, 100, -.2);
+    await refreshPosition();
+    click("三档对照");
+    fireEvent.click(sweepCheck());
+    click("启动 J2 自动往返");
+    const command_id = api.request.mock.calls.at(-1)![0].command_id;
+    await act(async () => {
+      homeFrame(api, 101, -.2);
+      for (const [sec, speed] of [[104, .078], [108, -.078], [117, .194], [118, -.194]]) {
+        for (let i = 0; i < 31; i++) {
+          const six = (v: number) => [0, v, 0, 0, 0, 0];
+          api.emit({ op: "topic_message", topic: "/stm32/joint_states", data: {
+            name: ARM_JOINT_NAMES, header: { stamp: { sec, nanosec: i * 20000000 } },
+            position: six(-.2 + speed * (i - 15) / 50), velocity: six(speed),
+            effort: six(1 + Math.sign(speed) * .25 + speed * .5),
+          } });
+        }
+      }
+      homeFrame(api, 122, -.2);
+      api.emit({ op: "trajectory_task_state", command_id, terminal: true, task_phase: "succeeded", evidence });
+    });
+    if (evidence !== "jtc_succeeded") {
+      expect(screen.getByText(/三档对照缺少 JTC 成功回执/)).toBeVisible();
+      expect(button("导出样本")).toBeDisabled();
+      return;
+    }
+    const bands = screen.getByRole("group", { name: "分速率实测力矩" });
+    expect(bands).toHaveTextContent(/初配 → 保留.*0.08 → 0.0780.*0.14 → —.*0 → 0 对.*0.20 → 0.1940/);
+    expect(screen.getByRole("status")).toHaveTextContent("拟合完成");
+    expect(button("导出参数报告")).toBeEnabled();
+    expect(sweepCheck()).not.toBeChecked();
+    click("两档（默认）");
+    expect(bands).toHaveTextContent("目标 → 实测速率");
+    click("J1");
+    expect(within(screen.getByLabelText("当前任务")).getByRole("status")).toHaveTextContent("本轮仅测试 J2");
+  });
+
+  it.each(["disconnect", "model", "clear"])("retains separate successful three-speed runs until %s", async reset => {
+    const api = fixture();
+    const props = { bridge: api.bridge, connected: true, sweepSupported: true, tripleSupported: true, urdf: rangeModel };
+    const view = render(<GravityIdentificationPage {...props} />);
+    click("摩擦力辨识");
+    homeFrame(api, 100, -.2);
+    await refreshPosition();
+    click("三档对照");
+    async function run(n: number, sec: number, failed = false) {
+      click("J" + n);
+      fireEvent.click(sweepCheck());
+      click("启动 J" + n + " 自动往返");
+      const command = api.request.mock.calls.at(-1)![0];
+      expect(command).toMatchObject({ op: "trajectory_command", friction_joint: "joint" + n, friction_profile: "triple_both" });
+      if (n > 1) expect(button("复看 J1")).toBeDisabled();
+      homeFrame(api, sec, -.2);
+      homeFrame(api, sec + 21, -.2);
+      api.emit({ op: "trajectory_task_state", command_id: command.command_id, terminal: true,
+        task_phase: failed ? "failed" : "succeeded", evidence: failed ? "jtc_aborted" : "jtc_succeeded" });
+      await refreshPosition();
+    }
+    await run(1, 101);
+    await run(2, 123);
+    await run(3, 145, true);
+    expect(screen.queryByText("复看 J3")).toBeNull();
+    expect(button("复看 J2")).toBeEnabled();
+    fireEvent.click(sweepCheck());
+    expect(sweepCheck()).toBeChecked();
+    const before = api.request.mock.calls.length;
+    click("复看 J1");
+    expect(sweepCheck()).not.toBeChecked();
+    expect(button("J1")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("J1 三档对照")).toBeVisible();
+    expect(button("导出样本")).toBeEnabled();
+    click("复看 J2");
+    expect(screen.getByText("J2 三档对照")).toBeVisible();
+    expect(api.request.mock.calls).toHaveLength(before);
+    if (reset === "clear") click("清空全部样本");
+    else if (reset === "disconnect") api.emit({ op: "disconnected" });
+    else view.rerender(<GravityIdentificationPage {...props} urdf={homeModel} />);
+    expect(screen.queryByLabelText("本次连接的三档记录")).toBeNull();
+    expect(button("导出样本")).toBeDisabled();
+  });
+
   it("blocks an unsupported or out-of-range start and offers the manual midpoint without moving", async () => {
     const api = fixture();
     const props = { bridge: api.bridge, connected: true, sweepSupported: true, urdf: homeModel };
@@ -662,6 +807,21 @@ it("separates measured pairing, a weak viscous term and the frame cap on an offl
   expect(screen.getByText("未形成有效配对")).toBeVisible();
   expect(screen.getByRole("status")).toHaveTextContent("J2 · 0 对");
   expect(screen.queryByRole("group", { name: "分速率实测力矩" })).toBeNull();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("opens imported three-speed samples on the measured axis without changing the motion profile", async () => {
+  const { bridge, request } = fixture();
+  render(<GravityIdentificationPage bridge={bridge} connected={false} />);
+  click("摩擦力辨识");
+  const metadata = { axis: 5, profile: "triple_both", startUrad: -43100 } as const;
+  const file = { name: "J6.json", size: 100, text: async () => encodeSamples(example.slice(0, 15), metadata) };
+  fireEvent.change(screen.getByLabelText("样本文件"), { target: { files: [file] } });
+  await waitFor(() => expect(button("J6")).toHaveAttribute("aria-pressed", "true"));
+  expect(button("两档（默认）")).toHaveAttribute("aria-pressed", "true");
+  expect(button("启动 J6 自动往返")).toBeDisabled();
+  expect(screen.queryByLabelText("本次连接的三档记录")).toBeNull();
+  expect(screen.getAllByText(/记录时长与三档行程不符/)[0]).toBeVisible();
   expect(request).not.toHaveBeenCalled();
 });
 

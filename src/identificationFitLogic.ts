@@ -1,3 +1,5 @@
+import { tripleSchedule, type TripleCapture } from "./frictionSweepLogic";
+
 /** Six arm joints in joint1…joint6 order. Angles in rad, torque in N·m. */
 export type IdentificationSample = {
   timeS: number;
@@ -7,8 +9,9 @@ export type IdentificationSample = {
   gravity?: number[];
 };
 
-type Point = { x: number; y: number };
+type Point = { x: number; y: number; target?: number };
 type Observation = Point & { frames: number };
+export type FrictionBand = { target?: number; speed?: number; torque?: number; matched?: number; count: number };
 export type JointFit = {
   /** Independent poses or matched pairs, after outlier rejection. */
   count: number;
@@ -21,7 +24,7 @@ export type JointFit = {
   rmse?: number;
   points: Point[];
   /** Sampling diagnostics stay on the desktop, separate from exportable coefficients. */
-  pairing?: { forward: number; reverse: number; matched: number; windowed: boolean; covered: boolean };
+  pairing?: { forward: number; reverse: number; matched: number; windowed: boolean; covered: boolean; stages?: FrictionBand[] };
 };
 
 const AXES = [0, 1, 2, 3, 4, 5];
@@ -264,31 +267,71 @@ function frictionPairs(moving: readonly SteadySample[], j: number): Observation[
 function coversSpeeds(rows: Point[]) {
   if (rows.length < 6) return false;
   const speeds = rows.map(r => r.x).sort((a, b) => a - b);
-  return speeds.at(-3)! - speeds[2] >= MIN_SPEED_SEPARATION - EPS;
+  if (speeds.at(-3)! - speeds[2] < MIN_SPEED_SEPARATION - EPS) return false;
+  if (rows[0].target === undefined) return true;
+  // A single noisy block must not count as two speeds.
+  const targets = new Set(rows.map(row => row.target));
+  const centers = [...targets].map(target => rows.filter(r => r.target === target).map(r => r.x))
+    .filter(group => group.length >= 3).map(median);
+  return centers.length >= 2 && Math.max(...centers) - Math.min(...centers) >= MIN_SPEED_SEPARATION - EPS;
 }
 
-function fitFriction(samples: readonly IdentificationSample[], j: number): JointFit {
+function matchBlock(samples: readonly IdentificationSample[], j: number, target?: number) {
   const strict = steadyMotion(samples, j);
   let moving = strict, pairs = frictionPairs(moving, j);
-  if (!coversSpeeds(pairs)) {
+  if (target === undefined ? !coversSpeeds(pairs) : pairs.length < 3) {
     const extra = withWindowMotion(samples, j, strict);
     if (extra.length > strict.length) {
       const combined = frictionPairs(extra, j);
-      if (coversSpeeds(combined) || combined.length >= pairs.length) {
+      if (combined.length >= pairs.length || (target === undefined && coversSpeeds(combined))) {
         moving = extra;
         pairs = combined;
       }
     }
   }
   const forward = moving.filter(s => s.speed > 0).length;
+  if (target !== undefined) for (const pair of pairs) pair.target = target;
+  return { pairs, forward, reverse: moving.length - forward, windowed: moving !== strict };
+}
+
+function stageBand(points: Point[], target: number, matched: number): FrictionBand {
+  const measured = points.filter(p => p.target === target);
+  const count = measured.length;
+  if (!count) return { target, count, matched };
+  return {
+    target, count, matched,
+    speed: measured.reduce((sum, p) => sum + p.x / count, 0),
+    torque: measured.reduce((sum, p) => sum + p.y / count, 0),
+  };
+}
+
+function fitFriction(samples: readonly IdentificationSample[], j: number, sweep?: TripleCapture): JointFit {
+  if (sweep && j !== sweep.axis) return {
+    count: 0, rejected: samples.length, span: 0, points: [], error: `本轮仅测试 J${sweep.axis + 1}`,
+  };
+  const schedule = sweep && tripleSchedule(sweep.profile);
+  const origin = samples[0]?.timeS ?? 0;
+  const slack = (samples.at(-1)?.timeS ?? 0) - origin - (schedule?.duration ?? 0);
+  // The capture brackets the action. Its start relative to the first feedback
+  // stamp is uncertain. Use only the overlap of the earliest and latest possible
+  // blocks, allowing two 50 Hz sampling periods at the edges. No clock mixing.
+  const late = Math.max(slack, 0) + .04, early = Math.min(slack, 0) - .04;
+  const mismatch = schedule && (slack < -GAP_S || schedule.blocks.some(b => b.start + late >= b.end + early));
+  const groups = schedule ? schedule.blocks.map(({ start, end, target }) =>
+    matchBlock(mismatch ? [] : samples.filter(s => s.timeS - origin >= start + late && s.timeS - origin <= end + early), j, target))
+    : [matchBlock(samples, j)];
+  const pairs = groups.flatMap(group => group.pairs);
+  const forward = groups.reduce((n, group) => n + group.forward, 0);
+  const reverse = groups.reduce((n, group) => n + group.reverse, 0);
   const fit = fitLine(false, pairs, samples.length);
   fit.pairing = {
-    forward, reverse: moving.length - forward, matched: pairs.length,
-    windowed: moving !== strict, covered: coversSpeeds(fit.points),
+    forward, reverse, matched: pairs.length, windowed: groups.some(group => group.windowed), covered: coversSpeeds(fit.points),
+    stages: schedule?.blocks.map((b, i) => stageBand(fit.points, b.target, groups[i].pairs.length)),
   };
   if (!pairs.length) {
-    if (moving.length === 0) fit.error = "未找到正反向匀速段，请核对位移、速度和其他轴是否静止";
-    else if (forward === 0 || forward === moving.length) fit.error = "只找到单向匀速段，请核对正反向实际行程";
+    if (mismatch) fit.error = "记录时长与三档行程不符，无法可靠分档，请核对样本和反馈时间";
+    else if (!forward && !reverse) fit.error = "未找到正反向匀速段，请核对位移、速度和其他轴是否静止";
+    else if (!forward || !reverse) fit.error = "只找到单向匀速段，请核对正反向实际行程";
     else fit.error = "正反向匀速段的姿态或速率不匹配，请核对重合区间";
   }
   return fit;
@@ -347,7 +390,7 @@ function fitLine(gravity: boolean, observations: Observation[], total: number): 
       count: rows.length,
       rejected: total - rows.reduce((n, row) => n + row.frames, 0),
       span: span(),
-      points: rows.map(({ x, y }) => ({ x, y })),
+      points: rows.map(({ x, y, target }) => target === undefined ? { x, y } : { x, y, target }),
     };
   }
   function problem() {
@@ -356,7 +399,7 @@ function fitLine(gravity: boolean, observations: Observation[], total: number): 
       if (span() < 0.15 - EPS) return "模型力矩跨度不足 0.15 N·m";
     } else {
       if (rows.length < 6) return "至少需要 6 对同姿态、同速的正反向匀速样本";
-      if (rows.at(-3)!.x - rows[2].x < MIN_SPEED_SEPARATION - EPS) return "至少两档速度相差 0.05 rad/s，每档至少 3 对";
+      if (!coversSpeeds(rows)) return "至少两档速度相差 0.05 rad/s，每档至少 3 对";
     }
     if (!Number.isFinite(span())) return "样本跨度超出计算范围";
   }
@@ -398,7 +441,7 @@ function sixValues(values?: number[]) {
   return Array.isArray(values) && values.length === 6 && AXES.every(j => Number.isFinite(values[j]));
 }
 
-export function fitIdentification(kind: "gravity" | "friction", samples: readonly IdentificationSample[]): JointFit[] {
+export function fitIdentification(kind: "gravity" | "friction", samples: readonly IdentificationSample[], sweep?: TripleCapture): JointFit[] {
   const gravity = kind === "gravity";
   const invalid = (error: string) => AXES.map(() => ({ count: 0, rejected: samples.length, span: 0, points: [], error }));
   for (let i = 0; i < samples.length; i++) {
@@ -413,7 +456,7 @@ export function fitIdentification(kind: "gravity" | "friction", samples: readonl
   }
   const poses = gravity ? staticPoses(samples) : [];
   return AXES.map(j => {
-    if (!gravity) return fitFriction(samples, j);
+    if (!gravity) return fitFriction(samples, j, sweep);
     const observations = poses.map(pose => ({
       x: median(pose.map(s => s.gravity![j])),
       y: median(pose.map(s => s.effort[j])),

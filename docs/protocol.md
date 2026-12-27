@@ -45,14 +45,14 @@ For a default AI `subscribe_rgbd` request without detection, the desktop may sel
 Hello response:
 
 ```json
-{"op":"hello","bridge_version":"0.1.0","bridge_build_id":"4132a59ae06e","ros_distro":"humble","controllers_info_supported":true,"gravity_task_supported":true,"trajectory_task_supported":true,"trajectory_action_supported":true,"friction_sweep_supported":true,"friction_direction_supported":true,"wide_identification_supported":true}
+{"op":"hello","bridge_version":"0.1.0","bridge_build_id":"dc9055f281f8","ros_distro":"humble","controllers_info_supported":true,"gravity_task_supported":true,"trajectory_task_supported":true,"trajectory_action_supported":true,"friction_sweep_supported":true,"friction_direction_supported":true,"friction_triple_supported":true,"wide_identification_supported":true}
 ```
 
 `bridge_version` comes from `bridge/easy_debug_bridge/package.xml`. `bridge_build_id` is a short content hash of the Bridge package sources (generated into `bridge_build_id.hpp` / `src/bridgeVersion.ts` by `npm run generate:bridge-build-id`). Older Bridges may omit `bridge_build_id`.
 
 - `gravity_task_supported` 表示支持按编号管理重力任务。
 - `trajectory_task_supported` 表示支持直接轨迹任务。`trajectory_action_supported:true` 表示支持[以 JTC Action 结果为准的任务协议](#direct-jtc)。这些能力不保证当前控制器已激活或 Action 服务器在线。Runtime Gateway 模式下 `trajectory_action_supported` 为 `false`，禁止直接轨迹。
-- 自动摩擦往返需要 `trajectory_task_supported:true` 和 `friction_sweep_supported:true`。后者要求兼容模式、直接轨迹可用，且 Bridge 构建时找到控制栈的 `microros_stm32h723_bridge/friction_sweep.hpp`。单侧往返还需 `friction_direction_supported:true`。缺少这些能力时，桌面不会自行拼装轨迹。
+- 自动摩擦往返需要 `trajectory_task_supported:true` 和 `friction_sweep_supported:true`。后者要求兼容模式、直接轨迹可用，且 Bridge 构建时找到控制栈的 `microros_stm32h723_bridge/friction_sweep.hpp`。两档单侧往返还需 `friction_direction_supported:true`。三档往返还需 `friction_triple_supported:true` 和 `trajectory_action_supported:true`，由配套轨迹头文件及运行模式决定。缺少这些能力时，桌面不会自行拼装轨迹。
 
 The native desktop waits up to eight seconds for the hello reply. Legacy Bridges can broadcast ordinary topics. A Bridge can also send motor telemetry and Joint4/gravity task events before handling hello. The desktop discards these unsolicited text events during the handshake. Other application frames, including request replies and errors, fail the handshake. Only frames received after hello enter the new session.
 
@@ -227,12 +227,16 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 }
 ```
 
-- 必须指定 `joint1` 至 `joint6` 中的一个关节和 `confirmation:"ARMED"`。只允许上述字段和以下两组可选字段中的至多一组。原生 `page-gravity` 不能提交自定义轨迹、Topic 或速度，`page-motion` 仍走原有的完整轨迹请求。
-- 不带行程或方向字段的小行程保留双侧语义，距两端各至少 0.13 rad。受管 MIT 驱动读回、六轴有限力矩、起始实测速度绝对值均 ≤0.02 rad/s 是所有自动往返的共同条件。
-- 单侧小行程必须同时带 `friction_direction`（字符串 `negative` 或 `positive`）与 `friction_start_urad`（确认时起点按 `floor(rad × 1000000 + 0.5)` 转换的安全整数）。例如 J2 起点 −0.01 rad，附加 `"friction_direction":"negative","friction_start_urad":-10000`。两端各内缩 0.01 rad，在此区间内必须恰好一个方向能移动 0.12 rad。Bridge 分别复核预览和最新原始实测的方向，偏差不得超过 0.003 rad，再从实测起点生成轨迹。缺字段、方向变化、两方向都可行或都不可行、起点不在区间内均拒绝。旧版不能接收单侧请求，禁止降级或自动重发。
-- 大行程使用 `range_confirmation` 和 `range_preview`，不能与单侧字段混用。URDF 中间 90% 再与两端各留 0.01 rad 的区间取交集，有效跨度至少 0.24 rad。受管驱动、控制器状态、反馈及模型持续受监测。丢失准入条件会请求停止。
-- Jetson 从六轴实测位置生成完整样条，通过已激活的机械臂 JTC 的 `/arm_trajectory_controller/follow_joint_trajectory` 执行。其余五轴保持经起点检查的目标，原始测量最多容许 0.01 rad 越界并钳到硬限内，控制器插值种子与所有轨迹点仍严格限位。双侧小行程下选中轴先到起点减 0.12 rad，再依次以 0.08 和 0.16 rad/s 在起点 ±0.12 rad 之间正反往返，最后回到起点。含 0.5 秒起始段、0.4 秒加减速段和每段后 0.3 秒停留，计划时长约 16.7 秒。单侧小行程仅向确认方向偏移 0.12 rad 再返回，每档各往返两次，计划时长 15.1 秒。大行程先到有效低端，再以相同两档速度各往返整个有效区间一次，最后回到实测起点。各轨迹点的时间就近舍入到整数纳秒。沿用直接 JTC 的订阅者、限位和连续样条校验，不做避障规划。
-- `trajectory_command_ack`、`trajectory_task_state`、取消、租约及断线恢复沿用下文直接 JTC 任务协议。桌面收到匹配的 `succeeded/jtc_succeeded` 后才采用未中断的自动往返样本，仍兼容旧版 Bridge 的 `succeeded/target_observed`。终态只证明轨迹任务结果，样本仍需通过正反向配对及拟合质量检查。反馈采集沿用 JointState，Bridge 不接收桌面传入的补偿参数。
+- 必须指定 `joint1` 至 `joint6` 中的一个关节和 `confirmation:"ARMED"`。只允许上述字段和以下三组可选字段中的至多一组。原生 `page-gravity` 不能提交自定义轨迹、Topic 或速度，`page-motion` 仍走原有的完整轨迹请求。
+- 不带行程、方向或方案字段的小行程保留默认两档双侧语义，距两端各至少 0.13 rad。受管 MIT 驱动读回、六轴有限力矩、起始实测速度绝对值均 ≤0.02 rad/s 是所有自动往返的共同条件。
+- 两档单侧小行程必须同时带 `friction_direction`（字符串 `negative` 或 `positive`）与 `friction_start_urad`（确认时起点按 `floor(rad × 1000000 + 0.5)` 转换的安全整数）。例如 J2 起点 −0.01 rad，附加 `"friction_direction":"negative","friction_start_urad":-10000`。两端各内缩 0.01 rad，在此区间内必须恰好一个方向能移动 0.12 rad。Bridge 分别复核预览和最新原始实测的方向，偏差不得超过 0.003 rad，再从实测起点生成轨迹。缺字段、方向变化、两方向都可行或都不可行、起点不在区间内均拒绝。旧版不能接收单侧请求，禁止降级或自动重发。
+- 三档小行程必须同时带 `friction_profile` 和 `friction_start_urad`，起点编码与 0.003 rad 复核条件同上。不得另带 `friction_direction`、范围或速度字段。例如 J2 起点 −0.068475 rad、上限 0 时，附加 `"friction_profile":"triple_negative_offset","friction_start_urad":-68475`。Bridge 对确认起点和当前起点各自重新计算完整方案。任一不符即拒绝，不降级、不重试。
+  - `triple_both` 对应正负方向均可走 0.12 rad。先减小 0.12 rad，再以 0.08、0.14、0.20 rad/s 在两端各往返一次并回起点。33 点，约 20.9 秒。
+  - `triple_negative_offset` 和 `triple_positive_offset` 对应仅命名方向可走 0.12 rad，另一方向能走 0.04 rad。先向另一方向移动 0.04 rad，再与长端之间以 0.06、0.09、0.16 rad/s 各往返两次，最后回起点。进出段 0.05 rad/s，57 点，约 33.7 秒。
+  - `triple_negative` 和 `triple_positive` 对应仅命名方向可走 0.12 rad，另一方向不足 0.04 rad。从起点向命名方向以 0.06、0.11、0.16 rad/s 各往返两次。49 点，约 24.3 秒。三类方案均在硬限内保留 0.01 rad。
+- 大行程使用 `range_confirmation` 和 `range_preview`，不能与单侧或三档字段混用。URDF 中间 90% 再与两端各留 0.01 rad 的区间取交集，有效跨度至少 0.24 rad。受管驱动、控制器状态、反馈及模型持续受监测。丢失准入条件会请求停止。
+- Jetson 从六轴实测位置生成完整样条，通过已激活的机械臂 JTC 的 `/arm_trajectory_controller/follow_joint_trajectory` 执行。其余五轴保持经起点检查的目标，原始测量最多容许 0.01 rad 越界并钳到硬限内，控制器插值种子与所有轨迹点仍严格限位。默认两档双侧小行程下选中轴先到起点减 0.12 rad，再依次以 0.08 和 0.16 rad/s 在起点 ±0.12 rad 之间正反往返，最后回到起点。含 0.5 秒起始段、0.4 秒加减速段和每段后 0.3 秒停留，计划时长约 16.7 秒。两档单侧小行程仅向确认方向偏移 0.12 rad 再返回，每档各往返两次，计划时长 15.1 秒。大行程先到有效低端，再以相同两档速度各往返整个有效区间一次，最后回到实测起点。各轨迹点的时间就近舍入到整数纳秒。沿用直接 JTC 的订阅者、限位和连续样条校验，不做避障规划。
+- `trajectory_command_ack`、`trajectory_task_state`、取消、租约及断线恢复沿用下文直接 JTC 任务协议。桌面收到匹配的 `succeeded/jtc_succeeded` 后才采用未中断的自动往返样本，两档仍兼容旧版 Bridge 的 `succeeded/target_observed`，三档只采纳 JTC 成功回执。终态只证明轨迹任务结果，样本仍需通过正反向配对及拟合质量检查。反馈采集沿用 JointState，Bridge 不接收桌面传入的补偿参数。
 
 ### Controller 列表与查询状态
 
@@ -464,6 +468,10 @@ Gravity ID status（推送或应答）：
 ### 本地样本、报告和参数应用
 
 导出的 `rebotarm.samples.v1` JSON 包含 `joints`（按 joint1…joint6 排列）与 `samples`（只读或小行程采集最多 8,000 帧，大行程往返和样本导入最多 20,000 帧）。每帧有严格递增的 `timeS`、六项数组 `position/velocity/effort`，静态重力拟合另需六项模型力矩 `gravity`。同一数据集须全部提供或全部省略该字段。所有数值必须有限，样本文件上限 16 MiB。原生样本保存使用 `save_identification_samples`，只允许主窗口或辨识页写绝对路径的 `.json` 文件。普通诊断快照保持原限制。
+
+三档样本与对应报告附加顶层 `"friction_sweep":{"joint":"joint2","profile":"triple_negative_offset","start_urad":-68475}`。轴号为 joint1 至 joint6，方案名及整数起点同上。三档样本不得混用重力模型。该字段只用于本地分析和记录，不构成动作请求或运动授权。未带此字段的样本继续按原算法复算。
+
+三档按源时间相对首帧的秒数分段。令 Δ 为记录时长减计划时长，每个测量阶段仅取计划起点加 max(Δ, 0) + 0.04 秒至计划终点加 min(Δ, 0) − 0.04 秒的交集。缺时超过 0.2 秒或任一交集为空时拒绝分档。进出段和不同阶段之间不配对。逐档按实际匀速段配对，不足 3 对时只在该档复核时间窗。筛除异常值前后都要求至少两档各 3 对且实测速率中位数相差至少 0.05 rad/s，同时保留原有整体速度跨度检查。
 
 参数报告使用 `schema:"rebotarm.identification.v1"`、`kind:"gravity"|"friction"`、`source:"live"|"import"|"example"`。六行 `joints` 按臂关节顺序携带 `name/count/rejected/span`。未拟合轴给出 `error`。摩擦的 `count` 统计保留的正反向配对，`rejected` 为未用作配对力矩的帧数。时间窗验速的辅助帧不会增加配对数，分阶段计数和黏性复核提示只在桌面展示。有效行包含 `rmse_nm` 及重力的 `scale/bias_nm` 或摩擦的 `coulomb_nm/viscous_nm_s_rad`。自动重力报告的 `count` 为反馈中的姿态总数，无法从 Action 获取的统计量填 `null`。
 

@@ -921,6 +921,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           runtimeGateway: message.runtime_gateway,
           frictionSweepSupported: message.friction_sweep_supported,
           frictionDirectionSupported: message.friction_direction_supported,
+          frictionTripleSupported: message.friction_triple_supported,
           wideIdentificationSupported: message.wide_identification_supported,
           bridgeBuildId: message.bridge_build_id,
           rosDistro: message.ros_distro,
@@ -1362,6 +1363,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       setBridgeHello({ bridgeVersion: hello.bridge_version, bridgeBuildId: hello.bridge_build_id,
         runtimeGateway: hello.runtime_gateway, frictionSweepSupported: hello.friction_sweep_supported,
         frictionDirectionSupported: hello.friction_direction_supported,
+        frictionTripleSupported: hello.friction_triple_supported,
         wideIdentificationSupported: hello.wide_identification_supported,
         rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported,
@@ -1435,6 +1437,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
         frictionSweepSupported: hello.friction_sweep_supported,
         frictionDirectionSupported: hello.friction_direction_supported,
+        frictionTripleSupported: hello.friction_triple_supported,
         wideIdentificationSupported: hello.wide_identification_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported }));
       const versionCheck = checkBridgeVersion(hello);
@@ -2201,6 +2204,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
             !(performance.now() - messages[profile.statusTopic]?.lastAt < 500) ? "硬件反馈已过期" : ""}
           sweepSupported={bridgeHello?.frictionSweepSupported === true}
           directionSupported={bridgeHello?.frictionDirectionSupported === true}
+          tripleSupported={bridgeHello?.frictionTripleSupported === true}
           wideSupported={bridgeHello?.wideIdentificationSupported === true}
           onSessionActiveChange={setGravitySessionActive}
           onBusyChange={setPageBusy}

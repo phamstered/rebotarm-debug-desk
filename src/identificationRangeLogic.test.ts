@@ -49,6 +49,20 @@ describe("identification range preview", () => {
 describe("small friction sweeps", () => {
   const limits = armLimits(xml.replaceAll('lower="-2" upper="2"', 'lower="-3.14" upper="0"'));
   const plan = (q: number) => smallSweep(limits, 1, [0, q, 0, 0, 0, 0]);
+  const triple = (q: number) => smallSweep(limits, 1, [0, q, 0, 0, 0, 0], true);
+  it("binds the exact three-speed turn points and profile to a fresh start", () => {
+    expect(triple(-1).plan).toMatchObject({ profile: "triple_both", lower: -1.12, upper: -.88 });
+    expect(triple(-.068475).plan).toMatchObject({ profile: "triple_negative_offset", startUrad: -68475 });
+    expect(triple(-.068475).plan?.upper).toBeCloseTo(-.028475);
+    expect(triple(-3.07).plan?.lower).toBeCloseTo(-3.11);
+    expect(triple(-3.07).plan?.profile).toBe("triple_positive_offset");
+    expect(triple(-3.12).plan?.profile).toBe("triple_positive");
+    expect(triple(-.01).plan?.profile).toBe("triple_negative");
+    expect(triple(-.009).plan).toBeUndefined();
+    expect(triple(-.0499996).error).toContain("分界");
+    expect(matchesSweep(triple(-.051).plan!, triple(-.049).plan)).toBe(false);
+    expect(matchesSweep(triple(-1).plan!, plan(-1).plan)).toBe(false);
+  });
   it("prefers centered, otherwise turns back to the start from the free side", () => {
     expect(plan(-.01).plan).toMatchObject({ startUrad: -10000, lower: -.13, upper: -.01, direction: "negative" });
     expect(plan(-.13).plan).toMatchObject({ direction: "centered" });

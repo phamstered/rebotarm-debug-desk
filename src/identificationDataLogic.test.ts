@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  encodeReport, encodeSamples, exampleSamples, MAX_BYTES, MAX_WIDE_SAMPLES, parseSamples, readArmSample, sweepOutcome,
+  encodeReport, encodeSamples, exampleSamples, MAX_BYTES, MAX_WIDE_SAMPLES, parseSampleFile, parseSamples, readArmSample, sweepOutcome,
 } from "./identificationDataLogic";
 import { fitIdentification } from "./identificationFitLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
@@ -11,6 +11,21 @@ const packet = {
   velocity: [0, 0, 0, 0, 0, 0], effort: [-1, -2, -3, -4, -5, -6],
 };
 describe("identification data exchange", () => {
+  it("preserves only the three-speed measurement metadata for offline replay", () => {
+    const sweep = { axis: 1, profile: "triple_negative_offset", startUrad: -68475 } as const;
+    const samples = [readArmSample(packet)];
+    const text = encodeSamples(samples, sweep);
+    expect(parseSampleFile(text)).toEqual({ samples, frictionSweep: sweep });
+    expect(JSON.parse(text).friction_sweep).toEqual({ joint: "joint2", profile: sweep.profile, start_urad: -68475 });
+    expect(parseSampleFile(encodeSamples(samples)).frictionSweep).toBeUndefined();
+    for (const meta of [null, {}, { joint: "joint7" }, { profile: "custom" }, { start_urad: .1 }]) {
+      const data = JSON.parse(text);
+      data.friction_sweep = meta === null ? null : { ...data.friction_sweep, ...meta };
+      if (meta && !Object.keys(meta).length) delete data.friction_sweep.start_urad;
+      expect(() => parseSampleFile(JSON.stringify(data))).toThrow("三档");
+    }
+    expect(() => parseSampleFile(encodeSamples(exampleSamples("gravity"), sweep))).toThrow("三档");
+  });
   it("orders axes by name, keeps source seconds and excludes the actuator in slot seven", () => {
     expect(readArmSample({ ...packet, name: [...packet.name, "finger"], position: [...packet.position, 7],
       velocity: [...packet.velocity, 0], effort: [...packet.effort, 0] })).toEqual({

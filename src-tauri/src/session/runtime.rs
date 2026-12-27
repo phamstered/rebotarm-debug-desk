@@ -1213,6 +1213,12 @@ impl Runtime {
         if matches!(op, "visual_pick_start" | "visual_pick_cancel") && transport.hello.metadata["visual_pick_cancel_id_supported"] != true {
             return Err("请更新 Bridge：视觉抓取需要按原任务编号取消，避免迟到请求影响新任务".into());
         }
+        if super::identification::triple(&message)
+            && (transport.hello.metadata["friction_triple_supported"] != true
+                || transport.hello.metadata["trajectory_action_supported"] != true)
+        {
+            return reject_before_dispatch(&message, "三档摩擦往返需要新版 Bridge、JTC 动作回执和控制栈".into());
+        }
         if super::identification::directional(&message) && transport.hello.metadata["friction_direction_supported"] != true {
             return reject_before_dispatch(&message, "单侧摩擦往返需要新版 Bridge 和控制栈".into());
         }
@@ -2498,6 +2504,40 @@ mod tests {
         hub.cancel_trajectory(a.ticket.unwrap(),"offline").unwrap();
         assert_eq!(changes.load(Ordering::SeqCst),1);
         assert!(hub.core.lock().unwrap().transport.is_none());
+    }
+
+    #[tokio::test]
+    async fn triple_friction_requires_explicit_support_and_jtc_action_results() {
+        for (feature, action) in [(Value::Null, true), (json!(false), true), (json!("true"), true),
+                                  (json!(true), false), (json!(true), true)] {
+            let allowed = feature == true && action;
+            let hello = json!({"friction_sweep_supported":true,"friction_direction_supported":true,
+                "friction_triple_supported":feature,"trajectory_action_supported":action});
+            let (port, _events, seen, server) = fake_bridge_mode(true, false, false, hello).await;
+            let hub = Runtime::default();
+            hub.connect_profile(port, offline_profile("fixture")).await.unwrap();
+            seed_idle_activity(&hub).await;
+            let (page, _) = hub.attach("page-gravity").unwrap();
+            let msg = json!({"op":"trajectory_command","command_id":"triple","confirmation":"ARMED",
+                "friction_profile":"triple_both","friction_start_urad":0,"friction_joint":"joint1"});
+            let ack = hub.request("page-gravity", &page, "test", msg, Duration::from_secs(3)).await.unwrap();
+            if !allowed {
+                assert_eq!(ack.metadata["evidence"], "not_published");
+                assert_not_submitted(ack, "trajectory_command", "triple");
+                assert!(hub.tasks.snapshot().is_none());
+            }
+            let requests = seen.lock().unwrap();
+            let sent: Vec<_> = requests.iter().filter(|m| m["op"] == "trajectory_command").collect();
+            assert_eq!(sent.len(), usize::from(allowed));
+            if allowed {
+                assert_eq!(sent[0]["result_protocol"], "jtc_action_v1");
+                assert_eq!(sent[0]["friction_profile"], "triple_both");
+                assert_eq!(sent[0]["friction_start_urad"], 0);
+            }
+            drop(requests);
+            hub.close();
+            server.abort();
+        }
     }
 
     #[tokio::test]

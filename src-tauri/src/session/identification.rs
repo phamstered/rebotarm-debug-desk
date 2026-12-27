@@ -5,8 +5,12 @@ pub(super) fn wide(message: &Value) -> bool {
     message.get("range_confirmation").is_some() || message.get("range_preview").is_some()
 }
 
+pub(super) fn triple(message: &Value) -> bool {
+    message.get("friction_profile").is_some()
+}
+
 pub(super) fn directional(message: &Value) -> bool {
-    message.get("friction_direction").is_some() || message.get("friction_start_urad").is_some()
+    message.get("friction_direction").is_some()
 }
 
 pub(super) fn needs_upgraded_stack(message: &Value) -> bool {
@@ -53,17 +57,29 @@ pub(super) fn validate(op: &str, message: &Value) -> Result<(), String> {
             "重力辨识前馈上限须为正数且不超过 28 N·m，并可用 ROS float32 区分两档范围".into(),
         );
     }
-    if directional(message)
-        && (op != "trajectory_command"
+    if triple(message) || directional(message) || message.get("friction_start_urad").is_some() {
+        let route = match (message.get("friction_profile"), message.get("friction_direction")) {
+            (Some(profile), None) => matches!(
+                profile.as_str(),
+                Some(
+                    "triple_both" | "triple_negative" | "triple_positive"
+                        | "triple_negative_offset" | "triple_positive_offset"
+                )
+            ),
+            (None, Some(direction)) => matches!(direction.as_str(), Some("negative" | "positive")),
+            _ => false,
+        };
+        if op != "trajectory_command"
             || message.get("friction_joint").is_none()
             || message["confirmation"] != "ARMED"
             || wide(message)
-            || !matches!(message["friction_direction"].as_str(), Some("negative" | "positive"))
+            || !route
             || !message["friction_start_urad"]
                 .as_i64()
-                .is_some_and(|v| v.unsigned_abs() <= 9_007_199_254_740_991))
-    {
-        return Err("单侧往返需要确认测试轴、方向和实测起点，不能与大行程混用".into());
+                .is_some_and(|v| v.unsigned_abs() <= 9_007_199_254_740_991)
+        {
+            return Err("单侧或三档往返需要确认测试轴、固定路线和实测起点，不能与大行程混用".into());
+        }
     }
     if !wide(message) {
         return Ok(());
