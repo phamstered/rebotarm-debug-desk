@@ -8,7 +8,7 @@ import { IdentificationPlot } from "./IdentificationPlot";
 import { NativePageActions } from "./NativePageActions";
 import { operationFailureSummary, useTerminalMessage } from "./terminalLogLogic";
 import { buildGravityModel } from "./identificationGravityLogic";
-import { fitIdentification } from "./identificationFitLogic";
+import { fitIdentification, weakViscousSignal, type JointFit } from "./identificationFitLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
 import { nativeDesktop } from "./nativeWorkspaceLogic";
 import {
@@ -41,6 +41,21 @@ const phases = {
   retrying: "重试中止", awaiting_stop: "等待中止结果", offline: "失联待核验",
 };
 const fileLabels = { import: "正在导入样本", samples: "正在导出样本", report: "正在导出报告" };
+
+function FrictionDiagnostics({ fit }: { fit: JointFit }) {
+  const p = fit.pairing;
+  if (!p) return null;
+  return <div className="id-pairing" role="group" aria-label="实测配对统计">
+    <div className="id-summary">
+      <span>{p.windowed ? "时间窗复核" : "连续匀速段"}</span>
+      <span>正向 <b>{p.forward}</b> 帧</span><span>反向 <b>{p.reverse}</b> 帧</span>
+      <span>初配 <b>{p.matched}</b> 对</span><span>保留 <b>{fit.count}</b> 对</span>
+    </div>
+    {weakViscousSignal(fit) && <p className="id-warning">
+      拟合力矩变化 {fmt(fit.slope! * fit.span)} N·m 小于残差 RMSE {fmt(fit.rmse)} N·m。黏性项待复核，请勿直接用于补偿。
+    </p>}
+  </div>;
+}
 
 function SweepPreview({ plan }: { plan: SweepPlan }) {
   const centered = plan.direction === "centered";
@@ -106,8 +121,13 @@ export function GravityIdentificationPage({
   const count = progress?.count ?? dataset?.samples.length ?? 0;
   const duration = progress?.duration ?? (dataset ? dataset.samples.at(-1)!.timeS - dataset.samples[0].timeS : 0);
 
+  const otherFit = !gravity && fit?.error ? fits?.findIndex(row => !row.error) ?? -1 : -1;
+  const selectedStatus = fit?.pairing
+    ? `J${axis + 1} · ${fit.count} 对 · ${fit.error ? fit.pairing.covered ? "模型不适用" : "样本不足或无效" :
+      weakViscousSignal(fit) ? "黏性待复核" : "拟合完成"}`
+    : valid ? "拟合完成" : "样本不足或无效";
   const status = progress ? phases[progress.phase] : fileTask ? fileLabels[fileTask] :
-    previous ? "本轮未采用" : dataset ? (valid ? "拟合完成" : "样本不足或无效") : !connected ? "离线复算" : reason ? "未就绪" : "可采样";
+    previous ? "本轮未采用" : dataset ? selectedStatus : !connected ? "离线复算" : reason ? "未就绪" : "可采样";
   const source = dataset && ({ live: "在线记录", import: "离线导入", example: "模拟数据" })[dataset.source];
   const hint = fileTask ? "请等待文件操作结束" : notice ? operationFailureSummary(notice) :
     dataset ? "已用同一组样本复算，可切换关节查看结果" : !connected ? "导入样本或查看示例，选择关节分析" : reason || "只记录六轴反馈，采样时不会下发动作";
@@ -189,12 +209,12 @@ export function GravityIdentificationPage({
       </div>
       {tab !== "action" && <div className="id-content">
         <section className="id-card id-task" aria-label="当前任务" data-active={!!progress}>
-          <div className="id-state" role="status" data-warning={!!(previous || (dataset && !valid)) && !busy}>
+          <div className="id-state" role="status" data-warning={!!(previous || (dataset && !valid) || fit?.pairing && (fit.error || weakViscousSignal(fit))) && !busy}>
             <strong>{sweep && range.wide && "大行程 · "}{sweep && `J${axis + 1} 自动往返 · `}{status}</strong>
             <span className="id-note">{hint}</span>
           </div>
           <div className="id-counters">
-            <div><small>采样帧数</small><b>{count.toLocaleString()} <small>/ {capture.maxSamples}</small></b></div>
+            <div><small>采样帧数</small><b>{count.toLocaleString()} <small>上限 {capture.maxSamples.toLocaleString()}</small></b></div>
             <div><small>时长</small><b>{duration.toFixed(2)} <small>s</small></b></div>
           </div>
           <div className="id-controls">
@@ -245,6 +265,8 @@ export function GravityIdentificationPage({
             {progress ? <small>本轮反馈 · 最近 6 s</small> : <span className="id-legend">● 实测　<em>━ 拟合</em></span>}</div>
           {gravity && axes}
           {progress ? <IdentificationLivePlot samples={progress.recent} axis={axis} kind={kind} /> : <>
+            {fit?.pairing && <FrictionDiagnostics fit={fit} />}
+            {otherFit >= 0 && !previous && <button disabled={busy} onClick={() => setAxis(otherFit)}>查看已拟合的 J{otherFit + 1}</button>}
             <IdentificationPlot fit={fit} kind={kind} />
             <div className="id-summary">
               {fit && !fit.error ? <>
@@ -262,7 +284,7 @@ export function GravityIdentificationPage({
             <small>{dataset?.label || "暂无数据"}</small>
             <button disabled={busy || !valid} onClick={() => save(true)}>{fileTask === "report" ? "导出中…" : "导出参数报告"}</button>
           </div>
-          {dataset && !valid && !progress && <p className="id-warning">没有可用的拟合轴。请按下表判定补充样本后再导出参数。</p>}
+          {dataset && !valid && !progress && <p className="id-warning">暂无可导出的参数。可先导出样本，按下表核对各轴原因。</p>}
           <div className="id-scroll"><table>
             <thead><tr><th>关节</th><th>{gravity ? "姿态" : "配对"}</th>
               <th>跨度 ({gravity ? "N·m" : "rad/s"})</th>
@@ -273,7 +295,9 @@ export function GravityIdentificationPage({
               return <tr key={joint} aria-current={i === axis}>
                 <th scope="row">J{i+1}</th><td>{row?.count ?? "—"}</td><td>{fmt(row?.span)}</td>
                 <td>{fmt(row?.slope)}</td><td>{fmt(row?.intercept)}</td><td>{fmt(row?.rmse)}</td>
-                <td className={row?.error ? "id-warning" : row ? "id-good" : ""}>{row?.error || (row ? "已拟合" : "待采样")}</td>
+                <td className={row?.error || weakViscousSignal(row) ? "id-warning" : row ? "id-good" : ""}>
+                  {row?.error || (weakViscousSignal(row) ? "黏性待复核" : row ? "已拟合" : "待采样")}
+                </td>
               </tr>;
             })}</tbody>
           </table></div>

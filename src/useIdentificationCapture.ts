@@ -143,7 +143,7 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       const problem = run.interrupted || check.current ||
         (!run.samples.length || !latest.current || performance.now() - latest.current.at > 500 ? "缺少有效反馈" : "");
       if (problem) finish(run, `轨迹已完成，${problem}，未采用本次样本`, true);
-      else finish(run, "JTC 已完成往返，已按实测速度配对");
+      else finish(run, "JTC 已完成往返，已记录本轮反馈");
     } else if (message.op === "trajectory_task_state" && message.terminal === false &&
         (message.task_phase === "stopping" || message.task_phase === "uncertain")) {
       run.interrupted ||= "远端停止";

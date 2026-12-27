@@ -3,7 +3,7 @@ import type { IdentificationKind } from "./identificationDataLogic";
 
 export function IdentificationPlot({ fit, kind }: { fit?: JointFit; kind: IdentificationKind }) {
   if (!fit?.points.length) return <div className="id-empty">
-    <strong>等待{kind === "gravity" ? "静稳姿态" : "正反向配对"}</strong>
+    <strong>{kind === "gravity" ? "等待静稳姿态" : fit ? "未形成有效配对" : "等待正反向配对"}</strong>
     <span>{fit?.error || "采样或导入后，在这里对比实测值与拟合直线"}</span>
   </div>;
   const xValues = fit.points.map(p => p.x);

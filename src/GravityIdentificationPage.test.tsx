@@ -632,3 +632,30 @@ describe("wide identification plans", () => {
     expect(button("大行程")).toHaveAttribute("aria-pressed", "true");
   });
 });
+
+it("separates measured pairing, a weak viscous term and the frame cap on an offline replay", async () => {
+  const { bridge, request } = fixture();
+  render(<GravityIdentificationPage bridge={bridge} connected={false} />);
+  click("摩擦力辨识");
+  const rows = [.08, -.08, .16, -.16].flatMap((speed, pass) =>
+    Array.from({ length: 91 }, (_, i) => ({
+      timeS: (91 * pass + i) / 50,
+      position: [speed * (i - 45) / 50, 0, 0, 0, 0, 0],
+      velocity: [speed, 0, 0, i % 7 === 0 ? -.022 : 0, 0, 0],
+      effort: [Math.sign(speed) * (.8 + (i % 2 ? .06 : -.06)) + .1 * speed, 0, 0, 0, 0, 0],
+    })));
+  const f = { name: "sweep.json", size: 100, text: async () => encodeSamples(rows) };
+  fireEvent.change(screen.getByLabelText("样本文件"), { target: { files: [f] } });
+  fireEvent.click(await screen.findByRole("button", { name: "查看已拟合的 J1" }));
+  const stats = screen.getByRole("group", { name: "实测配对统计" });
+  expect(stats).toHaveTextContent(/时间窗复核.*正向 \d+ 帧.*反向 \d+ 帧.*初配 \d+ 对.*保留 \d+ 对/);
+  expect(stats).toHaveTextContent("请勿直接用于补偿");
+  expect(screen.getByRole("status")).toHaveTextContent(/J1 · \d+ 对 · 黏性待复核/);
+  expect(screen.getByText(/上限 8,?000/)).toBeVisible();
+  expect(button("导出样本")).toBeEnabled();
+  expect(button("启动 J1 自动往返")).toBeDisabled();
+  click("J2");
+  expect(screen.getByText("未形成有效配对")).toBeVisible();
+  expect(screen.getByRole("status")).toHaveTextContent("J2 · 0 对");
+  expect(request).not.toHaveBeenCalled();
+});
