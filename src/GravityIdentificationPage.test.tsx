@@ -736,6 +736,70 @@ describe("wide identification plans", () => {
     expect(button("导出 JSON")).toBeEnabled();
   });
 
+  const measuredHome = [-.0700, -.0105, -.0280, .0181, .0143, -.0158];
+  async function previewHome(q: number[]) {
+    const api = fixture();
+    const urdf = rangeModel.replace(/(name="joint[23]".*?lower=)"-2" upper="2"/g, '$1"-3.14" upper="0"');
+    render(<GravityIdentificationPage {...managedProps()} urdf={urdf} bridge={api.bridge} />);
+    const frame = (sec: number, position: number[]) => api.emit({
+      op: "topic_message", topic: "/stm32/joint_states", data: {
+        name: ARM_JOINT_NAMES, position, velocity: Array(6).fill(0), effort: Array(6).fill(0),
+        header: { stamp: { sec, nanosec: 0 } },
+      },
+    });
+    frame(1, q);
+    await refreshPosition();
+    click("大行程");
+    return { frame, goals: () => api.request.mock.calls.filter(([m]) => m.op === "gravity_id_send_goal") };
+  }
+
+  it("previews the HOME approach and binds the measured start with both confirmations and unchanged targets", async () => {
+    const { goals } = await previewHome(measuredHome);
+    expect(screen.getByText(/六轴最大偏差 J1 为 0.0700 rad/)).toHaveTextContent("J2、J3 将从实测位置");
+    expect(screen.queryByText(/起点超出大行程区间/)).toBeNull();
+    expect(within(screen.getByRole("table", { name: "大行程区间" })).getByText("-0.0105")).toBeVisible();
+    expect(wideCheck()).toBeEnabled();
+    expect(checkGravity()).toBeDisabled();
+    fireEvent.click(wideCheck());
+    expect(button("启动自动辨识")).toBeDisabled();
+    fireEvent.click(checkGravity());
+    expect(goals()).toHaveLength(0);
+    click("启动自动辨识");
+    await refreshPosition();
+    expect(goals()).toHaveLength(1);
+    expect(goals()[0][0]).toMatchObject({
+      gravity_route: "managed_mit_v1", managed_start_urad: "-70000,-10500,-28000,18100,14300,-15800",
+      range_confirmation: "URDF_90",
+      range_preview: "-1200000:1200000,-1600000:-157000,-1800000:-157000,-1000000:1000000,-1000000:1000000,-1500000:1500000",
+    });
+  });
+
+  it.each(["确认", "启动"])("rechecks the latest HOME boundary at %s before the next preview frame", async when => {
+    const { frame, goals } = await previewHome([.1, ...measuredHome.slice(1)]);
+    fireEvent.click(wideCheck());
+    if (when === "启动") fireEvent.click(checkGravity());
+    frame(2, [.100001, ...measuredHome.slice(1)]);
+    if (when === "确认") fireEvent.click(checkGravity());
+    else click("启动自动辨识");
+    expect(goals()).toHaveLength(0);
+    expect(checkGravity()).not.toBeChecked();
+    expect(wideCheck()).not.toBeChecked();
+    await refreshPosition();
+    expect(wideCheck()).toBeDisabled();
+    expect(screen.getAllByText(/J1 距 HOME 0.100001 rad/).length).toBeGreaterThan(0);
+  });
+
+  it("retains the 0.003 rad drift check even within HOME", async () => {
+    const { frame, goals } = await previewHome(measuredHome);
+    fireEvent.click(wideCheck());
+    fireEvent.click(checkGravity());
+    frame(2, [-.074, ...measuredHome.slice(1)]);
+    click("启动自动辨识");
+    expect(goals()).toHaveLength(0);
+    expect(wideCheck()).not.toBeChecked();
+    expect(screen.getByText(/起点变化超过 0.003 rad/)).toBeVisible();
+  });
+
   it("revokes managed confirmation for live drift, stale groups, changed epochs and disabled outputs", async () => {
     const api = fixture(), props = managedProps();
     const view = render(<GravityIdentificationPage {...props} bridge={api.bridge} />);
