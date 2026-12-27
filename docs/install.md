@@ -2,6 +2,10 @@
 
 将 release 版桌面应用安装到本机 Applications。
 
+## 同时更新 Jetson
+
+已有桌面和标准 Jetson Bridge 时，可运行 `./scripts/update-latest.command --host jetson --dry-run` 预览最新合并版。正式执行前先保存样本、确认设备已安全失能、断开所有客户端并退出旧应用。详见[配套更新和回退](./deploy-bridge#paired-update)。下方的 `install:mac` 只安装桌面。
+
 ## 一键安装
 
 ```bash

@@ -103,6 +103,10 @@ npm install
 npm run tauri dev
 ```
 
+### 一次更新 Mac 和 Jetson
+
+已有标准安装时，在 Mac 上用 `./scripts/update-latest.command --host jetson --dry-run` 预览。按[配套更新步骤](docs/deploy-bridge.md#paired-update)先保存样本、确认设备已安全失能、断开所有客户端并退出旧应用，再运行 `./scripts/update-latest.command --host jetson`。启动器在临时工作区提取最新合并版，预装 Robot Console，隔离编译和测试 Bridge，备份切换后验证实际进程和七轴反馈。保留控制栈、JTC 和固件。使用当前干净提交时可执行 `npm run update:all -- --host jetson`。
+
 ### 安装到 macOS（`install:mac`）
 
 ```bash
