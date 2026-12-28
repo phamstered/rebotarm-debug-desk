@@ -1140,6 +1140,8 @@ Bridge 保留互斥，先发布 DISABLE 并等待源时间、序列号推进，�
 `joint_mask`、`motor_speed_limit`（电机 rad/s）、`boot_id/source_id`（十进制字符串）、
 `control_epoch/lease_id` 和 `age_ms`。`ready` 只是驱动准入，不能代替整条运动链的 `available`。
 
+配套插件在本生命周期已发出 DISABLE 后报告 `ready=false`，也涵盖 MIT 从 RETURN 正常转入 DISABLE 的情形。此时 Controller 可能尚未停用。`ready` 不能用来确认七轴输出关闭，也不能替代卸载回执。
+
 Bridge 每 200 ms 查询 `/microros_stm32h723_hardware/trajectory_drive_status`，
 最多一个在途查询，500 ms 超时/新鲜度以请求起始时刻计。识别新接口后不会因服务消失退回旧栈。
 受管模式核验 plugin 与 MotorControlStatus 的 boot、epoch、模式、掩码及 POS_VEL 来源/租约；
