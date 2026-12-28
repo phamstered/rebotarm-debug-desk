@@ -972,6 +972,12 @@ MoveIt model polling keeps a single `/move_group/get_parameters` client. Request
 
 RGBD subscriptions retain the publisher-compatible reliability policy with a three-frame queue and volatile durability. Reliable camera publishers can repair lost image fragments; best-effort publishers remain supported. Pairing, capture-time TF and the 500 ms age/expiry checks remain mandatory. A real camera interruption is still reported rather than displaying an old cloud as current.
 
+### 重力辨识后回零退出
+
+第 1 姿到位超时后，先等辨识任务返回终态并完成停稳核验。若需回零，确认机械臂有支撑、夹爪可安全释放、回零路线畅通后，在「控制模式 → 模式预设」单独选择「回零并退出控制」。此操作会移动机械臂。受管 MIT 完成 RETURN 后由硬件插件发出 DISABLE，再核验两路关闭回执、严格停用整组控制器并逐个卸载。退出成功不会把失败的辨识任务改为成功。
+
+若 Terminal 先显示 `STM32 confirmed DISABLE`，随后在清理阶段显示 `STRICT deactivation failed`，说明本次控制器卸载未确认。保持现场支撑，保留进程和任务记录。不要重复回零或手动清除占用。核对 Jetson 的 [重力组退出条件](https://phamstered.github.io/rebotarm-ros2-stack/trajectory-shutdown#重力辨识后回零退出)，尤其要核实旧进程实际加载的硬件插件。修复版只在新建的控制会话中生效。旧会话需按原流程另行核验关闭、清理进程，并确认任务占用已释放。
+
 ### 受管 POS_VEL 回零退出
 
 桌面启动的轨迹控制器退出时会核对当前日志中新写入的进程退出结果。如报告崩溃或未确认，请检查 Terminal 后再决定是否重新启动。
