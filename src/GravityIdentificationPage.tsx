@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { BridgeClient } from "./bridge";
-import { identificationPreset, identificationIssue } from "./identificationModeLogic";
+import { gravityDriveIdentity, identificationPreset, identificationIssue } from "./identificationModeLogic";
 import type { RosControlStatus, TrajectoryDriveStatus } from "./types";
 import { GravityActionPanel } from "./GravityActionPanel";
 import { IdentificationLivePlot } from "./IdentificationLivePlot";
@@ -33,6 +33,7 @@ type Props = {
   tripleSupported?: boolean;
   wideSupported?: boolean;
   managedSupported?: boolean;
+  profilesSupported?: boolean;
   sweepModelReady?: boolean;
   trajectoryDrive?: TrajectoryDriveStatus;
   controllers?: RosControlStatus | null;
@@ -111,19 +112,25 @@ function SweepPreview({ plan }: { plan: SweepPlan }) {
 
 export function GravityIdentificationPage({
   bridge, connected, connectionKey, topic = "/stm32/joint_states", urdf = "", liveBlocked = "", sweepSupported, directionSupported, tripleSupported, wideSupported,
-  onSessionActiveChange, onBusyChange, onBack, managedSupported, sweepModelReady, trajectoryDrive, controllers, hardwareMode, onControl,
+  onSessionActiveChange, onBusyChange, onBack, managedSupported, profilesSupported, sweepModelReady, trajectoryDrive, controllers, hardwareMode, onControl,
 }: Props) {
   const preset = identificationPreset(trajectoryDrive);
+  const posVel = preset === "gravity-pos-vel-id";
+  const gravityPreset = posVel || preset === "gravity-id";
+  const driveIdentity = profilesSupported ? gravityDriveIdentity(trajectoryDrive) : undefined;
   const [tab, setTab] = useState<keyof typeof tabs>("gravity");
   const [legacy, setLegacy] = useState(false);
   const canUseLegacy = managedSupported && !trajectoryDrive?.managed && hardwareMode === 3;
-  const managed = !!((managedSupported && !(legacy && canUseLegacy)) || trajectoryDrive?.managed);
+  const managed = !!(posVel || (managedSupported && !(legacy && canUseLegacy)) || trajectoryDrive?.managed);
   const modeIssue = !managed ? "" : !managedSupported ? "当前 Bridge 未提供受管辨识，请先升级 Bridge 与控制栈" :
     topic !== "/stm32/joint_states" ? "受管重力辨识需要 /stm32/joint_states 原始反馈" :
-    identificationIssue("gravity-id", trajectoryDrive, controllers) ||
-    (hardwareMode === 0 || hardwareMode === 1 ? "" : "等待七轴 MIT 保持或跟踪反馈");
+    posVel && !profilesSupported ? "POS_VEL 重力任务需要配套的 Bridge 和控制栈" :
+    identificationIssue(posVel ? "gravity-pos-vel-id" : "gravity-id", trajectoryDrive, controllers) ||
+    (posVel ? (hardwareMode === 1 ? "" : "等待七轴 POS_VEL 跟踪反馈") :
+      hardwareMode === 0 || hardwareMode === 1 ? "" : "等待七轴 MIT 保持或跟踪反馈");
   const presetKey = JSON.stringify([trajectoryDrive?.boot_id, trajectoryDrive?.control_epoch,
-    trajectoryDrive?.source_id, trajectoryDrive?.lease_id, preset, managed]);
+    trajectoryDrive?.source_id, trajectoryDrive?.lease_id, trajectoryDrive?.drive_mode,
+    trajectoryDrive?.motor_speed_limit, driveIdentity, preset, managed]);
   useEffect(() => setLegacy(false), [bridge, connectionKey, canUseLegacy]);
   const selectedSession = useRef("");
   const [remote, setRemote] = useState(false);
@@ -148,11 +155,11 @@ export function GravityIdentificationPage({
     if (!connected) { selectedSession.current = ""; return; }
     if (!preset || !trajectoryDrive?.fresh || !trajectoryDrive.ready || selectedSession.current === presetKey) return;
     selectedSession.current = presetKey;
-    if (!busy && !remote) setTab(preset === "gravity-id" ? "action" : "friction");
+    if (!busy && !remote) setTab(gravityPreset ? "action" : "friction");
   }, [presetKey, preset, connected, trajectoryDrive?.fresh, trajectoryDrive?.ready, busy, remote]);
   const canCancel = progress?.phase === "submitting" || progress?.phase === "running";
   const reason = blocked || feedback || (gravity ? model.error : "");
-  const frictionIssue = preset === "gravity-id" ? "请先切换到摩擦辨识 · MIT 或普通 Trajectory · MIT" :
+  const frictionIssue = gravityPreset ? "请先切换到摩擦辨识 · MIT 或普通 Trajectory · MIT" :
     preset === "friction-id" ? identificationIssue(preset, trajectoryDrive, controllers) :
     managedSupported && (!trajectoryDrive?.managed || !trajectoryDrive.fresh || !trajectoryDrive.ready ||
       !trajectoryDrive.active || trajectoryDrive.drive_mode !== "MIT" || trajectoryDrive.hold_for_switch || trajectoryDrive.motion_inhibited)
@@ -296,7 +303,8 @@ export function GravityIdentificationPage({
           <label className="ga-check"><input type="checkbox" checked={legacy} onChange={e => setLegacy(e.target.checked)} />
             已独立启动 state_only 和 /StartGravityID，使用旧版整组指令</label>
         </details>}
-        <GravityActionPanel managed={managed} modeIssue={modeIssue} presetKey={presetKey} onControl={onControl} bridge={bridge} connected={connected} connectionKey={connectionKey} onSessionActiveChange={setRemote}
+        <GravityActionPanel managed={managed} posVel={posVel} driveIdentity={driveIdentity}
+          motorSpeedLimit={trajectoryDrive?.motor_speed_limit} modeIssue={modeIssue} presetKey={presetKey} onControl={onControl} bridge={bridge} connected={connected} connectionKey={connectionKey} onSessionActiveChange={setRemote}
           onAvailabilityChange={setGravityAvailable} urdf={urdf} wideSupported={wideSupported}
           positions={feedback ? undefined : capture.positions} inMotion={inMotion}
           latestStationaryPositions={capture.latestStationaryPositions}
@@ -339,7 +347,7 @@ export function GravityIdentificationPage({
             <small>自动往返会采样并尝试拟合，无需点击「开始只读采样」。</small>
             {managedSupported && !preset && frictionIssue && !busy && onControl &&
               <button type="button" onClick={onControl}>前往控制模式选择摩擦辨识 · MIT</button>}
-            {preset === "gravity-id" && !busy && onControl && <button type="button" onClick={onControl}>切换辨识模式</button>}
+            {gravityPreset && !busy && onControl && <button type="button" onClick={onControl}>切换辨识模式</button>}
             {axes}
             {range.picker}
             {!range.wide && <div className="id-range">

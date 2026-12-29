@@ -11,7 +11,12 @@ impl Mode {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request { pub mode: Mode, pub speed_limit: f64 }
 pub fn identification(operation: &str) -> &'static str {
-    match operation { "gravity-id" => "gravity", "friction-id" => "friction", _ => "none" }
+    match operation {
+        "gravity-id" => "gravity",
+        "gravity-pos-vel-id" => "gravity_pos_vel",
+        "friction-id" => "friction",
+        _ => "none",
+    }
 }
 
 /// Correlate a mode transition with the claimed command interfaces, not just
@@ -21,13 +26,22 @@ pub fn identification_ready(mode: &str, drive: &Value, receipt: &Value, rows: &[
     let marker = |value: &Value| value.get("identification").map_or(target == "none", |id| id == target);
     if !marker(drive) || !marker(receipt) { return false; }
     if target == "none" { return true; }
-    let gravity = target == "gravity";
+    let pos_vel = target == "gravity_pos_vel";
+    let gravity = target == "gravity" || pos_vel;
     let gripper = drive["joint_mask"] == 127;
-    if drive["drive_mode"] != "MIT" || (gravity && !gripper) { return false; }
+    let expected_mode = if pos_vel { "POS_VEL" } else { "MIT" };
+    if drive["drive_mode"] != expected_mode || (gravity && !gripper) { return false; }
+    if pos_vel {
+        let identity = format!("{}:{}:{}:{}", drive["boot_id"].as_str().unwrap_or_default(),
+            drive["control_epoch"], drive["source_id"].as_str().unwrap_or_default(), drive["lease_id"]);
+        if drive["gravity_drive_identity"] != identity { return false; }
+    }
     let jtc = "joint_trajectory_controller/JointTrajectoryController";
     let arm = if gravity { "gravity_id_arm_controller" } else { "arm_trajectory_controller" };
     let claw = if gravity { "gravity_id_gripper_controller" } else { "gripper_trajectory_controller" };
-    let (effort, plugin) = if gravity {
+    let (sampler, plugin) = if pos_vel {
+        ("gravity_identification_controller", "microros_stm32h723_bridge/PosVelGravityIdentificationController")
+    } else if gravity {
         ("gravity_identification_controller", "microros_stm32h723_bridge/GravityIdentificationController")
     } else {
         ("gravity_compensation_controller", "microros_stm32h723_bridge/GravityCompensationController")
@@ -35,7 +49,9 @@ pub fn identification_ready(mode: &str, drive: &Value, receipt: &Value, rows: &[
     let mut expected = vec![
         ("joint_state_broadcaster", "joint_state_broadcaster/JointStateBroadcaster", vec![]),
         (arm, jtc, (1..=6).flat_map(|j| [format!("joint{j}/position"), format!("joint{j}/velocity")]).collect()),
-        (effort, plugin, (1..=6).map(|j| format!("joint{j}/effort")).collect()),
+        (sampler, plugin, if pos_vel { vec![] } else {
+            (1..=6).map(|j| format!("joint{j}/effort")).collect()
+        }),
     ];
     if gripper {
         expected.push((claw, jtc, vec!["gripper_finger_left_joint/position".into(),
@@ -55,8 +71,9 @@ impl Request {
         if operation != "trajectory" && identification(operation) == "none" {
             return Err("驱动选项仅适用于受管轨迹或辨识模式".into());
         }
-        if identification(operation) != "none" && self.mode != Mode::MIT {
-            return Err("辨识模式只支持 MIT".into());
+        let target = identification(operation);
+        if target != "none" && (target == "gravity_pos_vel") != (self.mode == Mode::PosVel) {
+            return Err("驱动模式与辨识预设不匹配".into());
         }
         if !self.speed_limit.is_finite() || self.speed_limit <= 0.0 {
             return Err("电机速度上限必须为有限正数".into());

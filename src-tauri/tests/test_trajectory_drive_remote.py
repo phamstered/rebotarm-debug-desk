@@ -64,6 +64,35 @@ class IO:
 
 
 class Tests(unittest.TestCase):
+    def test_pos_vel_gravity_requires_matched_seven_axis_evidence(self):
+        preset = 'gravity_pos_vel'
+        io = self.resident('MIT')
+        self.assertIsNone(remote.transition(io, 'prepare', 'POS_VEL', 127, .2, preset))
+        self.assertFalse(io.resident)
+        for mode, mask in [('POS_VEL', 63), ('MIT', 127)]:
+            io = IO()
+            with self.assertRaises(ValueError):
+                remote.transition(io, 'prepare', mode, mask, .2, preset)
+            self.assertEqual(io.events, [])
+        io = IO('POS_VEL')
+        io.current.update(identification=preset, gravity_profiles_version=1, prepared=False,
+                          launch_drive_mode='POS_VEL', first_pos_vel_ack=True, first_mit_ack=False)
+        io.firmware.selected_joint_mask = 127
+        io.firmware.lease_id, io.firmware.owner_source_id, io.firmware.reject_code = 5, 42, 0
+        self.assertEqual(remote.transition(io, 'ready', 'POS_VEL', 127, .2, preset)['identification'], preset)
+        for key, value in [('gravity_profiles_version', 0), ('prepared', True), ('first_mit_ack', True),
+                           ('launch_drive_mode', 'MIT'), ('lease_id', 3), ('source_id', '43')]:
+            other = copy.deepcopy(io)
+            other.current[key] = value
+            with self.assertRaises(RuntimeError, msg=key):
+                remote.transition(other, 'ready', 'POS_VEL', 127, .2, preset)
+        for key, value in [('control_modes', [2]*6 + [1]), ('pos_vel_supported_mask', 63),
+                           ('selected_joint_mask', 63), ('lease_id', 0), ('reject_code', 1)]:
+            other = copy.deepcopy(io)
+            setattr(other.firmware, key, value)
+            with self.assertRaises(RuntimeError, msg=key):
+                remote.transition(other, 'ready', 'POS_VEL', 127, .2, preset)
+
     def test_identification_requires_cold_mit_and_matching_receipt(self):
         for preset in ('gravity', 'friction'):
             io = self.resident('POS_VEL', 'POS_VEL')

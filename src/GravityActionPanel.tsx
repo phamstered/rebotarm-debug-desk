@@ -8,8 +8,8 @@ import { armLimits, gravityStandardPoses, gravityStart, matchesGravityStart } fr
 import { useIdentificationRange } from "./IdentificationRange";
 import { useGravityAction } from "./useGravityAction";
 import {
-  GRAVITY_EFFORT_LIMITS, MAX_GRAVITY_EFFORT_NM, GRAVITY_ID_ACTION, JOINT_BIT_LABELS, PHASE_NAMES, PHASE_DONE, PHASE_HOLD_SETTLE, PHASE_WRITING,
-  defaultGravityIdGoalForm, faultCodeLabel, gravityActionReport, gravityGoalError, phaseLabel,
+  GRAVITY_EFFORT_LIMITS, MAX_GRAVITY_EFFORT_NM, GRAVITY_ID_ACTION, JOINT_BIT_LABELS, PHASE_NAMES, PHASE_DONE, PHASE_HOLD_SETTLE, PHASE_CAPTURING, PHASE_WRITING,
+  defaultGravityIdGoalForm, faultCodeLabel, gravityActionReport, gravityGoalError, gravityReviewLines, gravityRunInfo, phaseLabel,
   type GravityIdGoalForm, type GravityIdResult,
 } from "./gravityIdentificationLogic";
 import "./gravityAction.css";
@@ -32,8 +32,11 @@ function poseDetails(message: string) {
 function Result({ result, mask, poses, managed }: {
   result: GravityIdResult; mask?: number; poses?: number; managed: boolean;
 }) {
+  const run = gravityRunInfo(result);
+  const reviews = gravityReviewLines(result.message);
+  const detail = result.message.split(/\r?\n/).filter(line => !reviews.includes(line)).join("\n");
   const summary = result.success && managed &&
-    /^fitted (\d+) joints; rejected joint-pose samples: (\d+)$/.exec(result.message);
+    /^fitted (\d+) joints; rejected joint-pose samples: (\d+)$/.exec(detail);
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [saveStatus, setSaveStatus] = useState("");
@@ -66,8 +69,11 @@ function Result({ result, mask, poses, managed }: {
     {result.message.includes("hot_reload deferred") && <p className="ga-warning">远端未确认补偿生效</p>}
     {result.success && managed && <p>结果尚未应用，请导出并复核。
       {summary && `已拟合 ${summary[1]} 个关节，剔除 ${summary[2]} 个关节姿态样本。`}</p>}
-    {result.message && !summary && <p className={result.success && !result.message.includes("hot_reload deferred") ? "" : "ga-warning ga-detail"}>
-      {managed && !result.success ? poseDetails(result.message) : operationFailureSummary(result.message)}
+    {run && <small>{run.drive} · {run.range === "wide" ? "大行程" : "小行程"} · {run.profile === 6 ?
+      "J1、J3 允许 0.055 rad，其余轴 0.030 rad" : "六轴偏差上限 0.030 rad"}</small>}
+    {reviews.length > 0 && <p className="ga-warning ga-detail" role="note" aria-label="待复核姿态">{reviews.join("\n")}<br />采用结果前，请排查外部接触、卡滞和异常力矩波动。</p>}
+    {detail && !summary && <p className={result.success && !result.message.includes("hot_reload deferred") ? "" : "ga-warning ga-detail"}>
+      {managed && !result.success ? poseDetails(detail) : operationFailureSummary(detail)}
     </p>}
     {result.success && <>
       <div className="ga-row"><span>总 RMSE</span><strong>{format(result.rmseTotal)} N·m</strong></div>
@@ -109,13 +115,16 @@ function StandardPath({ positions }: { positions?: number[] }) {
 export function GravityActionPanel({
   bridge, connected = true, connectionKey, startBlocked = "", urdf = "", positions, inMotion,
   wideSupported, latestStationaryPositions, onSessionActiveChange, onAvailabilityChange,
-  managed = false, presetKey, modeIssue = "", onControl,
+  managed = false, presetKey, modeIssue = "", onControl, posVel = false, driveIdentity, motorSpeedLimit,
 }: {
   bridge: BridgeClient;
   connected?: boolean;
   connectionKey?: string;
   startBlocked?: string;
   managed?: boolean;
+  posVel?: boolean;
+  driveIdentity?: string;
+  motorSpeedLimit?: number;
   presetKey?: string;
   modeIssue?: string;
   onControl?(): void;
@@ -130,6 +139,9 @@ export function GravityActionPanel({
   const [settings, setForm] = useState(defaultGravityIdGoalForm);
   const form = managed ? { ...settings, writeYaml: false, hotReload: false, outputYamlPath: "", lockGripper: true } : settings;
   const [origin, setOrigin] = useState<string>();
+  const [measured, setMeasured] = useState(false);
+  const [confirmedSession, confirmSession] = useState<string>();
+  const drive = posVel ? "POS_VEL" : "MIT";
   const resultView = useRef<HTMLDivElement>(null);
   const arrivalView = useRef<HTMLParagraphElement>(null);
   const [refusal, refuse] = useState("");
@@ -147,7 +159,11 @@ export function GravityActionPanel({
   const taskId = state.id ?? state.resultId;
   const wrongRobot = running && connected && state.connectionKey !== connectionKey;
   const online = connected && !wrongRobot && status !== "offline";
-  const issue = gravityGoalError(form, wideSupported) ||
+  const parameterIssue = gravityGoalError(form, wideSupported);
+  const issue = (posVel ? parameterIssue.replace(/前馈力矩|前馈/, "模型力矩检查") : parameterIssue) ||
+    (posVel && (!managed || !driveIdentity || !Number.isFinite(motorSpeedLimit) || !(motorSpeedLimit! > 0)) ?
+      "等待专用 POS_VEL 会话与电机速度上限核验" :
+      posVel && form.maxVelocityRadS > motorSpeedLimit! ? "换姿速度不能超过已核验的电机速度上限" : "") ||
     (managed && form.maxVelocityRadS > .15 ? "受管换姿速度不能超过 0.15 rad/s" :
       managed && form.captureWindowS < .1 ? "受管采样时长至少 0.1 秒" : "");
   const validEffort = form.maxEffortNm > 0 && form.maxEffortNm <= MAX_GRAVITY_EFFORT_NM &&
@@ -156,7 +172,11 @@ export function GravityActionPanel({
     urdf, positions, inMotion, managedHard: limits?.ranges, connected, supported: wideSupported, running, velocity: form.maxVelocityRadS,
     blocked: !available || !!issue || !!startBlocked || !!pathIssue, standardBlocked: !!standardIssue, disarm: () => setArmed(false),
   });
-  const canArm = range.canArm;
+  const offerMeasured = managed && !posVel && !range.wide && !!driveIdentity;
+  const session = JSON.stringify([presetKey, driveIdentity, motorSpeedLimit, drive, measured, range.wide]);
+  const canArm = range.canArm && (!measured || offerMeasured);
+  useEffect(() => { setMeasured(false); }, [bridge, connectionKey, presetKey, offerMeasured, connected]);
+  useEffect(() => { if (!running) setMeasured(false); }, [running]);
   const warning = pathIssue || (!range.wide && standardIssue) || refusal;
   useEffect(() => {
     range.clear();
@@ -180,17 +200,21 @@ export function GravityActionPanel({
       return;
     }
     setOrigin(start);
+    confirmSession(checked ? session : undefined);
     setArmed(checked);
   }
   function submit() {
-    if (!canArm || !armed) return;
+    if (!canArm || !armed || confirmedSession !== session) return;
     const actual = managed || range.wide ? latestStationaryPositions?.() : undefined;
     if (managed && (!origin || !matchesGravityStart(origin, actual))) {
       range.clear();
       refuse("本次未发送。起点变化超过 0.003 rad 或反馈已失效，请重新确认。");
       return;
     }
-    range.submit(preview => void start(form, preview, managed ? origin : undefined), actual);
+    range.submit(preview => void start(form, preview, managed ? origin : undefined, posVel || measured ? {
+      gravity_route: posVel ? "managed_pos_vel_v1" : "managed_mit_measured_v1",
+      gravity_drive_identity: driveIdentity ?? "",
+    } : undefined), actual);
   }
   const headline = wrongRobot ? "机器人不匹配，停止未确认" : !online && running ? "连接中断，停止未确认" :
     pending === "cancel" ? "正在请求中止" : STATUS[status];
@@ -202,8 +226,11 @@ export function GravityActionPanel({
     status === "awaiting_stop" || status === "canceling" ? "停稳尚未确认，可核验原任务。" :
     status === "submitting" ? "如需停止，现在即可请求中止。" : "";
   const phase = feedback?.phase;
-  const arrival = managed && running && online && status === "executing" && pending !== "cancel" &&
+  const showProgress = managed && running && online && status === "executing" && pending !== "cancel";
+  const arrival = showProgress &&
     feedback?.phase === PHASE_HOLD_SETTLE && feedback.message ? poseDetails(feedback.message) : "";
+  const review = showProgress && feedback?.phase === PHASE_CAPTURING &&
+    feedback.message ? gravityReviewLines(feedback.message).join("\n") : "";
   const total = feedback?.poseCount ?? 0;
   const pose = feedback && total ? Math.min(total, feedback.poseIndex + 1) : 0;
   const fault = result?.faultCode ?? feedback?.faultCode;
@@ -238,9 +265,10 @@ export function GravityActionPanel({
   return <div className="gravity-action">
     <div className="ga-bar">
       <div>
-        <strong role="status" className={!online || error || status === "failed" || arrival ? "ga-warning" : undefined}>
-          {arrival ? "等待到位，暂不采样" : headline}
+        <strong role="status" className={!online || error || status === "failed" || arrival || review ? "ga-warning" : undefined}>
+          {arrival ? "等待到位，暂不采样" : review ? "采样中，有姿态待复核" : headline}
         </strong>
+        {review && <small className="ga-warning">{review}</small>}
         {hint && <small>{hint}</small>}
         {taskId && <small>{running && range.wide && "大行程 · "}任务 {taskId}</small>}
       </div>
@@ -259,14 +287,14 @@ export function GravityActionPanel({
       </div>
     </div>
     {managed && !running && <div className="ga-route" data-blocked={!!modeIssue}>
-      <div><strong>重力辨识 · MIT</strong>
+      <div><strong>重力辨识 · {drive}</strong>
         <p>{modeIssue || "专用控制器已就绪。核对路径并确认后才会运动，拟合结果需手动应用。"}</p></div>
       {modeIssue && onControl && <ActionButton onClick={onControl}>打开控制模式</ActionButton>}
     </div>}
     {error && <p role="alert" className="ga-warning">{operationFailureSummary(error)}</p>}
     <div className="ga-grid">
       <section className="ga-card">
-        <div className="ga-row"><h3>全臂自动换姿</h3><small>{managed ? "专用 JTC · MIT" : GRAVITY_ID_ACTION}</small></div>
+        <div className="ga-row"><h3>全臂自动换姿</h3><small>{managed ? "专用 JTC · " + drive : GRAVITY_ID_ACTION}</small></div>
         {state.restored && <p className="ga-warning">已恢复任务。表单保留本地设置，原任务参数以远端为准。</p>}
         <fieldset disabled={running} className="ga-form">
           <legend>选择拟合关节</legend>
@@ -281,9 +309,13 @@ export function GravityActionPanel({
           <div className="ga-params">
             {numeric("settleTimeS", "静稳时间 · s", 0.1)}
             {numeric("captureWindowS", "单姿态采样 · s", 0.1)}
-            {numeric("maxEffortNm", "前馈上限 · N·m", 0.1)}
+            {numeric("maxEffortNm", posVel ? "模型检查上限 · N·m" : "前馈上限 · N·m", 0.1)}
             {numeric("maxVelocityRadS", "换姿速度 · rad/s", 0.01)}
           </div>
+          {posVel ? <>
+            <small>电机速度上限 {Number.isFinite(motorSpeedLimit) ? motorSpeedLimit + " rad/s" : "待核验"}。七轴位置环保持，只读取下位机反馈力矩。</small>
+            <small className="ga-warning">模型力矩仅用于路径和实测姿态检查。该值不限制电机实际输出，任务不发送前馈力矩。关节反馈不含温度，请另行监测电机温升。</small>
+          </> : <>
           <div className="ga-effort" role="group" aria-label="各轴前馈上限（N·m）">
             <span>关节</span><span>MIT 编码上限</span><span>前馈输出上限</span>
             {GRAVITY_EFFORT_LIMITS.map(({ joints, encoded, output }) => <div key={joints}>
@@ -292,6 +324,7 @@ export function GravityActionPanel({
             </div>)}
           </div>
           <small>前馈输出取任务值与逐轴保护限值（24.3 / 6.3 N·m）中的较小值。节点可进一步收紧，电机 PD 输出另计。</small>
+          </>}
           {managed ? <small>夹爪保持原位。每姿至少 5 帧独立反馈，建议采样 ≥0.25 s。拟合成功后可导出 JSON，不写入或热加载。</small> : <>
           <label className="ga-check"><input type="checkbox" checked={form.lockGripper}
             onChange={e => update({ lockGripper: e.target.checked })} />保持夹爪启动时的原始位置</label>
@@ -319,6 +352,16 @@ export function GravityActionPanel({
         </fieldset>
         {!state.restored && range.picker}
         {managed ? <>
+          {!state.restored && <div className="ga-admission">
+            {offerMeasured && <label className="ga-check">
+              <input type="checkbox" checked={measured} disabled={running} aria-label="放宽 J1、J3 到位容差"
+                onChange={event => { range.clear(); setOrigin(undefined); setMeasured(event.target.checked); }} />
+              允许 J1、J3 停在目标 ±0.055 rad 内
+            </label>}
+            <small>{measured && offerMeasured ? "其余四轴仍限 ±0.030 rad。J1、J3 超过 ±0.030 rad 的采样姿态将标记待复核。" :
+              "六轴到位容差均不超过 ±0.030 rad。"}按同一帧实测角度计算模型重力矩，与反馈力矩配对拟合。</small>
+            <small>停稳条件保持不变。六轴速度绝对值 ≤ 0.020 rad/s，静稳和采样期间位置漂移 ≤ 0.010 rad。</small>
+          </div>}
           {!running && positions && <p>实测起点（rad） · {positions.map(format).join(" / ")}</p>}
           <p className="ga-warning">六轴换姿，无避障规划。请检查全程净空、工具和线缆，确认防护不干涉运动。</p>
           {!running && !modeIssue && warning && <p role="alert" className="ga-warning">{warning}</p>}
@@ -327,7 +370,7 @@ export function GravityActionPanel({
         {issue && <p role="alert" className="ga-warning">{issue}</p>}
         <label className="ga-check"><input type="checkbox" aria-label="安全确认" disabled={!canArm} checked={armed}
           onChange={e => arm(e.target.checked)} />{managed ? "已核对起点和 12 个姿态，全程有人看护，急停可用，允许六轴运动" : "我已逐项核实，现场急停就绪，允许全臂运动"}</label>
-        <ActionButton type="button" className="primary" disabled={!canArm || !armed} aria-busy={status === "submitting"}
+        <ActionButton type="button" className="primary" disabled={!canArm || !armed || confirmedSession !== session} aria-busy={status === "submitting"}
           onClick={submit}>启动自动辨识</ActionButton>
       </section>
       <div className="ga-monitor">

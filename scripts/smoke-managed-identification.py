@@ -54,6 +54,10 @@ def observe(ws, command, limit, kind="gravity_id"):
 def exercise(ws, peer, preset, full):
     hello = ws.request("hello")
     assert hello["managed_gravity_supported"] and hello["friction_triple_supported"], hello
+    assert hello["gravity_profiles_supported"], hello
+    pos_vel = preset == "gravity_pos_vel"
+    measured = getattr(peer, "measured", False)
+    expected_mode = "POS_VEL" if pos_vel else "MIT"
 
     def ready():
         info = ws.request("position_motion_observe")
@@ -61,21 +65,46 @@ def exercise(ws, peer, preset, full):
             return False
         drive = info.get("trajectory_drive", {})
         controllers = ws.request("controllers_info")
-        return (drive.get("ready") and drive["identification"] == preset and drive["drive_mode"] == "MIT"
+        return (drive.get("ready") and drive["identification"] == preset and drive["drive_mode"] == expected_mode
                 and drive["joint_mask"] == 127 and controllers.get("fresh") and controllers["has_snapshot"])
 
     wait_for(ready)
+    if preset != "friction":
+        helper = Path(__file__).resolve().parents[1] / "src-tauri/src/trajectory_drive_remote.py"
+        overlay = Path(get_package_prefix("microros_stm32h723_bridge")).parent.parent
+        result = subprocess.run([sys.executable, helper, "ready", "--drive", expected_mode, "--mask", "127",
+                                 "--speed", "0.2", "--identification", preset],
+                                text=True, stdout=subprocess.PIPE, check=True, timeout=30,
+                                env=dict(os.environ, LEADER_FOLLOWER_WS=str(overlay)))
+        receipt = json.loads(result.stdout.split("ROBOT_CONSOLE_TRAJECTORY_RECEIPT=")[1])
+        live = ws.request("position_motion_observe")["trajectory_drive"]
+        for key in ("drive_mode", "identification", "joint_mask", "motor_speed_limit",
+                    "boot_id", "control_epoch", "source_id", "lease_id"):
+            assert receipt[key] == live[key], (receipt, live)
+        print("PASS native readiness receipt and WebSocket identity agree", preset, flush=True)
     goal = dict(mode=0, confirmation="ARMED", joint_mask=30, lock_gripper=True, hot_reload=False,
                 write_yaml=False, output_yaml_path="", max_velocity_rad_s=.15, max_effort_nm=10.,
                 command_timeout_ms=100., capture_window_s=.2, settle_time_s=.25, pose_set_id=[])
     legacy = ws.request("gravity_id_send_goal", command_id="legacy", **goal)
     assert legacy["op"] == "error" and "/StartGravityID" in legacy["message"], legacy
 
-    def send(command):
+    def send(command, **overrides):
         route, start = stack.goal(peer).pose_set_id
         options = dict(range_confirmation="URDF_90", range_preview=route) if peer.wide else {}
+        options["gravity_route"] = "managed_mit_v1"
+        if pos_vel or measured:
+            drive = ws.request("position_motion_observe")["trajectory_drive"]
+            options["gravity_drive_identity"] = drive["gravity_drive_identity"]
+            options["gravity_route"] = "managed_pos_vel_v1" if pos_vel else "managed_mit_measured_v1"
+        options.update(overrides)
         return ws.request("gravity_id_send_goal", command_id=command,
-                          gravity_route="managed_mit_v1", managed_start_urad=start, **goal, **options)
+                          managed_start_urad=start, **goal, **options)
+
+    if pos_vel or measured:
+        assert send("wrong-identity", gravity_drive_identity="1:1:1:1")["op"] == "error"
+        wrong = "managed_mit_measured_v1" if pos_vel else "managed_pos_vel_v1"
+        assert send("wrong-drive", gravity_route=wrong)["op"] == "error"
+        print("PASS mismatched profile and stale firmware identity rejected before motion", flush=True)
 
     if preset == "friction":
         rejection = send("wrong-preset")
@@ -97,12 +126,30 @@ def exercise(ws, peer, preset, full):
         assert ws.request("gravity_id_cancel", command_id="first")["accepted"]
         stopped = observe(ws, "first", 9)
         assert stopped["task_phase"] == "canceled" and not stopped["success"], stopped
-        print("PASS managed gravity, rejected legacy, canceled first goal and verified stop")
+        assert stopped["gravity_profile"] == stack.goal(peer).mode
+        print("PASS managed gravity, rejected legacy, canceled first goal and verified stop", flush=True)
         if full:
             wait_for(ready)
             reply = send("fit")
             assert reply["accepted"], reply
+            if measured:
+                def wait_position(reached):
+                    deadline = time.monotonic() + 12
+                    while not reached(peer.model.position[0]):
+                        assert time.monotonic() < deadline, peer.model.position
+                        ws.request("gravity_id_heartbeat", command_id="fit")
+                        time.sleep(.05)
+
+                wait_position(lambda q: q > .41)
+                peer.feedback_positions = {0: .414474, 2: -.299649}
+                try:
+                    wait_position(lambda q: q < .39)
+                finally:
+                    peer.feedback_positions = {}
             fit = observe(ws, "fit", 475 if peer.wide else 235)
+            assert fit["gravity_profile"] == stack.goal(peer).mode, fit
+            if measured:
+                assert "第 1 姿 J1、J3 超过 0.030 rad，待复核" in fit["message"], fit
             assert fit["task_phase"] == "succeeded" and fit["success"] and not fit["yaml_path"], fit
             assert fit["rmse_total"] < .001 and fit["fault_code"] == 0, fit
             for i in range(1, 5):
@@ -153,5 +200,6 @@ def run(peer, preset, full=False):
 
 
 if __name__ == "__main__":
-    stack.main(gravity_test=lambda peer, full: run(peer, "gravity", full),
+    stack.main(gravity_test=lambda peer, full: run(
+                   peer, "gravity_pos_vel" if peer.pos_vel_gravity else "gravity", full),
                friction_test=lambda peer: run(peer, "friction"))

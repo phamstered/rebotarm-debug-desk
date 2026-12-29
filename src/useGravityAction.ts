@@ -3,7 +3,7 @@ import type { BridgeClient } from "./bridge";
 import type { BridgeEnvelope } from "./types";
 import {
   buildGravityIdCancelPayload, buildGravityIdSendGoalPayload, parseGravityIdFeedback, parseGravityIdResult,
-  PHASE_CAPTURING, type GravityIdFeedback, type GravityIdGoalForm, type GravityIdResult,
+  PHASE_CAPTURING, type GravityIdFeedback, type GravityDriveConfirmation, type GravityIdGoalForm, type GravityIdResult,
 } from "./gravityIdentificationLogic";
 
 type Status = "offline" | "checking" | "unavailable" | "ready" | "submitting" | "executing"
@@ -21,6 +21,7 @@ type Session = {
   awaitingStop?: boolean;
   pending?: "query" | "cancel";
   mask?: number;
+  expectedProfile?: number;
   feedback?: GravityIdFeedback;
   capture?: GravityIdFeedback;
   result?: GravityIdResult;
@@ -71,7 +72,8 @@ export function useGravityAction(bridge: BridgeClient, connected: boolean, start
     if (!task.id || message.op !== "gravity_id_result" || message.command_id !== task.id ||
         message.terminal !== true || (phase !== "succeeded" && phase !== "failed" && phase !== "canceled")) return false;
     const result = parseGravityIdResult(message, task.mask);
-    if (!result || result.success !== (phase === "succeeded")) {
+    if (!result || result.success !== (phase === "succeeded") ||
+        (result.success && task.expectedProfile !== undefined && result.profile !== task.expectedProfile)) {
       patch({ error: "终态字段无效，请核验原任务" });
       return false;
     }
@@ -83,8 +85,8 @@ export function useGravityAction(bridge: BridgeClient, connected: boolean, start
   function disconnect() {
     ++version.current;
     setArmed(false);
-    const { id, mask, restored, connectionKey: owner, cancelAccepted, awaitingStop } = current.current;
-    replace(id ? { status: "offline", id, mask, restored, connectionKey: owner, cancelAccepted, awaitingStop } : { status: "offline" });
+    const { id, mask, restored, expectedProfile, connectionKey: owner, cancelAccepted, awaitingStop } = current.current;
+    replace(id ? { status: "offline", id, mask, restored, expectedProfile, connectionKey: owner, cancelAccepted, awaitingStop } : { status: "offline" });
   }
 
   async function checkStatus(initial = false) {
@@ -176,9 +178,15 @@ export function useGravityAction(bridge: BridgeClient, connected: boolean, start
     return () => { active = false; ++version.current; unsubscribe(); };
   }, [bridge, connected, connectionKey]);
 
-  async function start(form: GravityIdGoalForm, widePreview?: string, managedStart?: string) {
+  async function start(form: GravityIdGoalForm, widePreview?: string, managedStart?: string, drive?: GravityDriveConfirmation) {
     const task = current.current;
     if (startBlocked || !armedRef.current || !actions(task, connected, connectionKey).available) return;
+    if (drive && (!managedStart || !drive.gravity_drive_identity ||
+        (widePreview !== undefined && drive.gravity_route === "managed_mit_measured_v1"))) {
+      patch({ error: "驱动、起点或行程已变化，请重新确认" });
+      return;
+    }
+    const expectedProfile = drive?.gravity_route === "managed_pos_vel_v1" ? (widePreview ? 8 : 7) : drive ? 6 : undefined;
     const id = crypto.randomUUID();
     const built = buildGravityIdSendGoalPayload(form, "ARMED", crypto.randomUUID(), id, wideSupported);
     if (!built.ok) { patch({ error: built.error }); return; }
@@ -188,12 +196,12 @@ export function useGravityAction(bridge: BridgeClient, connected: boolean, start
     }
     setArmed(false);
     const turn = ++version.current;
-    replace({ status: "submitting", id, connectionKey, requestId: built.payload.request_id, mask: form.jointMask });
+    replace({ status: "submitting", id, connectionKey, requestId: built.payload.request_id, mask: form.jointMask, expectedProfile });
     try {
       const reply = await bridge.request({
         ...built.payload,
         ...(widePreview === undefined ? {} : { range_confirmation: "URDF_90", range_preview: widePreview }),
-        ...(managedStart === undefined ? {} : { gravity_route: "managed_mit_v1" as const, managed_start_urad: managedStart }),
+        ...(managedStart === undefined ? {} : { ...(drive ?? { gravity_route: "managed_mit_v1" as const }), managed_start_urad: managedStart }),
       });
       if (current.current.id !== id || current.current.status === "offline" || current.current.connectionKey !== connectionKey) return;
       if (reply.op === "gravity_id_send_goal_ack" && reply.command_id === id && reply.accepted === false &&

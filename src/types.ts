@@ -144,6 +144,7 @@ export type AgentServiceStatus = {
 };
 
 export type ControllerInfo = {
+  claimedInterfaces?: string[];
   name: string;
   typeName: string;
   state: string;
@@ -381,7 +382,9 @@ export type BridgeEnvelope = {
   confirmation?: string;
   range_confirmation?: "URDF_90";
   range_preview?: string;
-  gravity_route?: "managed_mit_v1";
+  gravity_route?: "managed_mit_v1" | "managed_mit_measured_v1" | "managed_pos_vel_v1";
+  gravity_drive_identity?: string;
+  gravity_profile?: number;
   managed_start_urad?: string;
   sequence?: number;
   joint_names?: string[];
@@ -457,6 +460,7 @@ export type BridgeEnvelope = {
   friction_triple_supported?: boolean;
   wide_identification_supported?: boolean;
   managed_gravity_supported?: boolean;
+  gravity_profiles_supported?: boolean;
   friction_joint?: string;
   friction_direction?: "negative" | "positive";
   friction_profile?: import("./frictionSweepLogic").TripleProfile;
@@ -646,7 +650,8 @@ export type NativeCollectionOperation = {
 
 /** Independently observed plugin session, cross-checked against firmware. */
 export interface TrajectoryDriveStatus {
-  identification?: "none" | "gravity" | "friction";
+  identification?: "none" | "gravity" | "gravity_pos_vel" | "friction";
+  gravity_drive_identity?: string;
   discovered: boolean;
   fresh: boolean;
   managed: boolean;

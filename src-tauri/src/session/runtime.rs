@@ -419,9 +419,12 @@ impl Runtime {
         self.with_mode_owner(label, profile, |owner| self.tasks.camera_operation(&owner.window.label))
     }
 
-    pub(super) fn require_identification_modes(&self) -> Result<(), String> {
+    pub(super) fn require_identification_modes(&self, pos_vel: bool) -> Result<(), String> {
         let core = self.core.lock().unwrap();
         let transport = core.transport.as_ref().ok_or("Bridge 尚未连接")?;
+        if pos_vel && transport.hello.metadata["gravity_profiles_supported"] != true {
+            return Err("POS_VEL 重力辨识需要配套 Bridge 和控制栈，未切换驱动".into());
+        }
         if transport.hello.metadata["managed_gravity_supported"] != true {
             return Err("当前 Bridge 不支持受管辨识模式，请先更新 Bridge 和控制栈".into());
         }
@@ -1231,6 +1234,9 @@ impl Runtime {
         if super::identification::directional(&message) && transport.hello.metadata["friction_direction_supported"] != true {
             return reject_before_dispatch(&message, "单侧摩擦往返需要新版 Bridge 和控制栈".into());
         }
+        if super::identification::new_profile(&message) && transport.hello.metadata["gravity_profiles_supported"] != true {
+            return reject_before_dispatch(&message, "该重力任务需要配套 Bridge 和控制栈".into());
+        }
         if super::identification::managed(&message) && transport.hello.metadata["managed_gravity_supported"] != true {
             return reject_before_dispatch(&message, "受管重力辨识需要新版 Bridge 和控制栈".into());
         }
@@ -1729,6 +1735,18 @@ mod tests {
             let reply = hub.request("page-gravity", &page, "test", msg.clone(), Duration::from_secs(2)).await.unwrap();
             assert!(reply.metadata["message"].as_str().unwrap().contains("新版 Bridge"));
             assert_not_submitted(reply, msg["op"].as_str().unwrap(), msg["command_id"].as_str().unwrap());
+            if msg["command_id"] == "managed" {
+                for (route, identity) in [("managed_mit_measured_v1", "42:2:43:0"),
+                                          ("managed_pos_vel_v1", "42:2:43:4")] {
+                    let mut upgrade = msg.clone();
+                    upgrade["command_id"] = json!(route);
+                    upgrade["gravity_route"] = json!(route);
+                    upgrade["gravity_drive_identity"] = json!(identity);
+                    let rejected = hub.request("page-gravity", &page, "test", upgrade, Duration::from_secs(2)).await.unwrap();
+                    assert!(rejected.metadata["message"].as_str().unwrap().contains("配套 Bridge"));
+                    assert_not_submitted(rejected, "gravity_id_send_goal", route);
+                }
+            }
         }
         assert!(hub.tasks.snapshot().is_none());
         assert!(!seen.lock().unwrap().iter().any(|m|

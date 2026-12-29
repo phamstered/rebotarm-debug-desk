@@ -924,7 +924,8 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           frictionDirectionSupported: message.friction_direction_supported,
           frictionTripleSupported: message.friction_triple_supported,
           wideIdentificationSupported: message.wide_identification_supported,
-        managedGravitySupported: message.managed_gravity_supported,
+          managedGravitySupported: message.managed_gravity_supported,
+          gravityProfilesSupported: message.gravity_profiles_supported,
           bridgeBuildId: message.bridge_build_id,
           rosDistro: message.ros_distro,
           topicUnsubscribeSupported: message.topic_unsubscribe_supported,
@@ -1216,7 +1217,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         }
         return;
       }
-      if (["teleop", "trajectory", "teaching", "moveit", "gravity-id", "friction-id"].includes(mode)) await checkControllerQueryForRestore(actionGeneration);
+      if (isIdentification(mode) || ["teleop", "trajectory", "teaching", "moveit"].includes(mode)) await checkControllerQueryForRestore(actionGeneration);
       if (isIdentification(mode) || mode === "teleop" || mode === "trajectory" || mode === "teaching") {
         if (isFault11Latched(hardwareStatus)) {
           throw new Error("需先安全回零/托住，再重启 STM32（无软恢复）");
@@ -1229,12 +1230,12 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       if (actionGeneration !== connectionGenerationRef.current) return;
       setStatusActionNotice(result.ok ? result.message : `${result.message}：${result.detail || result.exitCode}`,!result.ok);
       await refreshUsbAndArm();
-      if (result.ok && ["teleop", "trajectory", "teaching", "moveit", "gravity-id", "friction-id"].includes(mode)) {
+      if (result.ok && (isIdentification(mode) || ["teleop", "trajectory", "teaching", "moveit"].includes(mode))) {
         const verified = await fetchRosControllers(true, true);
         if (actionGeneration !== connectionGenerationRef.current) return;
         if (!controllerStatusFresh(verified)) throw new Error(`模式启动后 Controller 状态未确认：${verified.message}`);
         const confirmed = isIdentification(mode)
-          ? identificationControllers(mode, verified, verified.controllers.some(c => c.name === "gripper_trajectory_controller") ? 127 : 63)
+          ? identificationControllers(mode, verified, mode !== "friction-id" || verified.controllers.some(c => c.name === "gripper_trajectory_controller") ? 127 : 63)
           : mode === "teaching" ? teachingControllersReady(verified)
           : mode === "teleop" ? isArmTeleopControllerActive(verified) : isArmTrajectoryControllerActive(verified);
         if (!confirmed) throw new Error("模式启动后目标 Controller 未确认 active");
@@ -1372,6 +1373,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         frictionTripleSupported: hello.friction_triple_supported,
         wideIdentificationSupported: hello.wide_identification_supported,
         managedGravitySupported: hello.managed_gravity_supported,
+        gravityProfilesSupported: hello.gravity_profiles_supported,
         rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported,
         rgbdSubscriptionIdSupported: hello.rgbd_subscription_id_supported,
@@ -1447,6 +1449,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         frictionTripleSupported: hello.friction_triple_supported,
         wideIdentificationSupported: hello.wide_identification_supported,
         managedGravitySupported: hello.managed_gravity_supported,
+        gravityProfilesSupported: hello.gravity_profiles_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported }));
       const versionCheck = checkBridgeVersion(hello);
       setBridgeVersionCheck(versionCheck);
@@ -2217,6 +2220,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           tripleSupported={bridgeHello?.frictionTripleSupported === true}
           wideSupported={bridgeHello?.wideIdentificationSupported === true}
           managedSupported={bridgeHello?.managedGravitySupported === true}
+          profilesSupported={bridgeHello?.gravityProfilesSupported === true}
           trajectoryDrive={positionMotion.trajectoryDrive}
           controllers={rosControl}
           hardwareMode={hardwareStatus?.mode}

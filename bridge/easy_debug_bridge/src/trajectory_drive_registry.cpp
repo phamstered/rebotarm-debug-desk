@@ -33,6 +33,11 @@ TrajectoryDriveRuntime parse_runtime(const std::string &json) {
   const auto mode = tree.get<std::string>("drive_mode");
   if (mode != "MIT" && mode != "POS_VEL") throw std::runtime_error("未知轨迹驱动模式");
   r.mode = mode == "MIT" ? motor_v2::mit : motor_v2::pos_vel;
+  if ((r.identification == "gravity" || r.identification == "gravity_pos_vel") &&
+      tree.get<std::string>("gravity_profiles_version", "") == "1") {
+    r.gravity_profiles = tree.get<std::string>("launch_drive_mode") == mode && !boolean("prepared") &&
+        boolean("first_mit_ack") == (mode == "MIT") && boolean("first_pos_vel_ack") == (mode == "POS_VEL");
+  }
   r.managed = boolean("managed"); r.active = boolean("active"); r.ready = boolean("ready");
   r.inhibited = boolean("motion_inhibited"); r.switch_hold = boolean("hold_for_switch");
   r.mask = integer("joint_mask", 127); r.epoch = integer("control_epoch", UINT32_MAX);
@@ -167,6 +172,8 @@ std::string TrajectoryDriveRegistry::Snapshot::json() const {
       << ",\"drive_mode\":" << position_json_quote(drive.have ? (r.mode == motor_v2::mit ? "MIT" : "POS_VEL") : "unknown")
       << ",\"active\":" << (drive.have && r.active) << ",\"motion_inhibited\":" << (drive.have && r.inhibited)
       << ",\"hold_for_switch\":" << (drive.have && r.switch_hold);
+  if (drive.have && !r.gravity_identity().empty())
+    out << ",\"gravity_drive_identity\":" << position_json_quote(r.gravity_identity());
   if (drive.have) out << ",\"joint_mask\":" << r.mask << ",\"motor_speed_limit\":" << r.speed
       << ",\"boot_id\":\"" << r.boot << "\",\"control_epoch\":" << r.epoch
       << ",\"source_id\":\"" << r.source << "\",\"lease_id\":" << r.lease

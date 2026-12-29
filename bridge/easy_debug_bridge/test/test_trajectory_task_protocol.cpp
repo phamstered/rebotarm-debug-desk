@@ -179,6 +179,27 @@ void identification_ranges() {
   assert(legacy.max_effort_nm == 1.);
   auto managed = json(R"({"mode":0,"confirmation":"ARMED","joint_mask":30,"max_effort_nm":10,"max_velocity_rad_s":0.15,"write_yaml":false,"hot_reload":false,"lock_gripper":true,"gravity_route":"managed_mit_v1","managed_start_urad":"0,-12,-12345,0,0,4"})");
   rejects([&]{ parse_gravity_id_goal(managed, true); });
+  for (bool pos : {false,true}) {
+    auto request=managed;
+    request.put("gravity_route",pos ? "managed_pos_vel_v1" : "managed_mit_measured_v1");
+    const std::string key=pos ? "11:1:7532951597935636478:23" : "11:1:42:0";
+    rejects([&]{parse_gravity_id_goal(request,true,true,true,key);});
+    request.put("gravity_drive_identity",key);
+    rejects([&]{parse_gravity_id_goal(request,true,true,false,key);});
+    rejects([&]{parse_gravity_id_goal(request,true,false,true,key);});
+    rejects([&]{parse_gravity_id_goal(request,true,true,true,"wrong");});
+    const auto g=parse_gravity_id_goal(request,true,true,true,key);
+    assert(g.mode==(pos?7:6) && g.pose_set_id[0]==(pos?"STANDARD_12_V1":"STANDARD_12_J13_V1"));
+    auto accidental=request; accidental.put("gravity_route","managed_mit_v1");
+    rejects([&]{parse_gravity_id_goal(accidental,true,true,true,key);});
+    if (has_wide_identification) {
+      request.put("range_confirmation","URDF_90");request.put("range_preview",gravity_preview);
+      if (pos) {
+        const auto wide=parse_gravity_id_goal(request,true,true,true,key);
+        assert(wide.mode==8 && wide.pose_set_id[0]==gravity_preview);
+      } else rejects([&]{parse_gravity_id_goal(request,true,true,true,key);});
+    }
+  }
   const auto routed = parse_gravity_id_goal(managed, true, true);
   assert(routed.mode==4 && routed.pose_set_id==std::vector<std::string>({"STANDARD_12_V1","0,-12,-12345,0,0,4"}));
   for (auto key : {"joint_mask","mode","lock_gripper","write_yaml","hot_reload","gravity_route","managed_start_urad","max_effort_nm","max_velocity_rad_s"}) {

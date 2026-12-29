@@ -57,12 +57,14 @@ inline std::string identification_preview(const boost::property_tree::ptree &req
 // Validate the WebSocket message before constructing the ROS-only selector.
 // A caller can never opt into modes 2/3 by setting mode or injecting a pose set.
 inline GravityIdGoalFields parse_gravity_id_goal(const boost::property_tree::ptree &request,
-    bool wide_supported, bool managed_supported = false) {
+    bool wide_supported, bool managed_supported = false, bool profiles_supported = false,
+    const std::string &drive_identity = {}) {
   static const std::set<std::string> allowed{
     "op", "request_id", "command_id", "joint_mask", "mode", "pose_set_id",
     "settle_time_s", "capture_window_s", "write_yaml", "hot_reload", "output_yaml_path",
     "max_effort_nm", "max_velocity_rad_s", "command_timeout_ms", "lock_gripper",
-    "confirmation", "range_confirmation", "range_preview", "gravity_route", "managed_start_urad"};
+    "confirmation", "range_confirmation", "range_preview", "gravity_route", "managed_start_urad",
+    "gravity_drive_identity"};
   for (const auto &[key, value] : request) {
     if (!allowed.count(key) || request.count(key) != 1)
       throw std::runtime_error("重力辨识包含未知或重复字段：" + key);
@@ -133,9 +135,22 @@ inline GravityIdGoalFields parse_gravity_id_goal(const boost::property_tree::ptr
       throw std::runtime_error("重力辨识上限转换为 ROS float32 后与 10 N·m 无法区分");
     goal.mode = 3;
   }
-  if (request.count("gravity_route") || request.count("managed_start_urad")) {
-    if (!managed_supported || request.get<std::string>("gravity_route", "") != "managed_mit_v1")
+  if (request.count("gravity_route") || request.count("managed_start_urad") ||
+      request.count("gravity_drive_identity")) {
+    const auto route = request.get<std::string>("gravity_route", "");
+    const bool measured = route == "managed_mit_measured_v1";
+    const bool pos_vel = route == "managed_pos_vel_v1";
+    if (!managed_supported || (route != "managed_mit_v1" && !(profiles_supported && (measured || pos_vel))))
       throw std::runtime_error("当前 Bridge 不支持所选重力辨识模式");
+    if (measured && !preview.empty())
+      throw std::runtime_error("J1、J3 实测姿态容差仅适用于标准 MIT 任务");
+    if (measured || pos_vel) {
+      if (drive_identity.empty() ||
+          request.get<std::string>("gravity_drive_identity", "") != drive_identity)
+        throw std::runtime_error("驱动身份已变化或不支持新任务，请重建辨识模式并重新确认");
+    } else if (request.count("gravity_drive_identity")) {
+      throw std::runtime_error("旧重力任务不能携带新驱动确认");
+    }
     const auto start = request.get<std::string>("managed_start_urad", "");
     const char *cursor = start.data(), *end = cursor + start.size();
     for (size_t j = 0; j < 6; ++j) {
@@ -158,8 +173,9 @@ inline GravityIdGoalFields parse_gravity_id_goal(const boost::property_tree::ptr
           goal.command_timeout_ms <= std::numeric_limits<float>::max()))
       throw std::runtime_error("受管重力辨识要求有效轴、时长、速度和力矩，保持夹爪且不写入或热加载");
     // Neither the legacy selector nor a client-supplied pose list can address this action.
-    goal.mode = preview.empty() ? 4 : 5;
-    goal.pose_set_id = {preview.empty() ? "STANDARD_12_V1" : preview, start};
+    goal.mode = measured ? 6 : pos_vel ? (preview.empty() ? 7 : 8) : (preview.empty() ? 4 : 5);
+    const auto tag = measured ? "STANDARD_12_J13_V1" : "STANDARD_12_V1";
+    goal.pose_set_id = {preview.empty() ? tag : preview, start};
   }
   return goal;
 }

@@ -15,6 +15,7 @@ class GravityTaskCore {
     uint64_t owner{};
     bool cancel_requested{}, result_received{}, disable_requested{}, managed{};
     std::string drive_identity;
+    uint8_t profile{};
     std::optional<uint32_t> disable_sequence;
     Clock::time_point disable_at{};
     Clock::time_point lease, result_at{}, settled_at{}, cancel_at{};
@@ -24,12 +25,13 @@ class GravityTaskCore {
   bool busy() const { return task_.has_value(); }
   bool matches(const std::string &id) const { return task_ && task_->id == id; }
   void start(uint64_t owner, const std::string &id, Clock::time_point now,
-             const std::string &drive_identity = {}) {
+             const std::string &drive_identity = {}, uint8_t profile = 4) {
     if (!valid_motion_command_id(id)) throw std::runtime_error("重力辨识 command_id 无效");
     if (busy()) throw std::runtime_error("已有重力辨识任务，需等待停止确认");
     if (history_.find(id)) throw std::runtime_error("重力辨识 command_id 已使用");
     Task task; task.id=id;task.owner=owner;task.lease=now;
-    task.managed=!drive_identity.empty();task.drive_identity=drive_identity;task_=std::move(task);
+    task.managed=!drive_identity.empty();task.drive_identity=drive_identity;
+    task.profile=task.managed ? profile : 0;task_=std::move(task);
   }
   bool renew(uint64_t owner, const std::string &id, Clock::time_point now) {
     if (!matches(id) || task_->owner!=owner || task_->cancel_requested || task_->result_received) return false;

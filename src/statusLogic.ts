@@ -39,6 +39,7 @@ export type BridgeHelloInfo = {
   frictionTripleSupported?: boolean;
   wideIdentificationSupported?: boolean;
   managedGravitySupported?: boolean;
+  gravityProfilesSupported?: boolean;
   runtimeGateway?: boolean;
   controllersInfoSupported?: boolean;
   topicUnsubscribeSupported?: boolean;
@@ -703,7 +704,7 @@ export function buildStatusCards(input: {
 
 
   const preset = !controlStopped && input.trajectoryDrive?.managed ? identificationPreset(input.trajectoryDrive) : undefined;
-  const gravityId = preset === "gravity-id";
+  const gravityId = preset === "gravity-id" || preset === "gravity-pos-vel-id";
   const controller = gravityId ? "gravity_id_arm_controller" : ARM_TRAJECTORY_CONTROLLER;
   const presetIssue = preset ? identificationIssue(preset, input.trajectoryDrive, rosControl) : "";
   const trajControllerActive = gravityId ? controllerStatusFresh(rosControl) && rosControl.controllers.some(c =>
@@ -724,7 +725,7 @@ export function buildStatusCards(input: {
     rows: [
       { label: "状态", value: !modeKnown ? "待确认" : trajActive ? "运行中" : "未运行", tone: trajActive ? "ok" : "idle" },
       { label: "PID", value: armMode?.trajectoryPid ? String(armMode.trajectoryPid) : "—" },
-      { label: "启动", value: preset ? (gravityId ? "专用 JTC + MIT + 重力辨识" : "JTC + MIT + 重力补偿 + MoveIt 模型") : posVel ? "JTC + POS_VEL + MoveIt" : driveMode === "MIT" ? "JTC + MIT + gravity + MoveIt" : "JTC + MoveIt（驱动模式待核验）" },
+      { label: "启动", value: preset ? (preset === "gravity-pos-vel-id" ? "专用 JTC + POS_VEL + 只读采样" : gravityId ? "专用 JTC + MIT + 重力辨识" : "JTC + MIT + 重力补偿 + MoveIt 模型") : posVel ? "JTC + POS_VEL + MoveIt" : driveMode === "MIT" ? "JTC + MIT + gravity + MoveIt" : "JTC + MoveIt（驱动模式待核验）" },
       { label: "驱动反馈", value: driveFeedback, tone: driveFeedback === "驱动已就绪" ? "ok" : "warn" },
       { label: "控制器", value: controller, tone: trajControllerActive ? "ok" : trajActive ? "warn" : "idle" },
       { label: "互斥", value: "与 Teleop/VLA 互斥" },
@@ -965,7 +966,7 @@ export function buildStatusQuickActions(input: {
       disabled: !gateOk || modeBusy,
       disabledReason: reason || (modeBusy ? "操作进行中" : undefined),
     },
-    ...(["gravity-id", "friction-id"] as const).map(id => ({
+    ...(["gravity-id", "gravity-pos-vel-id", "friction-id"] as const).map(id => ({
       id, label: identificationNames[id], disabled: !gateOk || modeBusy,
       disabledReason: reason || (modeBusy ? "操作进行中" : undefined),
     })),

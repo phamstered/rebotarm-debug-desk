@@ -976,8 +976,10 @@ class BridgeNode : public rclcpp::Node {
       const bool trajectory_start = op=="position_move" || op=="position_group_start" || op=="position_group_resume" ||
           op=="visual_pick_start" || op=="trajectory_command";
       // Trajectory admission runs on the motion executor with the actual joint
-      // set. Motor/identification remain MIT-only and retain their ownership gate.
-      if (starts && !motor_v2 && !trajectory_start) motor_control_->require_mit();
+      // set. Gravity dispatch validates the decoded drive profile before
+      // acquiring its task lock. All other legacy operations remain MIT-only.
+      if (starts && !motor_v2 && !trajectory_start && op!="gravity_id_send_goal")
+        motor_control_->require_mit();
       if (motor_v2 && (position_motion_->busy() || visual_pick_->busy() || gravity_id_busy()))
         admission_error="已有运动任务，需等待停止确认后操作 Motor";
       if (joint4_calibration_->busy() && starts && op!="joint4_start" && op!="joint4_capture")
@@ -1018,6 +1020,7 @@ class BridgeNode : public rclcpp::Node {
                      ",\"friction_direction_supported\":" + (friction && easy_debug_bridge::has_directional_friction ? "true" : "false") +
                      ",\"friction_triple_supported\":" + (friction && easy_debug_bridge::has_triple_friction ? "true" : "false") +
                      ",\"managed_gravity_supported\":" + (managed_gravity_supported() ? "true" : "false") +
+                     ",\"gravity_profiles_supported\":" + (gravity_profiles_supported() ? "true" : "false") +
                      ",\"wide_identification_supported\":" + (wide_identification_supported() ? "true" : "false") +
                      ",\"trajectory_task_supported\":" + (position_motion_->trajectory_supported() ? "true" : "false") +
                      ",\"trajectory_action_supported\":" + (!runtime_mode_ && position_motion_->trajectory_supported() ? "true" : "false") +
@@ -1764,6 +1767,14 @@ class BridgeNode : public rclcpp::Node {
 #endif
   }
 
+  bool gravity_profiles_supported() const {
+#if __has_include(<microros_stm32h723_bridge/gravity_profiles.hpp>)
+    return managed_gravity_supported();
+#else
+    return false;
+#endif
+  }
+
   bool wide_identification_supported() const {
 #ifdef EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
     return !runtime_mode_ && position_motion_->trajectory_supported() &&
@@ -1846,7 +1857,8 @@ class BridgeNode : public rclcpp::Node {
           std::abs(latest_joint_state_.velocity[index])<=0.02;
       }
     }
-    const auto drive = healthy_track ? trajectory_drive_->snapshot() : easy_debug_bridge::TrajectoryDriveRegistry::Snapshot{};
+    const auto drive = trajectory_drive_->snapshot();
+    const auto controllers = controller_registry_->snapshot();
     std::shared_ptr<GoalHandleGravityId> handle;
     auto client=gravity_id_client_;
     std::optional<easy_debug_bridge::GravityTaskCore::Task> done;
@@ -1854,10 +1866,11 @@ class BridgeNode : public rclcpp::Node {
       std::lock_guard<std::mutex> lock(gravity_id_mutex_);
       const auto &task=gravity_task_.active();
       if (task && task->managed) client=managed_gravity_client_;
-      if (healthy_track) {
-        stopped=stopped && task && task->managed && drive.verified_arm_mit() &&
-          drive.drive.runtime.identification=="gravity" && drive.identity()==task->drive_identity;
-      }
+      const bool same_drive = task && task->managed && drive.identity()==task->drive_identity &&
+        drive.drive.verified_gravity(drive.firmware, drive.at, drive.controllers_fresh,
+                                    drive.effort_active, task->profile) &&
+        easy_debug_bridge::gravity_id_group(controllers, task->profile==7 || task->profile==8);
+      if (healthy_track) stopped=stopped && same_drive;
       done=gravity_task_.observe_stop(at,status_stamp,joint_stamp,stopped,mode,sequence);
       // A canceled orchestrator briefly publishes HOLD after its Action result.
       // Reassert an explicitly requested DISABLE after that interval, then
@@ -1872,7 +1885,9 @@ class BridgeNode : public rclcpp::Node {
         gravity_task_.disabled_sent(sequences.back(),at);
       }
       if (gravity_task_.cancel_due(at)) handle=gravity_id_goal_handle_;
-      if (gravity_task_.send_managed_lease(at) && gravity_id_goal_handle_) {
+      // Losing the confirmed controller, mode, boot or lease cannot authorize
+      // another segment. The Action also expires its lease independently.
+      if (same_drive && gravity_task_.send_managed_lease(at) && gravity_id_goal_handle_) {
         action_msgs::msg::GoalInfo lease;
         lease.goal_id.uuid=gravity_id_goal_handle_->get_goal_id();
         lease.stamp=now();
@@ -1890,28 +1905,40 @@ class BridgeNode : public rclcpp::Node {
   void gravity_id_send_goal(const std::shared_ptr<WebSocketSession> &session,
                             const boost::property_tree::ptree &request,
                             const std::string &request_id) {
+    const auto drive = trajectory_drive_->snapshot();
     const auto fields = easy_debug_bridge::parse_gravity_id_goal(
-      request, wide_identification_supported(), managed_gravity_supported());
+      request, wide_identification_supported(), managed_gravity_supported(), gravity_profiles_supported(),
+      drive.drive.have ? drive.drive.runtime.gravity_identity() : "");
     if (position_motion_->busy() || visual_pick_->busy()) { session->send(error_message(request_id, "MoveIt 点位运动正在执行，请先取消")); return; }
 #if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
     const auto id=request.get<std::string>("command_id","");
-    const bool managed = fields.mode==4 || fields.mode==5;
-    const auto drive = trajectory_drive_->snapshot();
+    const bool managed = fields.mode>=4 && fields.mode<=8;
+    const bool pos_vel = fields.mode==7 || fields.mode==8;
     const auto controllers = controller_registry_->snapshot();
-    const auto group = easy_debug_bridge::gravity_id_group(controllers);
     if (managed) {
-      if (!drive.verified_arm_mit() || drive.drive.runtime.identification!="gravity" ||
-          !group || !count_subscribers(command_topic_ + "_masked") ||
+      if (!drive.drive.verified_gravity(drive.firmware, drive.at, drive.controllers_fresh,
+                                       drive.effort_active, fields.mode) ||
+          !easy_debug_bridge::gravity_id_group(controllers, pos_vel) ||
+          !count_subscribers(command_topic_ + (pos_vel ? "_v2" : "_masked")) ||
           !command_publisher_->get_subscription_count()) {
-        throw std::runtime_error("请先在控制模式启动重力辨识 · MIT，并核验七轴、专用控制器和命令订阅");
+        throw std::runtime_error(std::string("请先在控制模式启动重力辨识 · ") +
+          (pos_vel ? "POS_VEL" : "MIT") + "，并核验七轴、驱动身份、专用控制器和命令订阅");
       }
-    } else if (group || (drive.drive.have && drive.drive.runtime.managed && drive.drive.runtime.active)) {
-      throw std::runtime_error("受管会话禁止调用旧的 /StartGravityID，请使用重力辨识 · MIT");
+      if (pos_vel && fields.max_velocity_rad_s > drive.drive.runtime.speed)
+        throw std::runtime_error("换姿速度超过当前 POS_VEL 电机速度上限，请降低换姿速度");
+    } else if (easy_debug_bridge::gravity_id_group(controllers) ||
+               easy_debug_bridge::gravity_id_group(controllers, true) ||
+               (drive.drive.have && drive.drive.runtime.managed && drive.drive.runtime.active)) {
+      throw std::runtime_error("受管会话禁止调用旧的 /StartGravityID，请使用当前重力辨识模式");
     }
+    // POS_VEL admission above uses MotorControl::snapshot(), which also
+    // invalidates pending operations, manual streams and the stop barrier.
+    if (!pos_vel) motor_control_->require_mit();
     const auto client=managed ? managed_gravity_client_ : gravity_id_client_;
     {
       std::lock_guard<std::mutex> lock(gravity_id_mutex_);
-      gravity_task_.start(session->id(),id,std::chrono::steady_clock::now(),managed ? drive.identity() : "");
+      gravity_task_.start(session->id(),id,std::chrono::steady_clock::now(),
+                          managed ? drive.identity() : "", fields.mode);
     }
     if (!client->wait_for_action_server(std::chrono::milliseconds(500))) {
       {std::lock_guard<std::mutex> lock(gravity_id_mutex_);gravity_task_.rejected(id,gravity_rejected_json(id,"Action server unavailable"));}
@@ -1982,7 +2009,7 @@ class BridgeNode : public rclcpp::Node {
           broadcast(out.str());
         };
     options.result_callback =
-        [this, id](const GoalHandleGravityId::WrappedResult &result) {
+        [this, id, profile=fields.mode](const GoalHandleGravityId::WrappedResult &result) {
           if (result.code!=rclcpp_action::ResultCode::SUCCEEDED && result.code!=rclcpp_action::ResultCode::ABORTED && result.code!=rclcpp_action::ResultCode::CANCELED) {
             std::lock_guard<std::mutex> lock(gravity_id_mutex_);gravity_task_.cancel(id);return;
           }
@@ -1997,6 +2024,7 @@ class BridgeNode : public rclcpp::Node {
           std::ostringstream out;
           const std::string phase=success?"succeeded":result.code==rclcpp_action::ResultCode::CANCELED?"canceled":"failed";
           out << "{\"op\":\"gravity_id_result\",\"terminal\":true,\"command_id\":" << json_quote(id)
+              << ",\"gravity_profile\":" << unsigned(profile)
               << ",\"task_phase\":" << json_quote(phase)
               << ",\"success\":" << (success ? "true" : "false")
               << ",\"code\":" << static_cast<int>(result.code);

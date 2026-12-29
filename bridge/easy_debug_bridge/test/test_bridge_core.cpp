@@ -258,6 +258,21 @@ int main() {
       gravity.controllers[3].claimed_interfaces.push_back(name+"/effort");
     }
     assert(gravity_id_group(gravity));
+    assert(!gravity_id_group(gravity, true));
+    auto passive=gravity;
+    passive.controllers[3].type_name="microros_stm32h723_bridge/PosVelGravityIdentificationController";
+    assert(!gravity_id_group(passive, true));
+    passive.controllers[3].claimed_interfaces.clear();
+    assert(gravity_id_group(passive, true));
+    assert(!gravity_id_group(passive));
+    for (size_t index=0;index<4;++index) {
+      auto bad=passive;
+      bad.controllers[index].claimed_interfaces.push_back("joint3/effort");
+      assert(!gravity_id_group(bad, true));
+      bad=passive;
+      bad.controllers[index].state="inactive";
+      assert(!gravity_id_group(bad, true));
+    }
     for (int fault=0; fault<9; ++fault) {
       auto bad=gravity;
       switch (fault) {

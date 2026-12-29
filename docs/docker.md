@@ -33,6 +33,11 @@ requires `friction_triple_supported` and `trajectory_action_supported` in hello.
 Without the header, automatic sweeps are unavailable. See
 [辨识与运行时补偿](./gravity-identification) for deployment and controls.
 
+The optional J1/J3 sampling tolerance and POS_VEL gravity preset need an
+overlay with `gravity_profiles.hpp`. Rebuild the Bridge against that overlay
+and check `gravity_profiles_supported` on the running Bridge. The desktop
+also requires live mode and ownership evidence from the paired plugin.
+
 The Bridge image includes the stack install and its resources, custom messages,
 Boost, OpenCV and PCL. It builds a separate `/opt/easy_debug_bridge` workspace;
 no host build/install directories are overwritten. `STACK_DOCKER_IMAGE` selects

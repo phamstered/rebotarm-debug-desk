@@ -3,6 +3,30 @@ use serde_json::Value;
 
 pub(super) fn managed(message: &Value) -> bool {
     message.get("gravity_route").is_some() || message.get("managed_start_urad").is_some()
+        || message.get("gravity_drive_identity").is_some()
+}
+
+pub(super) fn new_profile(message: &Value) -> bool {
+    matches!(message["gravity_route"].as_str(), Some("managed_mit_measured_v1" | "managed_pos_vel_v1"))
+}
+
+fn valid_route(message: &Value) -> bool {
+    let pos_vel = match message["gravity_route"].as_str() {
+        Some("managed_mit_v1") => return message.get("gravity_drive_identity").is_none(),
+        Some("managed_mit_measured_v1") if !wide(message) => false,
+        Some("managed_pos_vel_v1") => true,
+        _ => return false,
+    };
+    let Some(identity) = message["gravity_drive_identity"].as_str() else { return false; };
+    if identity.len() > 63 { return false; }
+    let mut parts = identity.split(':');
+    for index in 0..4 {
+        let Some(text) = parts.next() else { return false; };
+        let Ok(value) = text.parse::<u64>() else { return false; };
+        if value.to_string() != text || (index % 2 == 1 && value > u32::MAX as u64)
+            || (value > 0) != (index != 3 || pos_vel) { return false; }
+    }
+    parts.next().is_none()
 }
 
 fn valid_start(start: &str) -> bool {
@@ -48,7 +72,7 @@ fn valid_preview(text: &str, axes: usize) -> bool {
 
 pub(super) fn validate(op: &str, message: &Value) -> Result<(), String> {
     let gravity = op == "gravity_id_send_goal";
-    if managed(message) && (!gravity || message["gravity_route"] != "managed_mit_v1"
+    if managed(message) && (!gravity || !valid_route(message)
         || message["confirmation"] != "ARMED" || message["mode"] != 0
         || !message["managed_start_urad"].as_str().is_some_and(valid_start)
         || !message["joint_mask"].as_u64().is_some_and(|n| (1..=63).contains(&n))
@@ -152,6 +176,23 @@ mod tests {
             "max_velocity_rad_s":0.15,"max_effort_nm":10,"hot_reload":false,"write_yaml":false});
         assert!(validate(op, &valid).is_ok());
         assert!(validate("trajectory_command", &valid).is_err());
+        for (route, identity) in [("managed_mit_measured_v1", "42:2:43:0"),
+                                  ("managed_pos_vel_v1", "42:2:43:4")] {
+            let mut msg = valid.clone();
+            msg["gravity_route"] = json!(route);
+            assert!(validate(op, &msg).is_err());
+            msg["gravity_drive_identity"] = json!(identity);
+            assert!(new_profile(&msg) && validate(op, &msg).is_ok());
+            for bad in ["", "42:2:43", "42:2:43:4:", "0:2:43:4", "42:02:43:4",
+                        "42:4294967296:43:4", "42:2:43:4294967296", "42:0:43:0", "42:2:0:4"] {
+                msg["gravity_drive_identity"] = json!(bad);
+                assert!(validate(op, &msg).is_err(), "{bad}");
+            }
+            msg["gravity_drive_identity"] = json!(if identity.ends_with('0') {"42:2:43:4"} else {"42:2:43:0"});
+            assert!(validate(op, &msg).is_err());
+            msg["gravity_route"] = json!("managed_mit_v1");
+            assert!(validate(op, &msg).is_err());
+        }
         for (key, invalid) in [("gravity_route",json!("unknown")),("managed_start_urad",json!("-0,0,0,0,0,0")),
             ("managed_start_urad",json!("1,2,3,4,5")),("managed_start_urad",json!("1,2,3,4,5,2147483648")),
             ("joint_mask",json!(64)),("lock_gripper",json!(false)),("write_yaml",json!(true)),("hot_reload",json!(true)),
