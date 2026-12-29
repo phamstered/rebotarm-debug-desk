@@ -111,6 +111,29 @@ echo "$$|$FASTRTPS_DEFAULT_PROFILES_FILE|$FASTDDS_DEFAULT_PROFILES_FILE|$*"
                 self.assertEqual(result.stdout.strip(), 'MIT' if allowed else '')
                 self.assertEqual(events, '')
 
+    def test_pos_vel_gravity_home_needs_explicit_return_and_exact_seven_axis_profile(self):
+        profile = dict(manager_pid=123, managed=True, active=True, ready=True,
+                       motion_inhibited=False, drive_mode='POS_VEL', identification='gravity_pos_vel',
+                       gravity_profiles_version=1, joint_mask=127, first_pos_vel_ack=True,
+                       first_mit_ack=False, launch_drive_mode='POS_VEL', prepared=False)
+        for change, confirmed in [
+                ({}, 0), ({}, 1), ({'drive_mode': 'MIT'}, 1), ({'joint_mask': 63}, 1),
+                ({'gravity_profiles_version': 0}, 1), ({'first_mit_ack': True}, 1),
+                ({'first_pos_vel_ack': False}, 1), ({'launch_drive_mode': 'MIT'}, 1),
+                ({'prepared': True}, 1), ({'identification': 'gravity'}, 1)]:
+            data = {**profile, **change}
+            result, events, _ = self.run_shell(f"""
+                arm_controller_profile() {{ echo POS_VEL; }}
+                mkdir -p "$arm_tools"
+                touch "$arm_tools/trajectory_session.py"
+                timeout() {{ echo '{json.dumps(data)}'; }}
+                arm_home_confirmed={confirmed} arm_running_profile 123
+            """)
+            allowed = bool(confirmed and not change)
+            self.assertEqual(result.returncode == 0, allowed, (change, confirmed, result.stderr))
+            self.assertEqual(result.stdout.strip(), 'POS_VEL' if allowed else '')
+            self.assertEqual(events, '')
+
     def test_resident_switch_binds_process_tree_and_never_replays_writes(self):
         mock = r'''
             ws="$ROOT/stack"

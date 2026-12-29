@@ -31,6 +31,50 @@ int main() {
   preset.identification="other";
   preset.mode=motor_v2::mit;
   assert(!preset.valid());
+  for (bool pos_vel : {false, true}) {
+    const auto mode = pos_vel ? motor_v2::pos_vel : motor_v2::mit;
+    auto r = drive(mode).runtime;
+    r.mask=127;
+    r.identification=pos_vel ? "gravity_pos_vel" : "gravity";
+    assert(r.valid() == !pos_vel);
+    assert(r.gravity_identity().empty());
+    r.gravity_profiles=true;
+    assert(r.valid() && r.gravity_identity() == (pos_vel ? "42:7:123:9" : "42:7:123:0"));
+    TrajectoryDriveCore d;
+    d.observe(r, now);
+    auto f = firmware(mode);
+    f.status.enabled_joint_mask=f.status.selected_joint_mask=127;
+    f.status.last_command_sequence=91;
+    f.status.operation_state=2;
+    for (uint8_t profile=0; profile<10; ++profile) {
+      const bool ok = pos_vel ? (profile==7 || profile==8) : (profile>=4 && profile<=6);
+      assert(d.verified_gravity(f,now,true,!pos_vel,profile) == ok);
+      assert(!d.verified_gravity(f,now,false,!pos_vel,profile));
+      assert(!d.verified_gravity(f,now+500ms,true,!pos_vel,profile));
+    }
+    d.runtime.gravity_profiles=false;
+    assert(!d.verified_gravity(f,now,true,!pos_vel,pos_vel?7:6));
+    if (!pos_vel) continue;
+    d.runtime.gravity_profiles=true;
+    assert(!d.verified_gravity(f,now,true,true,7));
+    for (int k=0; k<11; ++k) {
+      auto bad=f;
+      switch (k) {
+        case 0: ++bad.status.owner_source_id;break;
+        case 1: ++bad.status.lease_id;break;
+        case 2: ++bad.status.control_epoch;break;
+        case 3: ++bad.status.boot_id;break;
+        case 4: bad.status.control_modes[6]=1;break;
+        case 5: bad.status.verified_joint_mask=63;break;
+        case 6: bad.status.pos_vel_supported_mask=63;break;
+        case 7: bad.status.mode=0;break;
+        case 8: bad.status.reject_code=1;break;
+        case 9: bad.status.operation_state=3;break;
+        case 10: bad.status.last_command_sequence=0;break;
+      }
+      assert(!d.verified_gravity(bad,now,true,false,7));
+    }
+  }
   TrajectoryDriveCore legacy; motor_v2::Cache old;
   assert(legacy.error(old,now,63,false,false).empty());
   auto pos=firmware(motor_v2::pos_vel);

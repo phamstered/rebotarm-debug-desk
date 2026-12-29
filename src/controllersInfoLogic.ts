@@ -109,7 +109,11 @@ export function parseControllersInfo(value: unknown): RosControlStatus {
     const canonical = raw.name.replace(/^\/+/, "");
     if (!canonical || names.has(canonical)) return fail();
     names.add(canonical);
-    return { name: raw.name, typeName: raw.type_name, state: raw.state };
+    const claims = raw.claimed_interfaces;
+    if (claims !== undefined && (!Array.isArray(claims) || claims.length > 512 ||
+      claims.some(claim => !text(claim)) || new Set(claims).size !== claims.length)) return fail();
+    return { name: raw.name, typeName: raw.type_name, state: raw.state,
+      ...(claims === undefined ? {} : { claimedInterfaces: claims }) };
   });
   return {
     manager: value.manager,

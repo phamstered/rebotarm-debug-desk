@@ -16,6 +16,9 @@
 .controller-manager-page .status-mode-selection .primary{width:auto;align-self:center}
 .controller-manager-page .status-disabled-hint{grid-column:1/-1}
 .controller-manager-page .status-mode-segment{gap:6px}
+@container (min-width:960px){
+ .controller-manager-page .status-mode-segment{grid-template-columns:repeat(4,minmax(0,1fr))}
+}
 .controller-manager-page .status-mode-stops{padding-top:10px;gap:12px 24px}
 .controller-manager-page .status-mode-stops>div,.controller-manager-page .status-mode-stops details{flex:0 1 340px}
 .controller-manager-page .status-mode-stops summary{padding:4px 0;font-size:12px}

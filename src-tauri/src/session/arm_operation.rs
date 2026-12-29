@@ -180,7 +180,7 @@ fn verified_drive(snapshot: &Snapshot, mode: &str, drive: Option<crate::trajecto
                 && !active("vla_position_controller")
                 && !active("joint4_calibration_controller")
         }
-        "gravity-id" | "friction-id" => {
+        "gravity-id" | "gravity-pos-vel-id" | "friction-id" => {
             drive.is_some() && trajectory_drive_ready
                 && trajectory == Some(true) && teleop == Some(false) && teaching == Some(false)
                 && arm["trajectoryOwnsRos2Control"] == true
@@ -318,7 +318,7 @@ pub async fn start(
             id,
             async {
                 if crate::trajectory_drive::identification(&mode) != "none" {
-                    hub.require_identification_modes()?;
+                    hub.require_identification_modes(mode == "gravity-pos-vel-id")?;
                 }
                 read_only_preflight(&profile, &mode, drive).await?;
                 if drive.is_some() { hub.tasks.trajectory_activation_ready()?; }
@@ -848,23 +848,36 @@ mod tests {
     }
     #[test]
     fn identification_requires_matching_exclusive_active_owners_and_receipt() {
-        let request = crate::trajectory_drive::Request { mode: crate::trajectory_drive::Mode::MIT, speed_limit: 0.2 };
         for (mode, id, arm, gripper, effort, kind) in [
+            ("gravity-pos-vel-id","gravity_pos_vel","gravity_id_arm_controller","gravity_id_gripper_controller",
+                "gravity_identification_controller","PosVelGravityIdentificationController"),
             ("gravity-id","gravity","gravity_id_arm_controller","gravity_id_gripper_controller",
                 "gravity_identification_controller","GravityIdentificationController"),
             ("friction-id","friction","arm_trajectory_controller","gripper_trajectory_controller",
                 "gravity_compensation_controller","GravityCompensationController")
         ] {
             let mut current = snapshot();
-            let drive = json!({"identification":id,"discovered":true,"fresh":true,"managed":true,"active":true,"ready":true,"age_ms":12.5,
+            let pos_vel = mode == "gravity-pos-vel-id";
+            let request = crate::trajectory_drive::Request {
+                mode: if pos_vel { crate::trajectory_drive::Mode::PosVel } else { crate::trajectory_drive::Mode::MIT },
+                speed_limit: 0.2,
+            };
+            let mut drive = json!({"identification":id,"discovered":true,"fresh":true,"managed":true,"active":true,"ready":true,"age_ms":12.5,
                 "motion_inhibited":false,"hold_for_switch":false,"drive_mode":"MIT","joint_mask":127,
                 "motor_speed_limit":0.2,"boot_id":"99","control_epoch":4,"source_id":"123","lease_id":0});
+            if pos_vel {
+                drive["drive_mode"] = json!("POS_VEL");
+                drive["lease_id"] = json!(17);
+                drive["gravity_drive_identity"] = json!("99:4:123:17");
+            }
             let mut receipt = drive.clone();
             receipt["kind"] = json!("trajectory_drive");
             receipt["schema_version"] = json!(1);
             current.entries.insert(Source::Motion, Observation { sequence:1,age_ms:0,ttl_ms:1500,error:None,value:Some(json!({"trajectory_drive":drive})) });
             let arm_claims: Vec<_> = (1..=6).flat_map(|i| [format!("joint{i}/position"),format!("joint{i}/velocity")]).collect();
-            let effort_claims: Vec<_> = (1..=6).map(|i| format!("joint{i}/effort")).collect();
+            let effort_claims: Vec<_> = if pos_vel { vec![] } else {
+                (1..=6).map(|i| format!("joint{i}/effort")).collect()
+            };
             current.entries.get_mut(&Source::Controllers).unwrap().value.as_mut().unwrap()["controllers"] = json!([
                 {"name":"joint_state_broadcaster","type_name":"joint_state_broadcaster/JointStateBroadcaster","state":"active","claimed_interfaces":[]},
                 {"name":arm,"type_name":"joint_trajectory_controller/JointTrajectoryController","state":"active","claimed_interfaces":arm_claims},
@@ -877,7 +890,14 @@ mod tests {
             let mut wrong = receipt.clone();
             wrong["identification"] = json!("none");
             assert!(!verified_drive(&current, mode, Some(request), &wrong));
+            if pos_vel {
+                let mut stale = current.clone();
+                stale.entries.get_mut(&Source::Motion).unwrap().value.as_mut().unwrap()["trajectory_drive"]
+                    ["gravity_drive_identity"] = json!("99:4:123:15");
+                assert!(!verified_drive(&stale, mode, Some(request), &receipt));
+            }
             for (row, field, value) in [(3, "state", json!("inactive")), (1, "claimed_interfaces", json!([])),
+                (3,"claimed_interfaces",json!(["joint3/effort"])),
                 (2,"type_name",json!("other")), (0,"name",json!("joint4_calibration_controller"))] {
                 let mut copy = current.clone();
                 copy.entries.get_mut(&Source::Controllers).unwrap().value.as_mut().unwrap()["controllers"][row][field] = value;

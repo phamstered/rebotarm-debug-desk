@@ -28,6 +28,7 @@ class UpdateTests(unittest.TestCase):
     def test_new_install_requires_three_speed_header_and_hello(self):
         self.assertIn("friction_triple", j.FEATURES)
         self.assertIn("managed_gravity", j.FEATURES)
+        self.assertIn("gravity_profiles", j.FEATURES)
         setup = self.root / "install/setup.bash"
         setup.parent.mkdir()
         setup.touch()
@@ -48,6 +49,9 @@ class UpdateTests(unittest.TestCase):
                 j.begin(self.root / "slot", lock)
             with (headers / "friction_sweep.hpp").open("a") as flags:
                 flags.write("#define REBOTARM_HAS_TRIPLE_FRICTION 1\n")
+            with self.assertRaisesRegex(RuntimeError, "控制栈缺少配套"):
+                j.begin(self.root / "slot", lock)
+            (headers / "gravity_profiles.hpp").touch()
             managed.unlink()
             with self.assertRaisesRegex(RuntimeError, "控制栈缺少配套"):
                 j.begin(self.root / "slot", lock)

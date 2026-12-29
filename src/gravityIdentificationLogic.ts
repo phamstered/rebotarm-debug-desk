@@ -92,7 +92,13 @@ export type GravityIdFeedback = {
   receivedAt: number;
 };
 
+export type GravityDriveConfirmation = {
+  gravity_route: "managed_mit_measured_v1" | "managed_pos_vel_v1";
+  gravity_drive_identity: string;
+};
+
 export type GravityIdResult = {
+  profile?: number;
   success: boolean;
   faultCode: number;
   gravityScales: number[];
@@ -245,11 +251,12 @@ export function parseGravityIdFeedback(
 
 export function parseGravityIdResult(value: unknown, mask?: number): GravityIdResult | null {
   if (!value || typeof value !== "object") return null;
-  const { success, fault_code: faultCode, gravity_scales: gravityScales, torque_biases_nm: torqueBiasesNm,
+  const { gravity_profile: profile, success, fault_code: faultCode, gravity_scales: gravityScales, torque_biases_nm: torqueBiasesNm,
     rmse_per_joint: rmsePerJoint, rmse_total: rmseTotal, yaml_path: yamlPath, message,
   } = value as Record<string, unknown>;
   if (typeof success !== "boolean" || (faultCode !== undefined && !unsigned(faultCode))) return null;
-  const common = { success, message: typeof message === "string" ? message : "" };
+  if (profile !== undefined && !unsigned(profile, 8)) return null;
+  const common = { success, message: typeof message === "string" ? message : "", ...(profile === undefined ? {} : { profile }) };
   // Explicit rejection can omit all fit fields. Never display initial values as a fit.
   if (!success) return { ...common, faultCode: faultCode ?? 0, gravityScales: [],
     torqueBiasesNm: [], rmsePerJoint: [], rmseTotal: 0, yamlPath: "" };
@@ -295,10 +302,31 @@ export function faultCodeLabel(code: number): string {
   }
 }
 
+// These lines come from the ROS Action result, including after reconnection.
+// Do not infer the profile or the review flags from the current form.
+export function gravityReviewLines(message: string) {
+  return message.split(/\r?\n/).filter(line => /^第 ([1-9]|1[0-2]) 姿 (J1|J3|J1、J3) 超过 0\.030 rad，待复核$/.test(line));
+}
+
+export function gravityRunInfo(result: GravityIdResult) {
+  const profile = result.profile;
+  if (profile == null || profile < 4 || profile > 8) return;
+  return {
+    profile, drive: profile >= 7 ? "POS_VEL" : "MIT",
+    range: profile === 5 || profile === 8 ? "wide" : "standard",
+    tolerance_ceiling_by_joint_rad: [1, 2, 3, 4, 5, 6].map(j => profile === 6 && (j === 1 || j === 3) ? .055 : .03),
+    review: gravityReviewLines(result.message).map(line => ({
+      pose: Number(line.split(" ")[1]), joints: line.split(" ")[3].split("、"),
+    })),
+  };
+}
+
 export function gravityActionReport(result: GravityIdResult, mask: number, poseCount?: number) {
   if (!result.success || !unsigned(mask, DEFAULT_JOINT_MASK) || !mask) throw new Error("没有可导出的辨识结果");
+  const run = gravityRunInfo(result);
   return {
     schema: "rebotarm.identification.v1", kind: "gravity", source: "live",
+    ...(run ? { gravity_run: { ...run, rmse_total_nm: result.rmseTotal } } : {}),
     joints: jointBitsFromMask(mask).map((fitted, j) => {
       const name = "joint" + (j + 1);
       if (!fitted) return { name, count: 0, rejected: null, span: null, error: "该轴未参与拟合" };

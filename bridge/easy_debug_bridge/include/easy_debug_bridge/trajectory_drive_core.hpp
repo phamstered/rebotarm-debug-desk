@@ -11,8 +11,17 @@ struct TrajectoryDriveRuntime {
   uint64_t boot{}, source{};
   double speed{};
   std::string identification{"none"};
+  bool gravity_profiles{};
+  std::string gravity_identity() const {
+    if (!gravity_profiles || !managed || mask != 127 ||
+        (identification != "gravity" && identification != "gravity_pos_vel")) return {};
+    return std::to_string(boot) + ":" + std::to_string(epoch) + ":" +
+           std::to_string(source) + ":" + std::to_string(lease);
+  }
   bool valid() const {
     const bool preset_ok = identification == "none" ||
+      (identification == "gravity_pos_vel" && gravity_profiles && managed && mask == 127 &&
+       mode == motor_v2::pos_vel && lease) ||
       (managed && mode == motor_v2::mit &&
         ((identification == "gravity" && mask == 127) || identification == "friction"));
     return preset_ok && (mode == motor_v2::mit || mode == motor_v2::pos_vel) &&
@@ -70,6 +79,18 @@ struct TrajectoryDriveCore {
     if (runtime.mode == motor_v2::pos_vel && (!controllers_fresh || effort_active))
       return "POS_VEL 轨迹要求新鲜 Controller 状态且无 effort 控制器占用";
     return "";
+  }
+  bool verified_gravity(const motor_v2::Cache &firmware, motor_v2::Time now, bool controllers_fresh,
+                        bool effort_active, uint8_t profile) const {
+    const bool pos_vel = profile == 7 || profile == 8;
+    if (profile < 4 || profile > 8 || !discovered || !have || !runtime.managed || !controllers_fresh ||
+        !error(firmware, now, 127, controllers_fresh, effort_active).empty() ||
+        (profile >= 6 && !runtime.gravity_profiles)) return false;
+    if (!pos_vel) return runtime.mode == motor_v2::mit && runtime.identification == "gravity";
+    const auto &s = firmware.status;
+    return runtime.mode == motor_v2::pos_vel && runtime.identification == "gravity_pos_vel" &&
+           s.pos_vel_supported_mask == 127 && s.verified_joint_mask == 127 && s.mode == 1 &&
+           s.operation_state == 2 && !s.reject_code && s.last_command_sequence;
   }
   std::string firmware_error(const motor_v2::Cache &firmware, motor_v2::Time now) const {
     if (!firmware.fresh(now)) return "轨迹需要新鲜固件模式反馈";

@@ -137,7 +137,7 @@ def resident_handoff(io, original, before):
             status.control_epoch, status.last_command_sequence)
 
 
-def require_identification_install(root):
+def require_identification_install(root, identification='gravity'):
     package = 'microros_stm32h723_bridge'
     prefix = root / 'install' / package
     share = prefix / 'share' / package
@@ -153,20 +153,38 @@ def require_identification_install(root):
         share / 'gravity_compensation_controller.xml': 'GravityIdentificationController',
         share / 'urdf/rebotarm.arm.micro_ros.xacro': 'gravity_id',
     }
+    if identification == 'gravity_pos_vel':
+        required.update({
+            root / 'scripts/start_arm_teleop.sh': 'gravity_pos_vel',
+            prefix / 'lib' / package / 'activate_pos_vel.py': 'gravity_pos_vel',
+            prefix / 'lib' / package / 'trajectory_shutdown.py': 'POS_VEL_GRAVITY_CONTROLLERS',
+            prefix / 'lib' / package / 'trajectory_home.py': 'gravity_pos_vel',
+            prefix / 'include' / package / 'gravity_profiles.hpp': 'kManagedPosVel',
+            share / 'config/arm_gravity_id_pos_vel.yaml': 'PosVelGravityIdentificationController',
+            share / 'gravity_compensation_controller.xml': 'PosVelGravityIdentificationController',
+            share / 'launch/stm32h723_arm.launch.py': 'arm_gravity_id_pos_vel.yaml',
+            share / 'urdf/rebotarm.arm.micro_ros.xacro': 'pos_vel_source_time',
+        })
     for path, marker in required.items():
         if not path.is_file() or marker not in path.read_text():
             raise RuntimeError(f'辨识模式尚未安装完整，请先更新 Jetson 控制栈（{path.name}）')
     for library in ('hardware', 'gravity_controller'):
         path = prefix / 'lib' / f'lib{package}_{library}.so'
-        if not path.is_file() or b'gravity_id' not in path.read_bytes():
+        marker = b'gravity_id'
+        if identification == 'gravity_pos_vel':
+            marker = b'gravity_profiles_version' if library == 'hardware' else b'PosVelGravityIdentificationController'
+        if not path.is_file() or marker not in path.read_bytes():
             raise RuntimeError(f'请重新构建并安装 Jetson 控制栈（{path.name}）')
 
 
 def transition(io, phase, drive, mask, speed, identification='none'):
     validate_request(drive, mask, speed)
-    if identification not in ('none', 'gravity', 'friction') or (identification != 'none' and (
-            drive != 'MIT' or (identification == 'gravity' and mask != 127))):
-        raise ValueError('辨识需要 MIT，重力辨识还需要七轴含夹爪')
+    pos_vel_gravity = identification == 'gravity_pos_vel'
+    if identification != 'none' and not (
+            (identification == 'gravity' and drive == 'MIT' and mask == 127) or
+            (identification == 'friction' and drive == 'MIT') or
+            (pos_vel_gravity and drive == 'POS_VEL' and mask == 127)):
+        raise ValueError('辨识驱动与预设不匹配，重力辨识还需要七轴含夹爪')
     status = io.status()
     target_capability(status, drive, mask, speed)
     if phase == 'ready':
@@ -177,6 +195,16 @@ def transition(io, phase, drive, mask, speed, identification='none'):
             raise RuntimeError('new runtime does not match the requested drive')
         if runtime.get('identification', 'none') != identification:
             raise RuntimeError('运行中的控制器与辨识预设不匹配')
+        if pos_vel_gravity and (
+                runtime.get('gravity_profiles_version') != 1 or runtime.get('launch_drive_mode') != drive or
+                runtime.get('prepared') is not False or runtime.get('first_pos_vel_ack') is not True or
+                runtime.get('first_mit_ack') is not False or status.pos_vel_supported_mask != 127 or
+                status.verified_joint_mask != 127 or status.enabled_joint_mask != 127 or
+                status.selected_joint_mask != 127 or status.mode != 1 or status.operation_state != 2 or
+                status.reject_code or not status.lease_id or not status.owner_source_id or
+                runtime.get('source_id') != str(status.owner_source_id) or
+                runtime.get('lease_id') != status.lease_id or list(status.control_modes) != [2] * 7):
+            raise RuntimeError('POS_VEL 重力辨识的七轴模式、控制源或租约未确认')
         receipt = dict(kind='trajectory_drive', schema_version=1, **{key: runtime[key] for key in IDENTITY})
         if identification != 'none':
             receipt['identification'] = identification
@@ -429,10 +457,10 @@ def main():
     parser.add_argument('--drive', choices=('MIT', 'POS_VEL'), required=True)
     parser.add_argument('--mask', type=int, required=True)
     parser.add_argument('--speed', type=float, required=True)
-    parser.add_argument('--identification', choices=('none', 'gravity', 'friction'), default='none')
+    parser.add_argument('--identification', choices=('none', 'gravity', 'gravity_pos_vel', 'friction'), default='none')
     args = parser.parse_args()
     if args.identification != 'none':
-        require_identification_install(Path(os.environ['LEADER_FOLLOWER_WS']))
+        require_identification_install(Path(os.environ['LEADER_FOLLOWER_WS']), args.identification)
     validate_request(args.drive, args.mask, args.speed)
     # No linear algebra here. Do not start a BLAS pool alongside the 100 Hz writer.
     os.environ['OPENBLAS_NUM_THREADS'] = '1'

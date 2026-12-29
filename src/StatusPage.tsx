@@ -308,9 +308,9 @@ export function StatusPage({
   // list used to label the current mode. An expired list cannot authorize a switch.
   const teachingRunning = armMode?.teachingRunning === true;
   const preset = isIdentification(targetMode) ? targetMode : undefined;
-  const presetUnavailable = preset && !hello?.managedGravitySupported ? "需要配套的 Bridge 和 Jetson 控制栈，请更新后重连" : "";
+  const presetUnavailable = preset && (!hello?.managedGravitySupported || (preset === "gravity-pos-vel-id" && !hello.gravityProfilesSupported)) ? "需要配套的 Bridge 和 Jetson 控制栈，请更新后重连" : "";
   const exitIdentification = !controlStopped && !preset && targetMode !== "trajectory" &&
-    (isIdentification(activeMode) || trajectoryDrive?.identification === "gravity" || trajectoryDrive?.identification === "friction");
+    (isIdentification(activeMode) || trajectoryDrive?.identification === "gravity" || trajectoryDrive?.identification === "gravity_pos_vel" || trajectoryDrive?.identification === "friction");
   const startReason = modeBlock || targetAction.disabledReason || presetUnavailable ||
     (exitIdentification ? "请先支撑并退出辨识模式" : "") || (actionBusy ? "切换中" :
     teachingRunning ? "请先支撑并退出示教" : nativeDesktop() && !armMode ? "等待控制进程状态" :
@@ -392,11 +392,11 @@ export function StatusPage({
                         <button key={action.id} type="button" className={`status-quick-action${targetMode === action.id ? " active" : ""}`}
                           disabled={action.disabled} aria-pressed={targetMode === action.id}
                           title={action.disabledReason || action.label}
-                          onClick={() => { userSelected.current = true; setTargetMode(action.id as TargetMode); }}>{action.label}{controlView && <small aria-hidden="true">{{teleop:"主臂跟随与重力补偿",trajectory:"轨迹执行与 MoveIt 规划",teaching:"手动拖动、阻尼与重力补偿",vla:"策略推理驱动的关节目标","gravity-id":"全臂换姿 · 静置拟合","friction-id":"单轴往返 · 多速拟合"}[action.id as TargetMode]}</small>}</button>
+                          onClick={() => { userSelected.current = true; setTargetMode(action.id as TargetMode); }}>{action.label}{controlView && <small aria-hidden="true">{{teleop:"主臂跟随与重力补偿",trajectory:"轨迹执行与 MoveIt 规划",teaching:"手动拖动、阻尼与重力补偿",vla:"策略推理驱动的关节目标","gravity-id":"全臂换姿 · 静置拟合","gravity-pos-vel-id":"位置环换姿 · 读取反馈力矩","friction-id":"单轴往返 · 多速拟合"}[action.id as TargetMode]}</small>}</button>
                       ))}
                     </div>
                     {targetMode === "trajectory" || preset ? <TrajectoryDriveControl key={`${targetMode}:${connection}`} actual={trajectoryDrive}
-                      preset={preset} onIdentify={preset && presetConfirmed && !disabledSession && !returningSession &&
+                      preset={preset} onIdentify={preset && !presetUnavailable && presetConfirmed && !disabledSession && !returningSession &&
                         activeMode === preset && !modeConflict && modeConfirmed ? onIdentify : undefined}
                       disabledReason={startReason} requiresTeleopExit={armMode?.teleopRunning === true && !teachingRunning && !controlStopped}
                       onApply={request => onQuickAction?.(preset ?? "trajectory", request)} /> : <ActionButton type="button" className="status-quick-action primary" title={startReason || undefined} disabled={Boolean(startReason) || targetAction.disabled || (modeConfirmed && !modeConflict && !disabledSession && presetConfirmed && activeMode === targetMode)}

@@ -263,6 +263,8 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 
 `hello.gravity_task_supported` 表示支持既有重力任务生命周期。`hello.managed_gravity_supported:true` 另外要求兼容模式、配套 Action 和 `managed_gravity.hpp`、大行程与直接轨迹支持、Controller 查询能力和标准 `/stm32` 话题。它描述构建能力。运行中的控制器组合由 `controllers_info` 和 `position_motion_observe.trajectory_drive` 独立核验。自动执行仅在原生桌面开放，依赖原生会话续租。
 
+`hello.gravity_profiles_supported:true` 还要求编译所用 overlay 包含 `gravity_profiles.hpp`。运行时的 `trajectory_drive.identification` 可为 `none`、`gravity`、`gravity_pos_vel` 或 `friction`。仅七轴受管重力插件报告 `gravity_profiles_version=1`，并通过启动模式、首帧应答和未处于切换准备态核验后，Bridge 才附带 `trajectory_drive.gravity_drive_identity`。该字符串为 `boot_id:control_epoch:source_id:lease_id`，依次为十进制 uint64、uint32、uint64、uint32，不能在 JS 中将两个 64 位值转成浮点数。前三项为正，MIT 的租约为 0，POS_VEL 必须为正。
+
 #### 受管重力辨识
 
 受管会话的桌面请求示例如下。起点只用于一致性复核。每次启动均需重新进行安全确认。更改参数、切换页面或失去连接后撤销确认。
@@ -290,16 +292,26 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 }
 ```
 
-- 两个受管字段必须同时出现。`managed_start_urad` 是按 J1–J6 排列的 6 个十进制 int32 微弧度值，用逗号分隔，禁止空格、前导零、加号或负零。任一轴起点变化超过 0.003 rad 须重新确认。`mode=0`、`joint_mask=1..63`，禁止自定义姿态。锁定夹爪，禁止写 YAML 和热加载，路径为空。只有拟合轴受到掩码筛选，六轴均可运动。
-- 受管速度 0.001–0.15 rad/s，静稳时间大于 0 且至多 60 s，单姿采样 0.1–60 s，至少 5 个独立样本。前馈上限大于 0 且至多 28 N·m，实际仍逐轴限幅。`command_timeout_ms` 为正数，受管控制器核验关节反馈年龄时最多取 250 ms。大行程还需 `range_confirmation:"URDF_90"` 和六组 `range_preview`。
+- `gravity_route` 和 `managed_start_urad` 必须同时出现。`managed_start_urad` 是按 J1–J6 排列的 6 个十进制 int32 微弧度值，用逗号分隔，禁止空格、前导零、加号或负零。任一轴起点变化超过 0.003 rad 须重新确认。`mode=0`、`joint_mask=1..63`，禁止自定义姿态。锁定夹爪，禁止写 YAML 和热加载，路径为空。只有拟合轴受到掩码筛选，六轴均可运动。
+- 受管速度 0.001–0.15 rad/s，静稳时间大于 0 且至多 60 s，单姿采样 0.1–60 s，至少 5 个独立样本。`max_effort_nm` 大于 0 且至多 28 N·m。MIT 逐轴约束前馈，POS_VEL 只检查模型，不通过命令限制电机力矩。`command_timeout_ms` 为正数，受管控制器核验关节反馈年龄时最多取 250 ms。大行程还需 `range_confirmation:"URDF_90"` 和六组 `range_preview`。
 - 受管大行程的 `range_preview` 仍只描述 12 姿采样区间。区间外起步仅限六轴均距配套 HOME `[0, -0.01, -0.01, 0, 0, 0]` 不超过 0.1 rad，且 HOME 和实测起点均在 URDF 硬限内。`managed_start_urad` 仍传确认时的实测起点。控制器按最新实测位置生成首段，各轴进入即收回该轴的起步余量。无需新增字段，旧控制器会拒绝区间外起步，禁止自动降级。
-- 只允许 `identification="gravity"` 的七轴受管 MIT 会话。Bridge 核验专用控制器组合、关节接口、正常命令与失能订阅者后，向 `/gravity_identification_controller/identify` 发送原有 Action 类型。小行程转换为 ROS `mode=4`、`pose_set_id=["STANDARD_12_V1",managed_start_urad]`。大行程转换为 `mode=5`、`pose_set_id=[range_preview,managed_start_urad]`。控制器按本地模型生成目标。服务缺失或能力不符时拒绝，禁止回退到旧节点。
+- Bridge 核验七轴实际驱动、专用控制器和接口、运动命令与失能订阅者，向 `/gravity_identification_controller/identify` 转发原有 Action 类型。`pose_set_id` 第二项始终为 `managed_start_urad`。目标由控制栈生成，服务缺失或能力不符时拒绝，禁止回退到旧节点。
+
+| WebSocket `gravity_route` | `identification` | ROS `mode` | `pose_set_id` 第一项 |
+|---|---|---|---|
+| `managed_mit_v1` | `gravity` | 4 或 5 | 小行程 `STANDARD_12_V1`，大行程 `range_preview` |
+| `managed_mit_measured_v1` | `gravity` | 6 | 仅小行程 `STANDARD_12_J13_V1` |
+| `managed_pos_vel_v1` | `gravity_pos_vel` | 7 或 8 | 小行程 `STANDARD_12_V1`，大行程 `range_preview` |
+
+原 MIT 路径禁止附加 `gravity_drive_identity`。后两种必须原样传回已确认的该字段，要求新能力、身份新鲜且匹配。除六轴位置与速度的 12 个接口和夹爪位置与速度的 2 个接口外，MIT 辨识控制器还应占用六轴 effort。POS_VEL 的专用采集器不占用任何命令接口，要求协议 4、四项七轴掩码、全部实际模式、TRACK、有效控制源和租约、操作成功及非零已接纳序号，换姿速度不得超过 `motor_speed_limit`。
+
+- 模式 6 要求节点基础门限为 0.030 rad，仅将 J1、J3 允许的偏差改为 0.055 rad。采样阶段与终态的 `message` 对超出常规误差的窗口逐行标记，例如「第 1 姿 J1、J3 超过 0.030 rad，待复核」。新 Bridge 在 Action 结果中附带 `gravity_profile`（ROS 模式编号）。成功报告可选 `gravity_run`，含 `profile`、`drive`、`range`（`standard` 或 `wide`）、`tolerance_ceiling_by_joint_rad`、`review`（从 1 开始的 `pose` 与 `joints`）和 `rmse_total_nm`。由远端结果生成，不从表单猜测。
 - ROS 接受目标后，Bridge 在 50 ms 定时器内向 `/gravity_identification_controller/lease` 发布含 Goal UUID 和当前时间戳的 `action_msgs/msg/GoalInfo`。首个有效租约须在 3 s 内到达，此后超过 1 s 未续约会中止。取消或原连接租约过期停止续约。Controller 仅取消本任务对应的 JTC 目标，等待其终态，取消后 2 s 未确认时请求锁存保持。
 - 反馈及结果沿用下文格式。`HOLD_SETTLE`（阶段 4）期间，若实测姿态尚未达到采样容差，控制器可在 JTC 成功后等待最多 5 秒。`message` 按行报告姿态与各超差轴的目标、实测和偏差。超时的终态 `message` 保留明细。桌面只显示当前任务的等待信息，只有阶段 5 的反馈可用于显示最近一次采样力矩。成功仅表示完成拟合与停稳核验，`yaml_path` 为空，不代表参数已生效。
 
 #### 旧版独占重力辨识
 
-旧版请求省略 `gravity_route`、`managed_start_urad`，只允许走 `/StartGravityID`。不得与受管会话并用。按[重力任务操作说明](./gravity-identification)启动 `state_only:=true` 和独立 Action，核对整组指令通道独占。
+旧版请求省略 `gravity_route`、`managed_start_urad` 和 `gravity_drive_identity`，只允许走 `/StartGravityID`。不得与受管会话并用。按[重力任务操作说明](./gravity-identification)启动 `state_only:=true` 和独立 Action，核对整组指令通道独占。
 
 - 大行程另需上述两个行程字段，显式指定 `mode=0`、非零的六位拟合掩码、`max_velocity_rad_s`（0.001–0.15）、`write_yaml` 与 `hot_reload`。禁止 WebSocket 传非空姿态集。只有 Bridge 可以将通过检查的大行程请求转换为 ROS Action `mode=2`、`pose_set_id=["URDF_90", range_preview]`。控制栈保留原重力软限位并预检换姿力矩。
 - 小行程且前馈上限超过 10 N·m 时，Bridge 使用 ROS Action `mode=3` 和空姿态集。沿用小行程姿态，新版节点核验扩展前馈请求，旧节点会拒绝未知模式。WebSocket 不能直接指定 ROS 模式 2 至 5。
@@ -1166,7 +1178,7 @@ MoveIt 执行 Action 已返回失败时，保持造成的运动准入拒绝不�
 
 只有已确认支撑的 `mode="force-exit"` 允许传入 `trajectory_shutdown.py --recover-reset`。该选项仅用于新固件已连续证明全局关闭、旧非零启动标识不同且插件已禁止运动并报告未就绪的恢复。旧常驻驱动的 `hold_for_switch=true` 还要求未配置或未激活的硬件、已禁止运动的旧会话、匹配驱动类型的首次应答和稳定的非零发布序列。在线切换的写服务在 HOLD 和 DISABLE 前都要复核进程启动时间、受管 launch、域和节点唯一性。缺失验证脚本将拒绝在线切换。
 
-桌面原生 `start_arm_mode` 新增 `mode="gravity-id"` 与 `mode="friction-id"`。两个预设均须传 `supportConfirmed=true` 和 `trajectoryDrive:{mode:"MIT",speedLimit:0.2}`。远端通过 `--identification=gravity` 或 `--identification=friction` 启动并在回执增加 `identification`。该值与驱动读回、启动预设及 Controller 组必须匹配。进入或退出辨识模式均使用完整重建。普通控制器切换不会隐式对辨识会话发送 RETURN。重力预设使用专用 JTC 和重力辨识控制器。摩擦预设复用普通受管 MIT 轨迹与补偿，并启动或复用 MoveIt 提供模型。
+桌面原生 `start_arm_mode` 在 `mode="gravity-id"`、`mode="friction-id"` 时使用 `trajectoryDrive:{mode:"MIT",speedLimit:0.2}`。`mode="gravity-pos-vel-id"` 要求 `trajectoryDrive:{mode:"POS_VEL",speedLimit:0.2}`（速度为可调整的正数，单位 rad/s）。三个预设都须明确传 `supportConfirmed=true`。远端的 `--identification` 分别为 `gravity`、`friction`、`gravity_pos_vel`，回执、驱动读回、启动预设及 Controller 组必须匹配。进入或退出辨识模式均完整重建，不隐式回零。两种重力预设使用专用 JTC。摩擦预设复用普通受管 MIT 轨迹与补偿，并启动或复用 MoveIt 提供模型。
 
 桌面原生 `start_arm_mode` 在 `mode="trajectory"` 时接受可选
 `trajectoryDrive:{mode:"MIT"|"POS_VEL",speedLimit:number}`，并要求 `supportConfirmed=true`。

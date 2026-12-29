@@ -736,6 +736,124 @@ describe("wide identification plans", () => {
     expect(button("导出 JSON")).toBeEnabled();
   });
 
+  const posVelProps = () => {
+    const base = managedProps();
+    return {
+      ...base, profilesSupported: true,
+      trajectoryDrive: { ...base.trajectoryDrive, identification: "gravity_pos_vel" as const,
+        drive_mode: "POS_VEL" as const, lease_id: 99, motor_speed_limit: .2, gravity_drive_identity: "345:5:21:99" },
+      controllers: { ...base.controllers, controllers: base.controllers.controllers.map((c, i) => ({
+        ...c,
+        typeName: i === 3 ? "microros_stm32h723_bridge/PosVelGravityIdentificationController" : c.typeName,
+        claimedInterfaces: i === 1 ? ARM_JOINT_NAMES.flatMap(j => [j + "/position", j + "/velocity"]) :
+          i === 2 ? ["gripper_finger_left_joint/velocity", "gripper_finger_left_joint/position"] : [],
+      })) },
+    };
+  };
+
+  it.each([false, true])("only sends POS_VEL on its own seven-joint session, wide=%s", async wide => {
+    const api = fixture();
+    render(<GravityIdentificationPage {...posVelProps()} bridge={api.bridge} />);
+    frameAt(api, 1, -.7);
+    await refreshPosition();
+    expect(screen.getByText("专用 JTC · POS_VEL")).toBeVisible();
+    expect(screen.getByText(/该值不限制电机实际输出/)).toBeVisible();
+    expect(screen.queryByText("MIT 编码上限")).toBeNull();
+    expect(screen.queryByLabelText("放宽 J1、J3 到位容差")).toBeNull();
+    if (wide) {
+      click("大行程");
+      expect(checkGravity()).toBeDisabled();
+      fireEvent.click(wideCheck());
+    }
+    expect(checkGravity()).toBeEnabled();
+    fireEvent.click(checkGravity());
+    click("启动自动辨识");
+    await refreshPosition();
+    const msg = api.request.mock.calls.find(([m]) => m.op === "gravity_id_send_goal")![0];
+    expect(msg).toMatchObject({ gravity_route:"managed_pos_vel_v1", gravity_drive_identity:"345:5:21:99",
+      managed_start_urad:"0,-700000,-1000000,0,0,0", mode:0, joint_mask:30, lock_gripper:true,
+      write_yaml:false, hot_reload:false, confirmation:"ARMED" });
+    expect(msg.range_confirmation).toBe(wide ? "URDF_90" : undefined);
+    const fit = { op:"gravity_id_result", command_id:msg.command_id, task_phase:"succeeded", success:true, terminal:true,
+      gravity_scales:[1,1.05,1.05,1.05,1.05,1], torque_biases_nm:[0,.04,.04,.04,.04,0],
+      rmse_per_joint:[0,0,0,0,0,0], rmse_total:0, yaml_path:"", fault_code:0,
+      message:"fitted 4 joints; rejected joint-pose samples: 0" };
+    api.emit({ ...fit, gravity_profile: 4 });
+    expect(screen.queryByRole("table",{name:"重力拟合参数"})).toBeNull();
+    api.emit({ ...fit, gravity_profile: wide ? 8 : 7 });
+    expect(button("导出 JSON")).toBeEnabled();
+    expect(screen.getByText(wide ? /POS_VEL · 大行程/ : /POS_VEL · 小行程/)).toBeVisible();
+  });
+
+  it("blocks POS_VEL for stale or mismatched evidence, excessive speed and any effort claim", async () => {
+    const api = fixture(), props = posVelProps();
+    const view = render(<GravityIdentificationPage {...props} bridge={api.bridge} />);
+    frameAt(api, 1, -.7);
+    await refreshPosition();
+    fireEvent.click(checkGravity());
+    expect(checkGravity()).toBeChecked();
+    const conflict = props.controllers.controllers.map((c, i) => i === 3 ? { ...c, claimedInterfaces: ["joint1/effort"] } : c);
+    for (const change of [
+      { hardwareMode: 0 }, { profilesSupported: false }, { controllers: { ...props.controllers, controllers: conflict } },
+      ...[{ lease_id: 0 }, { gravity_drive_identity: "345:5:21:100" }, { source_id: "22" }, { joint_mask: 63 },
+        { motor_speed_limit: .1 }, { fresh: false }, { drive_mode: "MIT" as const }].map(d => ({
+          trajectoryDrive: { ...props.trajectoryDrive, ...d },
+        })),
+    ]) {
+      view.rerender(<GravityIdentificationPage {...props} {...change} bridge={api.bridge} />);
+      expect(checkGravity()).not.toBeChecked();
+      expect(checkGravity()).toBeDisabled();
+    }
+    expect(api.request.mock.calls.find(([m]) => m.op === "gravity_id_send_goal")).toBeUndefined();
+  });
+
+  it("opts in for standard MIT only and retains the review flags even when a later pose fails", async () => {
+    const api = fixture(), base = managedProps();
+    const props = { ...base, profilesSupported: true,
+      trajectoryDrive: { ...base.trajectoryDrive, gravity_drive_identity: "345:5:21:0" } };
+    const view = render(<GravityIdentificationPage {...props} bridge={api.bridge} />);
+    frameAt(api, 1, -.7);
+    await refreshPosition();
+    const relaxed = () => screen.getByLabelText("放宽 J1、J3 到位容差");
+    expect(relaxed()).not.toBeChecked();
+    fireEvent.click(checkGravity());
+    fireEvent.click(relaxed());
+    expect(checkGravity()).not.toBeChecked();
+    click("大行程");
+    expect(screen.queryByLabelText("放宽 J1、J3 到位容差")).toBeNull();
+    click("小行程");
+    expect(relaxed()).not.toBeChecked();
+    fireEvent.click(relaxed());
+    fireEvent.click(checkGravity());
+    view.rerender(<GravityIdentificationPage {...props} profilesSupported={false} bridge={api.bridge} />);
+    expect(checkGravity()).not.toBeChecked();
+    view.rerender(<GravityIdentificationPage {...props} bridge={api.bridge} />);
+    expect(relaxed()).not.toBeChecked();
+    fireEvent.click(relaxed());
+    fireEvent.click(checkGravity());
+    click("启动自动辨识");
+    await refreshPosition();
+    const msg = api.request.mock.calls.find(([m]) => m.op === "gravity_id_send_goal")![0];
+    expect(msg).toMatchObject({ gravity_route:"managed_mit_measured_v1", gravity_drive_identity:"345:5:21:0" });
+    const review = "第 1 姿 J1、J3 超过 0.030 rad，待复核";
+    api.emit({ op: "gravity_id_feedback", phase: 5, pose_index: 0, pose_count: 12, command_id: msg.command_id,
+      active_joint_mask: 30, fault_code: 0, rmse_running: 0, message: review,
+      measured_effort_nm: Array(6).fill(.4), model_effort_nm: Array(6).fill(.3), residual_nm: Array(6).fill(.1) });
+    expect(screen.getByText("采样中，有姿态待复核")).toBeVisible();
+    expect(screen.queryByText("等待到位，暂不采样")).toBeNull();
+    click("中止辨识");
+    expect(screen.getByText("正在请求中止")).toBeVisible();
+    await refreshPosition();
+    expect(screen.getByText("中止已受理，等待任务结束")).toBeVisible();
+    expect(screen.queryByText("采样中，有姿态待复核")).toBeNull();
+    api.emit({op:"gravity_id_result", gravity_profile:6, command_id:msg.command_id, task_phase:"failed", success:false,
+      terminal:true, message:"换姿后等待到位超时\n" + review + "\n第 9 姿 J3 超过 0.030 rad，待复核" });
+    expect(screen.getByLabelText("待复核姿态")).toHaveTextContent(/第 1 姿 J1、J3.*第 9 姿 J3.*卡滞/);
+    expect(relaxed()).not.toBeChecked();
+    expect(checkGravity()).not.toBeChecked();
+    expect(screen.queryByRole("button",{name:"导出 JSON"})).toBeNull();
+  });
+
   it.each(["timeout", "converge", "cancel", "disconnect"])("shows measured arrival errors only while waiting (%s)", async outcome => {
     const api = fixture();
     render(<GravityIdentificationPage {...managedProps()} bridge={api.bridge} />);

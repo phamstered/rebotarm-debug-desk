@@ -668,7 +668,7 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
 
     let drive_helpers = drive.map(|r| trajectory_drive_helper(r, mode)).unwrap_or_default();
     let body = match mode {
-        "trajectory" | "gravity-id" | "friction-id" if drive.is_some() => {
+        "trajectory" | "gravity-id" | "gravity-pos-vel-id" | "friction-id" if drive.is_some() => {
             let preset = trajectory_drive::identification(mode);
             let launch_option = if preset == "none" { String::new() } else { format!(" --identification={preset}") };
             let handoff = if preset == "none" {
@@ -678,7 +678,7 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
             };
             // The existing direct friction route also reads the validated joint
             // model and limits from move_group. Only dedicated gravity is standalone.
-            let planner = if preset != "gravity" {
+            let planner = if !matches!(preset, "gravity" | "gravity_pos_vel") {
                 "arm_progress planner \"启动 MoveIt 并核验规划服务\"; arm_start_planner || exit 1;"
             } else {
                 "arm_progress verify \"核验辨识控制器与当前位置保持\";"
@@ -1780,6 +1780,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn pos_vel_gravity_uses_its_own_cold_profile_and_never_reuses_a_manager() {
+        let request = trajectory_drive::Request { mode: trajectory_drive::Mode::PosVel, speed_limit: 0.2 };
+        let mode = "gravity-pos-vel-id";
+        assert!(request.validate(mode, false).is_err());
+        assert!(arm_mode_remote_command_with_drive(&profile(""), mode, None).is_err());
+        assert!(arm_mode_remote_command_with_drive(&profile(""), mode, Some(trajectory_drive::Request {
+            mode: trajectory_drive::Mode::MIT, ..request
+        })).is_err());
+        let command = arm_mode_remote_command_with_drive(&profile(""), mode, Some(request)).unwrap();
+        assert!(command.contains("arm_trajectory_supervisor --profile=trajectory_pos_vel --identification=gravity_pos_vel "));
+        assert!(command.contains("--identification gravity_pos_vel;"));
+        assert!(command.contains("辨识模式要求完整重建"));
+        assert!(!command.contains("arm_start_planner || exit 1;"));
+        assert!(command.contains("trajectory_drive_manage ready ||"));
+    }
     #[test]
     fn identification_modes_require_cold_mit_and_friction_needs_the_moveit_model() {
         for (mode, id) in [("gravity-id","gravity"), ("friction-id","friction")] {

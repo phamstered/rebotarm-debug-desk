@@ -60,11 +60,11 @@ const baseProps = {
 };
 
 describe("StatusPage", () => {
-  it.each([["重力辨识 · MIT","gravity-id"],["摩擦辨识 · MIT","friction-id"]])("selecting %s cannot dispatch until support is confirmed", async (label, mode) => {
+  it.each([["重力辨识 · MIT","gravity-id"],["重力辨识 · POS_VEL","gravity-pos-vel-id"],["摩擦辨识 · MIT","friction-id"]])("selecting %s cannot dispatch until support is confirmed", async (label, mode) => {
     const user = userEvent.setup();
     const action = vi.fn();
     const props = {...baseProps, controlView:true, onQuickAction:action,
-      hello:{...baseProps.hello,managedGravitySupported:true}};
+      hello:{...baseProps.hello,managedGravitySupported:true,gravityProfilesSupported:true}};
     const view = render(<StatusPage {...props}/>);
     await user.click(screen.getByRole("button", {name:label}));
     expect(screen.queryByRole("combobox", { name: "Trajectory 驱动模式" })).not.toBeInTheDocument();
@@ -74,7 +74,11 @@ describe("StatusPage", () => {
     expect(action).not.toHaveBeenCalled();
     await user.click(screen.getByRole("checkbox",{name:/已支撑机械臂和夹爪/}));
     await user.click(confirm);
-    expect(action).toHaveBeenCalledExactlyOnceWith(mode,{mode:"MIT",speedLimit:.2});
+    expect(action).toHaveBeenCalledExactlyOnceWith(mode,{mode:mode === "gravity-pos-vel-id" ? "POS_VEL" : "MIT",speedLimit:.2});
+    if (mode === "gravity-pos-vel-id") {
+      view.rerender(<StatusPage {...props} hello={{...props.hello,gravityProfilesSupported:false}}/>);
+      expect(screen.getByRole("button",{name:`启动${label}…`})).toBeDisabled();
+    }
     view.rerender(<StatusPage {...props} hello={baseProps.hello}/>);
     expect(screen.getByRole("button",{name:`启动${label}…`})).toBeDisabled();
     expect(screen.getByText(/需要配套的 Bridge/)).toBeVisible();

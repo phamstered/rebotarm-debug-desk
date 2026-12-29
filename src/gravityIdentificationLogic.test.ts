@@ -187,6 +187,22 @@ it("checks six numeric axes and distinguishes failed action placeholders from fi
   expect(parseGravityIdResult({ success: false, message: "rejected" })?.message).toBe("rejected");
   const exported = gravityActionReport(parseGravityIdResult(result)!, 2, 12);
   expect(exported.schema).toBe("rebotarm.identification.v1");
+  expect(exported).not.toHaveProperty("gravity_run");
+  const measured = parseGravityIdResult({ ...result, gravity_profile: 6,
+    message: "fitted 4 joints; rejected joint-pose samples: 0\n第 1 姿 J1、J3 超过 0.030 rad，待复核\n第 12 姿 J3 超过 0.030 rad，待复核" })!;
+  expect(gravityActionReport(measured, 2, 12).gravity_run).toEqual({
+    drive: "MIT", range: "standard", profile: 6, rmse_total_nm: 0,
+    tolerance_ceiling_by_joint_rad: [.055, .03, .055, .03, .03, .03],
+    review: [{ pose: 1, joints: ["J1", "J3"] }, { pose: 12, joints: ["J3"] }],
+  });
+  for (const profile of [4, 5, 7, 8]) {
+    const parsed = parseGravityIdResult({ ...result, gravity_profile: profile })!;
+    expect(gravityActionReport(parsed, 2, 12).gravity_run).toEqual({
+      profile, drive: profile >= 7 ? "POS_VEL" : "MIT", range: [5, 8].includes(profile) ? "wide" : "standard",
+      tolerance_ceiling_by_joint_rad: Array(6).fill(.03), review: [], rmse_total_nm: 0,
+    });
+  }
+  for (const invalid of ["6", 6.5, -1, 9]) expect(parseGravityIdResult({ ...result, gravity_profile: invalid })).toBeNull();
   expect(exported.joints).toHaveLength(6);
   expect(exported.joints[1]).toEqual({ name: "joint2", scale: 2, bias_nm: 0, rmse_nm: 0, count: 12, span: null, rejected: null });
   expect(exported.joints[0]).toHaveProperty("error");

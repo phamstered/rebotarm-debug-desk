@@ -150,7 +150,12 @@ elif drive != sys.argv[2]:
     sys.exit("Running drive conflicts with launch")
 preset = r.get("identification", "none")
 if preset != "none":
-    if preset not in ("gravity", "friction") or drive != "MIT" or sys.argv[3] != "1":
+    mit = preset in ("gravity", "friction") and drive == "MIT"
+    pos_vel = (preset == "gravity_pos_vel" and drive == "POS_VEL" and sys.argv[2] == drive
+               and r.get("launch_drive_mode") == drive and r.get("prepared") is False
+               and r.get("joint_mask") == 127 and r.get("gravity_profiles_version") == 1
+               and r.get("first_pos_vel_ack") is True and r.get("first_mit_ack") is False)
+    if not (mit or pos_vel) or sys.argv[3] != "1":
         sys.exit("请先支撑并退出辨识模式。未确认回零，不会自动执行 RETURN。")
 print(drive)
 ' "$1" "$launch" "${arm_home_confirmed:-0}" <<<"$snapshot"

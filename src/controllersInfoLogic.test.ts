@@ -25,6 +25,17 @@ export const controllerWire = (changes: Record<string, unknown> = {}) => ({
   ...changes,
 });
 describe("controllers_info decoder", () => {
+  it("preserves empty and populated claims and rejects ambiguous claims", () => {
+    const raw = (claims: unknown) => controllerWire({
+      controllers: [{ name: "arm", state: "active", type_name: "type", claimed_interfaces: claims }],
+    });
+    for (const claims of [[], ["joint1/position", "joint1/velocity"]]) {
+      expect(parseControllersInfo(raw(claims)).controllers[0].claimedInterfaces).toEqual(claims);
+    }
+    for (const invalid of [null, [""], [4], ["joint1/effort", "joint1/effort"]]) {
+      expect(() => parseControllersInfo(raw(invalid))).toThrow();
+    }
+  });
   it("normalizes cached metadata and rows without interpreting failure rows as current", () => {
     expect(parseControllersInfo(controllerWire())).toMatchObject({
       fresh: true,
