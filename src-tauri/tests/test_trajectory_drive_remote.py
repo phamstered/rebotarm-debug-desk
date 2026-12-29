@@ -64,65 +64,18 @@ class IO:
 
 
 class Tests(unittest.TestCase):
-    def test_pos_vel_gravity_requires_matched_seven_axis_evidence(self):
-        preset = 'gravity_pos_vel'
-        io = self.resident('MIT')
-        self.assertIsNone(remote.transition(io, 'prepare', 'POS_VEL', 127, .2, preset))
-        self.assertFalse(io.resident)
-        for mode, mask in [('POS_VEL', 63), ('MIT', 127)]:
-            io = IO()
-            with self.assertRaises(ValueError):
-                remote.transition(io, 'prepare', mode, mask, .2, preset)
-            self.assertEqual(io.events, [])
-        io = IO('POS_VEL')
-        io.current.update(identification=preset, gravity_profiles_version=1, prepared=False,
-                          gravity_table_version=2, gravity_table_hold=False,
-                          launch_drive_mode='POS_VEL', first_pos_vel_ack=True, first_mit_ack=False)
-        io.firmware.selected_joint_mask = 127
-        io.firmware.lease_id, io.firmware.owner_source_id, io.firmware.reject_code = 5, 42, 0
-        self.assertEqual(remote.transition(io, 'ready', 'POS_VEL', 127, .2, preset)['identification'], preset)
-        for key, value in [('gravity_table_version', 1), ('gravity_table_hold', True),
-                           ('gravity_profiles_version', 0), ('prepared', True), ('first_mit_ack', True),
-                           ('launch_drive_mode', 'MIT'), ('lease_id', 3), ('source_id', '43')]:
-            other = copy.deepcopy(io)
-            other.current[key] = value
-            with self.assertRaises(RuntimeError, msg=key):
-                remote.transition(other, 'ready', 'POS_VEL', 127, .2, preset)
-        for key, value in [('control_modes', [2]*6 + [1]), ('pos_vel_supported_mask', 63),
-                           ('selected_joint_mask', 63), ('lease_id', 0), ('reject_code', 1)]:
-            other = copy.deepcopy(io)
-            setattr(other.firmware, key, value)
-            with self.assertRaises(RuntimeError, msg=key):
-                remote.transition(other, 'ready', 'POS_VEL', 127, .2, preset)
-
-    def test_identification_requires_cold_mit_and_matching_receipt(self):
-        for preset in ('gravity', 'friction'):
-            io = self.resident('POS_VEL', 'POS_VEL')
-            self.assertIsNone(remote.transition(io, 'prepare', 'MIT', 127, .2, preset))
-            self.assertFalse(io.resident)
-            self.assertEqual(io.events.count('disable'), 1)
-            io = IO()
-            with self.assertRaisesRegex(RuntimeError, '预设'):
-                remote.transition(io, 'ready', 'MIT', 127, .2, preset)
-            io.current['identification'] = preset
-            if preset == 'gravity':
-                with self.assertRaisesRegex(RuntimeError, '桌面净空'):
-                    remote.transition(io, 'ready', 'MIT', 127, .2, preset)
-                io.current.update(gravity_table_version=2, gravity_table_hold=False)
-            receipt = remote.transition(io, 'ready', 'MIT', 127, .2, preset)
-            self.assertEqual(receipt['identification'], preset)
-            io = self.resident('MIT')
-            io.current['identification'] = preset
-            self.assertIsNone(remote.transition(io, 'prepare', 'POS_VEL', 127, .2))
-            self.assertFalse(io.resident)
-        for mode, mask in [('POS_VEL', 127), ('MIT', 63)]:
-            io = IO()
-            with self.assertRaises(ValueError):
-                remote.transition(io, 'prepare', mode, mask, .2, 'gravity')
-            self.assertEqual(io.events, [])
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaisesRegex(RuntimeError, '更新 Jetson'):
-                remote.require_identification_install(Path(tmp))
+    def test_only_ordinary_unoccupied_profiles_can_prepare_or_confirm(self):
+        for mode in ('MIT', 'POS_VEL'):
+            for diff in [dict(identification='gravity'), dict(identification='friction'),
+                         dict(identification='gravity_pos_vel'), dict(identification_busy=True),
+                         dict(identification_locked=True), dict(gravity_table_hold=True)]:
+                for phase in ('prepare', 'ready'):
+                    io = IO(mode)
+                    io.current.update(**diff)
+                    with self.assertRaisesRegex(RuntimeError, '辨识'):
+                        remote.transition(io, phase, mode, 127, .2)
+                    self.assertNotIn('hold_for_switch', io.events)
+                    self.assertNotIn('disable', io.events)
 
     def resident(self, mode='MIT', launch='MIT'):
         io = IO(mode)
@@ -273,20 +226,16 @@ class Tests(unittest.TestCase):
                 self.assertEqual(run.events, [])
 
     def test_identification_switch_requires_same_writer_read_before_hold(self):
-        cases = [
-            ('friction', 'gravity', {}), ('none', 'friction', {}), ('gravity', 'none', {}),
-            ('none', 'none', {}), ('friction', 'gravity', {'identification': 'gravity'}),
-            ('gravity', 'none', {'manager_pid': 81}), ('none', 'friction', {'source_id': '41'}),
-            ('friction', 'gravity', {'ready': False}), ('gravity', 'none', {'hold_for_switch': True}),
-            ('none', 'gravity', 'timeout'), ('gravity', 'friction', 'expired'),
-            ('none', 'gravity', 'rejected'),
-        ]
-        for before, after, problem in cases:
-            with self.subTest(before=before, after=after, problem=problem):
+        cases = [(False, {}), (True, {}), (True, {'identification_busy': True}),
+                 (True, {'identification_used': False}), (True, {'manager_pid': 81}),
+                 (True, {'source_id': '41'}), (True, {'ready': False}),
+                 (True, {'hold_for_switch': True}), (True, 'timeout'), (True, 'expired'), (True, 'rejected')]
+        for used, problem in cases:
+            with self.subTest(used=used, problem=problem):
                 io = IO()
-                io.current.update(identification=before, manager_pid=80)
+                io.current.update(identification_used=used, manager_pid=80)
                 session = remote.SessionIO.__new__(remote.SessionIO)
-                session.directory, session.identification, session.writer = Path('/installed'), after, None
+                session.directory, session.writer = Path('/installed'), None
                 io.prepare_services = session.prepare_services
                 writer = remote.RosIO.__new__(remote.RosIO)
                 writer.prepare_services = lambda runtime, **kwargs: 5.
@@ -317,12 +266,12 @@ class Tests(unittest.TestCase):
                         patch.object(remote.time, 'monotonic', return_value=5. if problem == 'expired' else 4.):
                     if problem:
                         with self.assertRaisesRegex(RuntimeError, 'deadline|unconfirmed drive'):
-                            remote.transition(io, 'prepare', 'MIT', 127, .2, after)
+                            remote.transition(io, 'prepare', 'MIT', 127, .2)
                         self.assertFalse(io.events)
                     else:
-                        remote.transition(io, 'prepare', 'MIT', 127, .2, after)
+                        remote.transition(io, 'prepare', 'MIT', 127, .2)
                         self.assertEqual(io.events, ['hold_for_switch', 'stationary', 'disable', 'disabled', 'preflight'])
-                expected = [] if before == after == 'none' else ['/microros_stm32h723_hardware/trajectory_drive_status']
+                expected = [] if not used else ['/microros_stm32h723_hardware/trajectory_drive_status']
                 self.assertEqual(reads, expected)
                 self.assertEqual(clients, expected)
                 self.assertEqual(destroyed, clients)

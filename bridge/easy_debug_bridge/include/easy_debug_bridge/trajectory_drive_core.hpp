@@ -11,19 +11,10 @@ struct TrajectoryDriveRuntime {
   uint64_t boot{}, source{};
   double speed{};
   std::string identification{"none"};
-  bool gravity_profiles{}, gravity_table{}, gravity_table_hold{};
-  std::string gravity_identity() const {
-    if (!gravity_profiles || !managed || mask != 127 ||
-        (identification != "gravity" && identification != "gravity_pos_vel")) return {};
-    return std::to_string(boot) + ":" + std::to_string(epoch) + ":" +
-           std::to_string(source) + ":" + std::to_string(lease);
-  }
+  bool identification_actions{}, gravity_table{}, gravity_table_hold{};
+  bool identification_busy{}, identification_locked{};
   bool valid() const {
-    const bool preset_ok = identification == "none" ||
-      (identification == "gravity_pos_vel" && gravity_profiles && managed && mask == 127 &&
-       mode == motor_v2::pos_vel && lease) ||
-      (managed && mode == motor_v2::mit &&
-        ((identification == "gravity" && mask == 127) || identification == "friction"));
+    const bool preset_ok = identification == "none";
     return preset_ok && (mode == motor_v2::mit || mode == motor_v2::pos_vel) &&
         motor_v2::mask_valid(mask) && std::isfinite(speed) && speed > 0 &&
         (!managed || (boot && epoch && source));
@@ -64,13 +55,14 @@ struct TrajectoryDriveCore {
         s.selected_joint_mask == runtime.mask && s.actual(runtime.mask, runtime.mode);
   }
   std::string error(const motor_v2::Cache &firmware, motor_v2::Time now,
-                    uint32_t required_mask, bool controllers_fresh, bool effort_active) const {
+                    uint32_t required_mask, bool controllers_fresh, bool effort_active, bool identification_task = false) const {
     if (!motor_v2::mask_valid(required_mask)) return "轨迹关节掩码无效";
     if (!discovered) {
       return firmware.mit_allowed(now) ? "" : "旧轨迹栈仅允许新鲜、无 V2 占用的整组 MIT";
     }
     if (!fresh(now)) return "轨迹驱动会话状态缺失或过期";
     if (runtime.gravity_table_hold) return "桌面净空不足，驱动已请求锁存保持。请核验停稳，可靠支撑后失能并重建会话";
+    if (runtime.identification_locked || (runtime.identification_busy && !identification_task)) return "辨识占用轨迹或已锁定，请先核验任务终态";
     if (runtime.switch_hold) return "轨迹驱动已锁存保持（hold_for_switch），请在可靠支撑后退出并重建控制会话";
     if (!runtime.active || !runtime.ready || runtime.inhibited) return "轨迹驱动未就绪或已中断";
     if ((runtime.mask & required_mask) != required_mask) return "轨迹请求包含控制会话之外的关节";
@@ -81,26 +73,24 @@ struct TrajectoryDriveCore {
       return "POS_VEL 轨迹要求新鲜 Controller 状态且无 effort 控制器占用";
     return "";
   }
-  bool verified_gravity(const motor_v2::Cache &firmware, motor_v2::Time now, bool controllers_fresh,
-                        bool effort_active, uint8_t profile) const {
-    const bool pos_vel = profile == 7 || profile == 8;
-    if (profile < 4 || profile > 8 || !discovered || !have || !runtime.managed || !controllers_fresh ||
-        !error(firmware, now, 127, controllers_fresh, effort_active).empty() ||
-        !runtime.gravity_table || (profile >= 6 && !runtime.gravity_profiles)) return false;
-    if (!pos_vel) return runtime.mode == motor_v2::mit && runtime.identification == "gravity";
+  bool verified_identification(const motor_v2::Cache &firmware, motor_v2::Time now,
+      bool controllers_fresh, bool effort_active, bool pos_vel, bool running=false) const {
+    if (!discovered || !have || !runtime.managed || !controllers_fresh ||
+        !error(firmware, now, 127, controllers_fresh, effort_active, running).empty() ||
+        !runtime.gravity_table || !runtime.identification_actions || runtime.mask!=127) return false;
     const auto &s = firmware.status;
-    return runtime.mode == motor_v2::pos_vel && runtime.identification == "gravity_pos_vel" &&
-           s.pos_vel_supported_mask == 127 && s.verified_joint_mask == 127 && s.mode == 1 &&
-           s.operation_state == 2 && !s.reject_code && s.last_command_sequence;
+    if (s.verified_joint_mask!=127 || !s.last_command_sequence || s.reject_code) return false;
+    if (!pos_vel) return runtime.mode == motor_v2::mit && effort_active;
+    return runtime.mode == motor_v2::pos_vel && s.pos_vel_supported_mask == 127 &&
+           s.mode == 1 && s.operation_state == 2;
   }
-  // A latched POS_VEL hold still reports TRACK. This is terminal evidence
-  // only, never authority to start motion or renew the action lease.
-  bool verified_gravity_table_hold(const motor_v2::Cache &firmware, motor_v2::Time now,
-      bool controllers_fresh, bool effort_active, uint8_t profile) const {
+  // A latched POS_VEL HOLD remains TRACK. This is only terminal evidence.
+  bool verified_identification_hold(const motor_v2::Cache &firmware, motor_v2::Time now,
+      bool controllers_fresh, bool effort_active) const {
     const auto &s = firmware.status;
-    return (profile == 7 || profile == 8) && controllers_fresh && !effort_active &&
-        runtime.mode == motor_v2::pos_vel && runtime.identification == "gravity_pos_vel" &&
-        runtime.gravity_profiles && runtime.gravity_table && runtime.gravity_table_hold &&
+    return controllers_fresh && !effort_active && runtime.mode == motor_v2::pos_vel &&
+        runtime.identification_actions && runtime.gravity_table &&
+        (runtime.gravity_table_hold || runtime.identification_locked) &&
         runtime.switch_hold && runtime.ready && !runtime.inhibited && runtime.mask == 127 &&
         holding(firmware, now) && s.verified_joint_mask == 127 &&
         s.operation_state == 2 && !s.reject_code && s.last_command_sequence;

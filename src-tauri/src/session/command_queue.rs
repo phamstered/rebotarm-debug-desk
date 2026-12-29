@@ -17,7 +17,7 @@ fn domain(message: &Value) -> Option<usize> {
         "trajectory_command" => Some(1),
         "position_move" | "position_group_start" | "position_group_resume" => Some(2),
         "visual_pick_start" => Some(3),
-        "gravity_id_send_goal" => Some(4),
+        "identification_send_goal" => Some(4),
         "joint4_start" | "joint4_capture" => Some(5),
         _ => None,
     }
@@ -35,7 +35,7 @@ impl CommandQueue {
             Some("position_cancel" | "position_group_pause") => &[2],
             Some("runtime_task") if matches!(message["operation"].as_str(), Some("cancel" | "pause")) => &[2],
             Some("visual_pick_cancel") => &[3],
-            Some("gravity_id_cancel") => &[4],
+            Some("identification_cancel") => &[4],
             Some("trajectory_cancel") => &[1],
             Some("joint4_cancel") => &[5],
             _ => &[],
@@ -114,7 +114,7 @@ mod tests {
             "position_move",
             "position_group_start",
             "visual_pick_start",
-            "gravity_id_send_goal",
+            "identification_send_goal",
         ]
         .map(|op| {
             queue

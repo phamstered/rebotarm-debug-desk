@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { exampleSamples } from "./identificationDataLogic";
+import { gravityRows, predictGravity, solveWindows } from "./offlineGravityLogic";
+import { gravityStandardPoses } from "./identificationRangeLogic";
 import { fitIdentification, frictionMeasurements, type IdentificationSample } from "./identificationFitLogic";
 
 const six = (value = 0) => Array<number>(6).fill(value);
@@ -51,19 +54,35 @@ function feedback(j: number, speeds: number[], round = Math.floor) {
 }
 
 describe("six-axis identification", () => {
-  it("fits one median per distinct static pose and rejects weak axes and an outlier pose", () => {
-    const samples = poses([-2, -1, 0, 1, 2, 0, 3]);
-    for (const sample of samples.slice(-10)) sample.effort[1] += 3;
-    const fits = fitIdentification("gravity", samples);
+  it.each([12,24] as const)("recovers 10 parameters across %i poses, independent of capture frequency", n => {
+    const beta = [-.91, -.004, .57, -.149, .142, -.024, .079, .0000007, .00251, -.00071];
+    const data = gravityStandardPoses(n).map((q,i)=>Array.from({length:i+5},(_,k)=>{
+      const position=q.map((v,j)=>v+Math.cos(j*k)*.001);
+      return {timeS:i+k/50,position,velocity:six(),gravity:six(),effort:predictGravity(position,beta)};
+    }));
+    const fit = solveWindows(data);
+    expect(fit.pose_count).toBe(n);
+    expect(fit.rank).toBe(10);
+    expect(fit.condition).toBeCloseTo(n === 12 ? 37.7088 : 21.9251,0);
+    expect(fit.validation_error).toBeLessThan(1.e-10);
+    fit.beta.forEach((b,i)=>expect(b).toBeCloseTo(beta[i],9));
+    expect(gravityRows(data[0][0].position)[0]).toEqual(Array(10).fill(0));
+    const corrupt = structuredClone(data);
+    for(const row of corrupt[3]) row.effort[2]+=18;
+    const test = solveWindows(corrupt);
+    expect(test.held_out[2]).toBeGreaterThan(1);
+    expect(test.beta[0]).toBeCloseTo(beta[0],1);
+  });
+
+  it("merges repeated stationary holds, does not use sentinels for an unobservable fit", ()=>{
+    const samples = exampleSamples("gravity");
+    samples.push(...samples.slice(0,20).map(s=>({...s,timeS:s.timeS+20})));
+    const fits=fitIdentification("gravity",samples);
     expect(fits).toHaveLength(6);
-    expect(fits[0].error).toContain("跨度");
+    expect(fits[0].solution?.pose_count).toBe(12);
     expect(fits[0].slope).toBeUndefined();
-    expect(fits[1]).toMatchObject({ count: 5, rejected: 10, span: 4 });
-    expect(fits[1].points).toHaveLength(5);
-    expect(fits[1].slope).toBeCloseTo(1.2);
-    expect(fits[1].intercept).toBeCloseTo(-0.15);
-    expect(fits[1].rmse).toBeCloseTo(0);
-    expect(fits[5].count).toBe(6);
+    expect(fits[0].intercept).toBeUndefined();
+    expect(fits[0].solution?.validation_error).toBeLessThan(.01);
   });
 
   it("does not piece together short windows separated by feedback loss or motion on another axis", () => {
@@ -83,10 +102,12 @@ describe("six-axis identification", () => {
     expect(fitIdentification("gravity", samples)[1].count).toBe(0);
   });
 
-  it("requires a positive gravity scale", () => {
-    const samples = poses([-1, 0, 1, 2]);
-    for (const sample of samples) sample.effort[1] *= -1;
-    expect(fitIdentification("gravity", samples)[1].error).toContain("重力比例");
+  it("rejects rank-deficient configurations instead of exporting a per-axis line", () => {
+    const samples=poses([0,.1,.2,.3,.4,.5,.6,.7,.8,.9,1,1.1]);
+    for (const s of samples) s.position.fill(0,1);
+    const fit=fitIdentification("gravity",samples)[0];
+    expect(fit.error).toContain("秩不足");
+    expect(fit.solution).toBeUndefined();
   });
 
   it("matches each reverse pass only once, cancels varying gravity and trims torque spikes", () => {

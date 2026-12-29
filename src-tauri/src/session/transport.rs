@@ -59,7 +59,7 @@ fn fail_pending(pending: &Pending, error: &str) {
 fn urgent_command(message: &Value) -> bool {
     matches!(
         message["op"].as_str(),
-        Some("position_cancel" | "visual_pick_cancel" | "gravity_id_cancel" | "trajectory_cancel" | "joint4_cancel")
+        Some("position_cancel" | "visual_pick_cancel" | "identification_cancel" | "trajectory_cancel" | "joint4_cancel")
     ) || super::motor_command::disable(message)
         || (message["op"] == "runtime_task" && message["operation"] == "cancel")
 }
@@ -96,9 +96,10 @@ fn before_hello_broadcast(frame: &WireFrame) -> bool {
         "joint4_task_state" => {
             task && body["terminal"].is_boolean() && body["task_phase"].is_string()
         }
-        "gravity_id_feedback" => task && body["phase"].is_u64(),
-        "gravity_id_result" => task && body["terminal"] == true && body["success"].is_boolean(),
-        "gravity_id_status" => {
+        "identification_feedback" => task && body["state"]["stage"].is_string()
+            && body["state"]["command_id"] == body["command_id"],
+        "identification_result" => task && body["terminal"] == true && body["success"].is_boolean(),
+        "identification_status" => {
             task && body["status"] == "awaiting_stop" && body["terminal"] == false
         }
         _ => false,
@@ -372,7 +373,7 @@ mod tests {
         assert!(urgent_command(&json!({"op":"joint_command","mode":3})));
         assert!(urgent_command(&json!({"op":"position_cancel"})));
         assert!(urgent_command(&json!({"op":"visual_pick_cancel"})));
-        assert!(urgent_command(&json!({"op":"gravity_id_cancel"})));
+        assert!(urgent_command(&json!({"op":"identification_cancel"})));
         assert!(urgent_command(&json!({"op":"trajectory_cancel"})));
         assert!(urgent_command(&json!({"op":"runtime_task","operation":"cancel"})));
         assert!(!urgent_command(&json!({"op":"runtime_task","operation":"submit"})));
@@ -513,9 +514,9 @@ mod tests {
             for value in [
                 json!({"op":"motor_control_status","motor_control":{"supported":true,"fresh":true}}),
                 json!({"op":"joint4_task_state","command_id":"old","terminal":false,"task_phase":"running"}),
-                json!({"op":"gravity_id_status","command_id":"old","terminal":false,"status":"awaiting_stop"}),
-                json!({"op":"gravity_id_feedback","command_id":"old","phase":1}),
-                json!({"op":"gravity_id_result","command_id":"old","terminal":true,"success":true}),
+                json!({"op":"identification_status","command_id":"old","terminal":false,"status":"awaiting_stop"}),
+                json!({"op":"identification_feedback","command_id":"old","state":{"command_id":"old","stage":"PLANNING"}}),
+                json!({"op":"identification_result","command_id":"old","terminal":true,"success":true}),
                 json!({"op":"hello","bridge_version":"0.1.0","bridge_build_id":"this-connection"}),
                 topic(54),
             ] {

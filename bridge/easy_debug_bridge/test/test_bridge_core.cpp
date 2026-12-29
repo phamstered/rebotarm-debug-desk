@@ -248,30 +248,30 @@ int main() {
     const char *jtc = "joint_trajectory_controller/JointTrajectoryController";
     gravity.controllers = {
       {"joint_state_broadcaster", "joint_state_broadcaster/JointStateBroadcaster", "active", {}},
-      {"gravity_id_arm_controller", jtc, "active", {}},
-      {"gravity_id_gripper_controller", jtc, "active", {"gripper_finger_left_joint/velocity", "gripper_finger_left_joint/position"}},
-      {"gravity_identification_controller", "microros_stm32h723_bridge/GravityIdentificationController", "active", {}}};
+      {"arm_trajectory_controller", jtc, "active", {}},
+      {"gripper_trajectory_controller", jtc, "active", {"gripper_finger_left_joint/velocity", "gripper_finger_left_joint/position"}},
+      {"gravity_compensation_controller", "microros_stm32h723_bridge/GravityCompensationController", "active", {}}};
     for (int j=1; j<=6; ++j) {
       const auto name = "joint"+std::to_string(j);
       gravity.controllers[1].claimed_interfaces.push_back(name+"/position");
       gravity.controllers[1].claimed_interfaces.push_back(name+"/velocity");
       gravity.controllers[3].claimed_interfaces.push_back(name+"/effort");
     }
-    assert(gravity_id_group(gravity));
-    assert(!gravity_id_group(gravity, true));
+    assert(identification_group(gravity,false));
+    assert(!identification_group(gravity, true));
     auto passive=gravity;
-    passive.controllers[3].type_name="microros_stm32h723_bridge/PosVelGravityIdentificationController";
-    assert(!gravity_id_group(passive, true));
+    passive.controllers[3].state="inactive";
+    assert(!identification_group(passive, true));
     passive.controllers[3].claimed_interfaces.clear();
-    assert(gravity_id_group(passive, true));
-    assert(!gravity_id_group(passive));
+    assert(identification_group(passive, true));
+    assert(!identification_group(passive,false));
     for (size_t index=0;index<4;++index) {
       auto bad=passive;
       bad.controllers[index].claimed_interfaces.push_back("joint3/effort");
-      assert(!gravity_id_group(bad, true));
+      assert(!identification_group(bad, true));
       bad=passive;
-      bad.controllers[index].state="inactive";
-      assert(!gravity_id_group(bad, true));
+      bad.controllers[index].state=index==3?"active":"inactive";
+      assert(!identification_group(bad, true));
     }
     for (int fault=0; fault<9; ++fault) {
       auto bad=gravity;
@@ -283,10 +283,10 @@ int main() {
         case 4: bad.controllers[2].type_name="other"; break;
         case 5: bad.controllers[1].claimed_interfaces.pop_back(); break;
         case 6: bad.controllers[3].claimed_interfaces[5]="joint1/effort"; break;
-        case 7: bad.controllers[3].name="gravity_compensation_controller"; break;
+        case 7: bad.controllers[3].name="wrong_effort_owner"; break;
         case 8: bad.controllers.push_back({"joint4_calibration_controller","other","active",{}}); break;
       }
-      assert(!gravity_id_group(bad));
+      assert(!identification_group(bad,false));
     }
     ControllerRegistryCore registry;
     ControllerRequestBudget budget;
@@ -1040,35 +1040,6 @@ int main() {
   sequence = UINT32_MAX;
   const auto wrapped = easy_debug_bridge::allocate_sequences(sequence, 1);
   assert(wrapped.front() == 0);
-
-  {
-    using easy_debug_bridge::GravityIdGoalFields;
-    using easy_debug_bridge::GravityIdGoalValidation;
-    GravityIdGoalFields goal;
-    goal.confirmation = "ARMED";
-    assert(easy_debug_bridge::validate_gravity_id_goal(goal) == GravityIdGoalValidation::Ok);
-    assert(easy_debug_bridge::gravity_id_effective_mask(0) == 0x3Fu);
-    assert(easy_debug_bridge::gravity_id_effective_mask(0x15) == 0x15u);
-    goal.confirmation = "";
-    assert(easy_debug_bridge::validate_gravity_id_goal(goal) == GravityIdGoalValidation::NotArmed);
-    goal.confirmation = "ARMED";
-    goal.mode = 9;
-    assert(easy_debug_bridge::validate_gravity_id_goal(goal) == GravityIdGoalValidation::InvalidMode);
-    goal.mode = 1;
-    assert(easy_debug_bridge::validate_gravity_id_goal(goal) == GravityIdGoalValidation::PayloadRejected);
-    goal.mode = 0;
-    goal.settle_time_s = std::nan("");
-    assert(easy_debug_bridge::validate_gravity_id_goal(goal) == GravityIdGoalValidation::NonFinite);
-    goal.settle_time_s = 1.0;
-    goal.max_effort_nm = 28.0;
-    assert(easy_debug_bridge::validate_gravity_id_goal(goal) == GravityIdGoalValidation::Ok);
-    goal.max_effort_nm = std::nextafter(28.0, 29.0);
-    assert(easy_debug_bridge::validate_gravity_id_goal(goal) == GravityIdGoalValidation::EffortLimit);
-    goal.max_effort_nm = -0.1;
-    assert(easy_debug_bridge::validate_gravity_id_goal(goal) == GravityIdGoalValidation::Negative);
-    assert(!easy_debug_bridge::gravity_id_goal_validation_message(GravityIdGoalValidation::NotArmed).empty());
-  }
-
 
   {
     const auto frame = easy_debug_bridge::binary_rgbd_frame("{}", {9}, {8, 7});

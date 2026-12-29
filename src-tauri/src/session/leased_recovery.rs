@@ -24,7 +24,7 @@ impl Record {
     pub(super) fn validate(&self) -> Result<(), String> {
         if !matches!(
             self.kind,
-            Kind::Position | Kind::Pick | Kind::Gravity | Kind::Trajectory | Kind::Joint4
+            Kind::Position | Kind::Pick | Kind::Identification | Kind::Trajectory | Kind::Joint4
         ) || (self.window != "main" && super::windows::Page::from_label(&self.window).is_none())
             || self.command_id.is_empty()
             || self.command_id.len() > 128
@@ -238,10 +238,10 @@ mod tests {
         let (label, op, query) = match kind {
             Kind::Position => ("page-motion", "position_move", "position_task_status"),
             Kind::Pick => ("page-motion", "visual_pick_start", "visual_pick_observe"),
-            Kind::Gravity => (
+            Kind::Identification => (
                 "page-gravity",
-                "gravity_id_send_goal",
-                "gravity_id_task_status",
+                "identification_send_goal",
+                "identification_task_status",
             ),
             Kind::Trajectory => (
                 "page-motion",
@@ -253,7 +253,8 @@ mod tests {
         };
         (
             label.into(),
-            json!({"op":op,"command_id":"durable-test","action":action,"confirmation":"SUPPORTED","target":"DO-NOT-REPLAY"}),
+            if kind==Kind::Identification { super::super::identification::fixture("friction","durable-test") }
+            else {json!({"op":op,"command_id":"durable-test","action":action,"confirmation":"SUPPORTED","target":"DO-NOT-REPLAY"})},
             query,
         )
     }
@@ -285,9 +286,9 @@ mod tests {
             Kind::Pick => {
                 json!({"op":"visual_pick_state","command_id":id,"busy":false,"pick_phase":"canceled"})
             }
-            Kind::Gravity => {
-                json!({"op":"gravity_id_task_status","command_id":id,"known":true,"terminal":true,"status":"canceled",
-                "result":{"op":"gravity_id_result","command_id":id,"task_phase":"canceled","terminal":true}})
+            Kind::Identification => {
+                json!({"op":"identification_task_status","command_id":id,"known":true,"terminal":true,"busy":false,"status":"canceled",
+                "result":{"op":"identification_result","stop_verified":true,"bridge_stop_verified":true,"success":false,"command_id":id,"task_phase":"canceled","terminal":true}})
             }
             Kind::Trajectory => {
                 json!({"op":"trajectory_task_status","command_id":id,"known":true,"terminal":true,"busy":false,"task_phase":"canceled",
@@ -304,7 +305,7 @@ mod tests {
         vec![
             (Kind::Position, None),
             (Kind::Pick, None),
-            (Kind::Gravity, None),
+            (Kind::Identification, None),
             (Kind::Trajectory, None),
             (Kind::Joint4, Some("begin_pose")),
             (Kind::Joint4, Some("release_pose")),
@@ -415,7 +416,7 @@ mod tests {
             match kind {
                 Kind::Position => insufficient["motion_state"]["command_id"] = json!("other-task"),
                 Kind::Pick => insufficient["busy"] = json!(true),
-                Kind::Gravity => insufficient["result"]["command_id"] = json!("other-task"),
+                Kind::Identification => insufficient["result"]["command_id"] = json!("other-task"),
                 Kind::Trajectory => insufficient["result"]["evidence"] = json!("published"),
                 Kind::Joint4 => insufficient["result"]["action"] = json!("other-action"),
                 _ => unreachable!(),

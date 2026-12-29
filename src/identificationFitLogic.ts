@@ -1,3 +1,5 @@
+import { solveWindows } from "./offlineGravityLogic";
+import type { GravitySolution } from "./identificationActionLogic";
 import { tripleSchedule, type TripleCapture } from "./frictionSweepLogic";
 
 /** Six arm joints in joint1…joint6 order. Angles in rad, torque in N·m. */
@@ -23,6 +25,7 @@ export type JointFit = {
   slope?: number;
   rmse?: number;
   points: Point[];
+  solution?: GravitySolution;
   /** Sampling diagnostics stay on the desktop, separate from exportable coefficients. */
   pairing?: { forward: number; reverse: number; matched: number; windowed: boolean; covered: boolean; stages?: FrictionBand[] };
 };
@@ -323,7 +326,7 @@ function fitFriction(samples: readonly IdentificationSample[], j: number, sweep?
   const pairs = groups.flatMap(group => group.pairs);
   const forward = groups.reduce((n, group) => n + group.forward, 0);
   const reverse = groups.reduce((n, group) => n + group.reverse, 0);
-  const fit = fitLine(false, pairs, samples.length);
+  const fit = fitFrictionLine(pairs, samples.length);
   fit.pairing = {
     forward, reverse, matched: pairs.length, windowed: groups.some(group => group.windowed), covered: coversSpeeds(fit.points),
     stages: schedule?.blocks.map((b, i) => stageBand(fit.points, b.target, groups[i].pairs.length)),
@@ -382,7 +385,7 @@ function inliers(sorted: Observation[], span: number) {
   return sorted.filter((_, i) => residuals[i] <= limit);
 }
 
-function fitLine(gravity: boolean, observations: Observation[], total: number): JointFit {
+function fitFrictionLine(observations: Observation[], total: number): JointFit {
   let rows = observations.sort((a, b) => a.x - b.x);
   const span = () => rows.length ? rows.at(-1)!.x - rows[0].x : 0;
   function report(): JointFit {
@@ -394,13 +397,8 @@ function fitLine(gravity: boolean, observations: Observation[], total: number): 
     };
   }
   function problem() {
-    if (gravity) {
-      if (rows.length < 4) return "至少需要 4 个不同的静稳姿态";
-      if (span() < 0.15 - EPS) return "模型力矩跨度不足 0.15 N·m";
-    } else {
-      if (rows.length < 6) return "至少需要 6 对同姿态、同速的正反向匀速样本";
-      if (!coversSpeeds(rows)) return "至少两档速度相差 0.05 rad/s，每档至少 3 对";
-    }
+    if (rows.length < 6) return "至少需要 6 对同姿态、同速的正反向匀速样本";
+    if (!coversSpeeds(rows)) return "至少两档速度相差 0.05 rad/s，每档至少 3 对";
     if (!Number.isFinite(span())) return "样本跨度超出计算范围";
   }
   let error = problem();
@@ -415,22 +413,19 @@ function fitLine(gravity: boolean, observations: Observation[], total: number): 
   const xy = rows.reduce((s, p) => s + (p.x - meanX) * (p.y - meanY), 0);
   let slope = xy / xx;
   let intercept = meanY - slope * meanX;
-  if (gravity && slope <= 0) return { ...report(), error: "重力比例非正，请检查模型、力矩和轴方向" };
-  if (!gravity) {
-    if (meanY > 0 && slope * span() < -0.02) {
-      return { ...report(), error: "阻力随速率升高而下降，非负黏性模型不适用。请复核匀速段和力矩方向" };
-    }
-    if (intercept < -0.02 || meanY <= 0) {
-      return { ...report(), error: "摩擦参数为负或无阻力信号，请检查力矩方向与匀速区间" };
-    }
-    // For sub-noise negative estimates use the corresponding nonnegative LS boundary.
-    if (slope < 0) {
-      slope = 0;
-      intercept = meanY;
-    } else if (intercept < 0) {
-      intercept = 0;
-      slope = rows.reduce((s, p) => s + p.x * p.y, 0) / rows.reduce((s, p) => s + p.x ** 2, 0);
-    }
+  if (meanY > 0 && slope * span() < -0.02) {
+    return { ...report(), error: "阻力随速率升高而下降，非负黏性模型不适用。请复核匀速段和力矩方向" };
+  }
+  if (intercept < -0.02 || meanY <= 0) {
+    return { ...report(), error: "摩擦参数为负或无阻力信号，请检查力矩方向与匀速区间" };
+  }
+  // For sub-noise negative estimates use the corresponding nonnegative LS boundary.
+  if (slope < 0) {
+    slope = 0;
+    intercept = meanY;
+  } else if (intercept < 0) {
+    intercept = 0;
+    slope = rows.reduce((s, p) => s + p.x * p.y, 0) / rows.reduce((s, p) => s + p.x ** 2, 0);
   }
   const rmse = Math.sqrt(rows.reduce((s, p) => s + (p.y - (slope * p.x + intercept)) ** 2, 0) / rows.length);
   if (![intercept, slope, rmse].every(Number.isFinite)) return { ...report(), error: "拟合结果超出计算范围" };
@@ -454,14 +449,13 @@ export function fitIdentification(kind: "gravity" | "friction", samples: readonl
     }
     if (gravity && !sixValues(sample.gravity)) return invalid("重力辨识需要完整的六轴模型力矩");
   }
-  const poses = gravity ? staticPoses(samples) : [];
-  return AXES.map(j => {
-    if (!gravity) return fitFriction(samples, j, sweep);
-    const observations = poses.map(pose => ({
-      x: median(pose.map(s => s.gravity![j])),
-      y: median(pose.map(s => s.effort[j])),
-      frames: pose.length,
-    }));
-    return fitLine(gravity, observations, samples.length);
-  });
+  if (!gravity) return AXES.map(j => fitFriction(samples, j, sweep));
+  const poses = staticPoses(samples);
+  const count = poses.length, rejected = samples.length - poses.reduce((n,p)=>n+p.length,0);
+  try {
+    const solution = solveWindows(poses);
+    return AXES.map(j=>({count,rejected,span:0,points:[],solution,rmse:solution.held_out[j]}));
+  } catch (error) {
+    return AXES.map(()=>({count,rejected,span:0,points:[],error:error instanceof Error ? error.message : String(error)}));
+  }
 }

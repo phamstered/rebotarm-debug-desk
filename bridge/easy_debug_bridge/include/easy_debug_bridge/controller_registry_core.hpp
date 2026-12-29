@@ -33,39 +33,41 @@ struct ControllerRegistrySnapshot {
   std::string query_state{"waiting"}, message{"等待 ControllerManager 首次查询"};
   std::vector<RegistryController> controllers;
 };
-// The managed gravity profile has no interchangeable motion or effort owners.
-// Validate the exact live claims; a loaded plugin or matched Action alone is insufficient.
-inline bool gravity_id_group(const ControllerRegistrySnapshot &snapshot, bool pos_vel = false) {
-  if (!snapshot.supported || !snapshot.has_snapshot || !snapshot.fresh || snapshot.failed || snapshot.controllers.size()!=4) return false;
+// Only active ordinary controllers can own the trajectory and effort claims.
+// The standard launcher also preloads unclaimed, inactive teleop controllers.
+inline bool identification_group(const ControllerRegistrySnapshot &snapshot, bool pos_vel) {
+  if (!snapshot.supported || !snapshot.has_snapshot || !snapshot.fresh || snapshot.failed) return false;
   const std::string jtc="joint_trajectory_controller/JointTrajectoryController";
   std::set<std::string> owners;
+  size_t active = 0;
   for (const auto &controller : snapshot.controllers) {
-    if (controller.state!="active" || !owners.insert(controller.name).second) return false;
-    std::set<std::string> claims;
     const auto &name = controller.name;
+    if (!owners.insert(name).second) return false;
+    if (controller.state=="inactive" && controller.claimed_interfaces.empty()) continue;
+    if (controller.state!="active") return false;
+    ++active;
+    std::set<std::string> claims;
     if (name=="joint_state_broadcaster") {
       if (controller.type_name!="joint_state_broadcaster/JointStateBroadcaster") return false;
-    } else if (name=="gravity_id_gripper_controller") {
+    } else if (name=="gripper_trajectory_controller") {
       if (controller.type_name!=jtc) return false;
       claims={"gripper_finger_left_joint/position","gripper_finger_left_joint/velocity"};
-    } else if (name=="gravity_id_arm_controller" || name=="gravity_identification_controller") {
-      const bool arm=name=="gravity_id_arm_controller";
-      const auto sampler = pos_vel ? "microros_stm32h723_bridge/PosVelGravityIdentificationController" :
-                                    "microros_stm32h723_bridge/GravityIdentificationController";
-      if (controller.type_name!=(arm ? jtc : sampler)) return false;
+    } else if (name=="arm_trajectory_controller" || (!pos_vel && name=="gravity_compensation_controller")) {
+      const bool arm=name=="arm_trajectory_controller";
+      if (controller.type_name!=(arm ? jtc : "microros_stm32h723_bridge/GravityCompensationController")) return false;
       for (int i=1;i<=6;++i) {
         const auto joint="joint"+std::to_string(i);
         if (arm) {
           claims.insert(joint+"/position");
           claims.insert(joint+"/velocity");
-        } else if (!pos_vel) claims.insert(joint+"/effort");
+        } else claims.insert(joint+"/effort");
       }
     } else return false;
     if (claims.size()!=controller.claimed_interfaces.size() ||
         claims!=std::set<std::string>(controller.claimed_interfaces.begin(),controller.claimed_interfaces.end()))
       return false;
   }
-  return true;
+  return active==(pos_vel?3u:4u);
 }
 
 class ControllerRegistryCore {

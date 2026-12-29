@@ -148,15 +148,14 @@ if r.get("resident_switch") is True:
         sys.exit("Resident launch identity is not verified")
 elif drive != sys.argv[2]:
     sys.exit("Running drive conflicts with launch")
-preset = r.get("identification", "none")
-if preset != "none":
-    mit = preset in ("gravity", "friction") and drive == "MIT"
-    pos_vel = (preset == "gravity_pos_vel" and drive == "POS_VEL" and sys.argv[2] == drive
-               and r.get("launch_drive_mode") == drive and r.get("prepared") is False
-               and r.get("joint_mask") == 127 and r.get("gravity_profiles_version") == 1
-               and r.get("first_pos_vel_ack") is True and r.get("first_mit_ack") is False)
-    if not (mit or pos_vel) or sys.argv[3] != "1":
-        sys.exit("请先支撑并退出辨识模式。未确认回零，不会自动执行 RETURN。")
+if r.get("identification", "none") != "none" or r.get("identification_busy") or r.get("identification_locked"):
+    sys.exit("辨识仍占用轨迹、保护已锁定或控制栈版本不兼容，禁止回零")
+if r.get("identification_used"):
+    if (sys.argv[3] != "1" or r.get("joint_mask") != 127 or r.get("identification_action_version") != 2
+            or r.get("first_pos_vel_ack") is not (drive == "POS_VEL")
+            or r.get("first_mit_ack") is not (drive == "MIT") or r.get("gravity_table_hold") is not False
+            or r.get("gravity_table_version") != 2):
+        sys.exit("请先核验辨识已停稳并明确确认回零，不会在切换时自动回零")
 print(drive)
 ' "$1" "$launch" "${arm_home_confirmed:-0}" <<<"$snapshot"
 }

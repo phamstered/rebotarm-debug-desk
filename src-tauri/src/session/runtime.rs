@@ -70,7 +70,7 @@ struct Core {
 // Only for local admission failures and an explicitly refused send permit.
 // A missing reply cannot prove that the command was not sent.
 fn reject_before_dispatch(message: &Value, reason: String) -> Result<WireFrame, String> {
-    let Some(op @ ("position_move" | "position_group_start" | "gravity_id_send_goal" | "trajectory_command")) = message["op"].as_str() else {
+    let Some(op @ ("position_move" | "position_group_start" | "identification_send_goal" | "trajectory_command")) = message["op"].as_str() else {
         return Err(reason);
     };
     if op == "trajectory_command" && message.get("friction_joint").is_none() {
@@ -417,21 +417,6 @@ impl Runtime {
 
     pub fn begin_d435i(&self, label: &str, profile: &crate::ConnectionProfile) -> Result<super::tasks::LocalOperation, String> {
         self.with_mode_owner(label, profile, |owner| self.tasks.camera_operation(&owner.window.label))
-    }
-
-    pub(super) fn require_identification_modes(&self, mode: &str) -> Result<(), String> {
-        let core = self.core.lock().unwrap();
-        let transport = core.transport.as_ref().ok_or("Bridge 尚未连接")?;
-        if mode != "friction-id" && transport.hello.metadata["gravity_table_supported"] != true {
-            return Err("重力辨识需要桌面净空检查 V2，请更新 Bridge 和控制栈，未切换驱动".into());
-        }
-        if mode == "gravity-pos-vel-id" && transport.hello.metadata["gravity_profiles_supported"] != true {
-            return Err("POS_VEL 重力辨识需要配套 Bridge 和控制栈，未切换驱动".into());
-        }
-        if transport.hello.metadata["managed_gravity_supported"] != true {
-            return Err("当前 Bridge 不支持受管辨识模式，请先更新 Bridge 和控制栈".into());
-        }
-        Ok(())
     }
 
     pub fn begin_arm_mode(&self, label: &str, profile: &crate::ConnectionProfile) -> Result<u64, String> {
@@ -858,7 +843,7 @@ impl Runtime {
                                 if let Ok(frame) = &result {
                                     let state = if frame.op() == "position_task_status" {
                                         &frame.metadata["motion_state"]
-                                    } else if matches!(frame.op(), "gravity_id_task_status" | "trajectory_task_status" | "joint4_task_status") {
+                                    } else if matches!(frame.op(), "identification_task_status" | "trajectory_task_status" | "joint4_task_status") {
                                         &frame.metadata["result"]
                                     } else {
                                         &frame.metadata
@@ -1216,7 +1201,7 @@ impl Runtime {
                 }
             }
         }
-        if matches!(op, "position_motion_heartbeat" | "gravity_id_heartbeat" | "trajectory_heartbeat" | "joint4_heartbeat") {
+        if matches!(op, "position_motion_heartbeat" | "identification_heartbeat" | "trajectory_heartbeat" | "joint4_heartbeat") {
             return Err("任务续租由原生会话管理，页面不能直接调用".into());
         }
         if matches!(op, "joint4_start" | "joint4_capture" | "joint4_cancel") {
@@ -1228,39 +1213,16 @@ impl Runtime {
         if matches!(op, "visual_pick_start" | "visual_pick_cancel") && transport.hello.metadata["visual_pick_cancel_id_supported"] != true {
             return Err("请更新 Bridge：视觉抓取需要按原任务编号取消，避免迟到请求影响新任务".into());
         }
-        if super::identification::triple(&message)
-            && (transport.hello.metadata["friction_triple_supported"] != true
-                || transport.hello.metadata["trajectory_action_supported"] != true)
-        {
-            return reject_before_dispatch(&message, "三档摩擦往返需要新版 Bridge、JTC 动作回执和控制栈".into());
+        if op == "trajectory_command" && message.get("friction_joint").is_some() {
+            return reject_before_dispatch(&message,"旧摩擦轨迹入口已移除，请使用辨识服务".into());
         }
-        if super::identification::directional(&message) && transport.hello.metadata["friction_direction_supported"] != true {
-            return reject_before_dispatch(&message, "单侧摩擦往返需要新版 Bridge 和控制栈".into());
-        }
-        if super::identification::new_profile(&message) && transport.hello.metadata["gravity_profiles_supported"] != true {
-            return reject_before_dispatch(&message, "该重力任务需要配套 Bridge 和控制栈".into());
-        }
-        if super::identification::managed(&message) && transport.hello.metadata["managed_gravity_supported"] != true {
-            return reject_before_dispatch(&message, "受管重力辨识需要新版 Bridge 和控制栈".into());
-        }
-        if super::identification::needs_upgraded_stack(&message) && transport.hello.metadata["wide_identification_supported"] != true {
-            return reject_before_dispatch(&message, "大行程或超过 10 N·m 的重力任务需要新版 Bridge 和控制栈".into());
-        }
-        if op == "trajectory_command" && message.get("friction_joint").is_some()
-            && (transport.hello.metadata["friction_sweep_supported"] != true || transport.hello.metadata["trajectory_task_supported"] != true)
-        {
-            return reject_before_dispatch(&message, "请更新 ROS 2 控制栈和 Bridge，自动摩擦辨识不可用".into());
+        if matches!(op,"identification_server" | "identification_send_goal")
+            && (transport.hello.metadata["identification_action_version"]!=2 ||
+                transport.hello.metadata["runtime_gateway"]==true) {
+            return reject_before_dispatch(&message,"需要支持辨识服务 v2 的 Bridge 和控制栈".into());
         }
         if op == "trajectory_command" && transport.hello.metadata["trajectory_task_supported"] != true {
             return Err("请更新 Bridge，直接轨迹需要任务编号、租约和可核验的执行结果".into());
-        }
-        if op == "gravity_id_send_goal" &&
-            (transport.hello.metadata["gravity_table_supported"] != true || message["gravity_table_version"] != 2)
-        {
-            return reject_before_dispatch(&message, "重力辨识需要桌面净空检查 V2，请更新桌面、Bridge 和控制栈".into());
-        }
-        if op=="gravity_id_send_goal" && transport.hello.metadata["gravity_task_supported"]!=true {
-            return reject_before_dispatch(&message, "请更新 Bridge：重力辨识需要编号、租约与停止确认".into());
         }
         if matches!(
             op,
@@ -1704,12 +1666,12 @@ mod tests {
 
     #[test]
     fn identification_local_rejections_are_correlated_before_transport_only() {
-        let gravity = json!({"op":"gravity_id_send_goal", "command_id":"g"});
+        let gravity = json!({"op":"identification_send_goal", "command_id":"g"});
         let sweep = json!({"op":"trajectory_command", "command_id":"f", "friction_joint":"joint1"});
         let reply = reject_before_dispatch(&sweep,"busy".into()).unwrap();
         assert_eq!(reply.metadata["evidence"],"not_published");
         assert_not_submitted(reply,"trajectory_command","f");
-        assert_not_submitted(reject_before_dispatch(&gravity,"busy".into()).unwrap(),"gravity_id_send_goal","g");
+        assert_not_submitted(reject_before_dispatch(&gravity,"busy".into()).unwrap(),"identification_send_goal","g");
     }
 
     fn assert_not_submitted(reply: WireFrame, op: &str, command: &str) {
@@ -1720,68 +1682,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn automatic_gravity_requires_two_sided_clearance_support() {
-        for (hello, version) in [(false, 2), (true, 1), (true, 0)] {
+    async fn identification_requires_paired_bridge_and_registered_preview() {
+        for version in [json!(1),json!(0),json!("2"),Value::Null] {
             let (port, _events, seen, server) = fake_bridge_mode(true, true, true,
-                json!({"gravity_table_supported":hello,"managed_gravity_supported":true})).await;
+                json!({"identification_action_version":version})).await;
             let hub = Runtime::default();
             hub.connect_profile(port, offline_profile("fixture")).await.unwrap();
             seed_idle_activity(&hub).await;
             let (page, _) = hub.attach("page-gravity").unwrap();
-            let mut msg = json!({"op":"gravity_id_send_goal","command_id":"old","confirmation":"ARMED"});
-            if version > 0 { msg["gravity_table_version"] = json!(version); }
-            let reply = hub.request("page-gravity", &page, "test", msg, Duration::from_secs(2)).await.unwrap();
-            assert_not_submitted(reply, "gravity_id_send_goal", "old");
-            assert!(!seen.lock().unwrap().iter().any(|m| m["op"] == "gravity_id_send_goal"));
-            assert_eq!(hub.require_identification_modes("gravity-id").is_ok(), hello);
-            assert!(hub.require_identification_modes("friction-id").is_ok());
+            for kind in ["gravity","friction"] {
+                let msg=super::super::identification::fixture(kind,"old");
+                let reply = hub.request("page-gravity", &page, "test", msg, Duration::from_secs(2)).await.unwrap();
+                assert_not_submitted(reply, "identification_send_goal", "old");
+                assert!(hub.request("page-gravity",&page,"service",
+                    json!({"op":"identification_server","kind":kind,"operation":"start_server"}),
+                    Duration::from_secs(2)).await.is_err());
+            }
+            assert!(!seen.lock().unwrap().iter().any(|m| m["op"] == "identification_send_goal" || m["op"]=="identification_server"));
             hub.close();
             server.abort();
         }
-    }
-
-    #[tokio::test]
-    async fn identification_never_sends_an_upgraded_request_to_a_legacy_bridge() {
-        let (port, _events, seen, server) = fake_bridge_with_trajectory(true).await;
-        let hub = Runtime::default();
-        hub.connect_profile(port, offline_profile("fixture")).await.unwrap();
-        seed_idle_activity(&hub).await;
-        let (page, _) = hub.attach("page-gravity").unwrap();
-        for msg in [
-            json!({"op":"trajectory_command","command_id":"side","confirmation":"ARMED",
-                "friction_direction":"negative","friction_start_urad":-10000,"friction_joint":"joint2"}),
-            json!({"op":"trajectory_command","command_id":"sweep","confirmation":"ARMED",
-                "range_confirmation":"URDF_90","range_preview":"-1000000:1000000","friction_joint":"joint1"}),
-            json!({"op":"gravity_id_send_goal","command_id":"wide","confirmation":"ARMED","mode":0,
-                "joint_mask":30,"write_yaml":false,"hot_reload":false,"max_velocity_rad_s":0.15,
-                "range_confirmation":"URDF_90","range_preview":"-1:1,-2:0,-3:5,-4:6,-5:7,-6:9"}),
-            json!({"op":"gravity_id_send_goal","command_id":"managed","mode":0,"confirmation":"ARMED",
-                "gravity_route":"managed_mit_v1","managed_start_urad":"-11023,2,3,4,5,6","joint_mask":30,"lock_gripper":true,
-                "capture_window_s":0.2,"settle_time_s":0.3,"command_timeout_ms":100,
-                "max_velocity_rad_s":0.15,"max_effort_nm":10,"hot_reload":false,"write_yaml":false}),
-            json!({"op":"gravity_id_send_goal","command_id":"effort","confirmation":"ARMED","max_effort_nm":28}),
-        ] {
-            let reply = hub.request("page-gravity", &page, "test", msg.clone(), Duration::from_secs(2)).await.unwrap();
-            assert!(reply.metadata["message"].as_str().unwrap().contains("新版 Bridge"));
-            assert_not_submitted(reply, msg["op"].as_str().unwrap(), msg["command_id"].as_str().unwrap());
-            if msg["command_id"] == "managed" {
-                for (route, identity) in [("managed_mit_measured_v1", "42:2:43:0"),
-                                          ("managed_pos_vel_v1", "42:2:43:4")] {
-                    let mut upgrade = msg.clone();
-                    upgrade["command_id"] = json!(route);
-                    upgrade["gravity_route"] = json!(route);
-                    upgrade["gravity_drive_identity"] = json!(identity);
-                    let rejected = hub.request("page-gravity", &page, "test", upgrade, Duration::from_secs(2)).await.unwrap();
-                    assert!(rejected.metadata["message"].as_str().unwrap().contains("配套 Bridge"));
-                    assert_not_submitted(rejected, "gravity_id_send_goal", route);
-                }
-            }
-        }
-        assert!(hub.tasks.snapshot().is_none());
-        assert!(!seen.lock().unwrap().iter().any(|m|
-            matches!(m["op"].as_str(), Some("trajectory_command" | "gravity_id_send_goal"))));
-        hub.close();
-        server.abort();
     }
 
     #[tokio::test]
@@ -1929,7 +1849,7 @@ mod tests {
         server_b.await.unwrap();
         for seen in [seen_a, seen_b] {
             assert!(!seen.lock().unwrap().iter().any(|m| matches!(m["op"].as_str(),
-                Some("position_move" | "visual_pick_start" | "visual_pick_cancel" | "trajectory_command" | "gravity_id_start"))));
+                Some("position_move" | "visual_pick_start" | "visual_pick_cancel" | "trajectory_command" | "identification_start"))));
         }
     }
 
@@ -2133,7 +2053,7 @@ mod tests {
                         }
                         match message["op"].as_str().unwrap() {
                             "hello" => {
-                                let mut hello = json!({"op":"hello", "runtime_gateway":false, "topic_unsubscribe_supported":true, "motion_observation_supported":true, "gravity_task_supported":true, "gravity_table_supported":true, "trajectory_task_supported":trajectory, "joint4_task_supported":joint4, "visual_pick_cancel_id_supported":pick_cancel});
+                                let mut hello = json!({"op":"hello", "runtime_gateway":false, "topic_unsubscribe_supported":true, "motion_observation_supported":true, "identification_action_version":2, "trajectory_task_supported":trajectory, "joint4_task_supported":joint4, "visual_pick_cancel_id_supported":pick_cancel});
                                 hello.as_object_mut().unwrap().extend(extra_hello.as_object().unwrap().clone());
                                 hello
                             },
@@ -2148,7 +2068,7 @@ mod tests {
                             "subscribe" if message["topic"] == "/z_rejected" => json!({"op":"error", "message":"fixture subscription rejected", "request_id":message["request_id"]}),
                             "subscribe" => json!({"op":"subscribed", "topic":message["topic"], "request_id":message["request_id"]}),
                             "unsubscribe" => json!({"op":"unsubscribed", "topic":message["topic"], "request_id":message["request_id"]}),
-                            "position_move" | "position_group_start" | "gravity_id_send_goal" => json!({"op":format!("{}_ack", message["op"].as_str().unwrap()), "accepted":true, "command_id":message["command_id"], "request_id":message["request_id"]}),
+                            "position_move" | "position_group_start" | "identification_send_goal" => json!({"op":format!("{}_ack", message["op"].as_str().unwrap()), "accepted":true, "command_id":message["command_id"], "request_id":message["request_id"]}),
                             "joint4_start" => json!({"op":"joint4_start_ack","accepted":true,"success":true,"message":"holding","action":message["action"],"command_id":message["command_id"],"request_id":message["request_id"]}),
                             "joint4_capture" => json!({"op":"joint4_capture_ack","success":true,"message":"sample 1","operation_id":message["operation_id"],"command_id":message["command_id"],"request_id":message["request_id"]}),
                             "joint4_heartbeat" => json!({"op":"joint4_heartbeat_ack","renewed":true,"command_id":message["command_id"],"request_id":message["request_id"]}),
@@ -2164,8 +2084,8 @@ mod tests {
                             },
                             "motor_command_v2" => json!({"op":"motor_command_v2_ack","mode":message["mode"],"boot_id":message["boot_id"],"control_epoch":message["control_epoch"],"lease_id":message["lease_id"],"sequence":124,"request_id":message["request_id"]}),
                             "joint_command" => json!({"op":"joint_command_ack", "mode":message["mode"], "sequence":123, "request_id":message["request_id"]}),
-                            "gravity_id_heartbeat" => json!({"op":"gravity_id_heartbeat_ack","renewed":true,"command_id":message["command_id"],"request_id":message["request_id"]}),
-                            "gravity_id_cancel" => json!({"op":"gravity_id_cancel_ack","accepted":true,"command_id":message["command_id"],"request_id":message["request_id"]}),
+                            "identification_heartbeat" => json!({"op":"identification_heartbeat_ack","renewed":true,"command_id":message["command_id"],"request_id":message["request_id"]}),
+                            "identification_cancel" => json!({"op":"identification_cancel_ack","accepted":true,"command_id":message["command_id"],"request_id":message["request_id"]}),
                             "position_cancel" => json!({"op":"position_cancel_ack", "request_id":message["request_id"]}),
                             "position_motion_info" => json!({"op":"position_motion_info", "busy":false, "request_id":message["request_id"]}),
                             "position_motion_observe" => json!({"op":"position_motion_info", "busy":false, "motion_log_session":"fixture", "motion_log_cursor":0, "motion_logs":[], "request_id":message["request_id"]}),
@@ -2570,10 +2490,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn triple_friction_requires_explicit_support_and_jtc_action_results() {
+    async fn legacy_sweep_is_rejected_even_if_an_old_bridge_advertises_it() {
         for (feature, action) in [(Value::Null, true), (json!(false), true), (json!("true"), true),
                                   (json!(true), false), (json!(true), true)] {
-            let allowed = feature == true && action;
             let hello = json!({"friction_sweep_supported":true,"friction_direction_supported":true,
                 "friction_triple_supported":feature,"trajectory_action_supported":action});
             let (port, _events, seen, server) = fake_bridge_mode(true, false, false, hello).await;
@@ -2584,20 +2503,10 @@ mod tests {
             let msg = json!({"op":"trajectory_command","command_id":"triple","confirmation":"ARMED",
                 "friction_profile":"triple_both","friction_start_urad":0,"friction_joint":"joint1"});
             let ack = hub.request("page-gravity", &page, "test", msg, Duration::from_secs(3)).await.unwrap();
-            if !allowed {
-                assert_eq!(ack.metadata["evidence"], "not_published");
-                assert_not_submitted(ack, "trajectory_command", "triple");
-                assert!(hub.tasks.snapshot().is_none());
-            }
-            let requests = seen.lock().unwrap();
-            let sent: Vec<_> = requests.iter().filter(|m| m["op"] == "trajectory_command").collect();
-            assert_eq!(sent.len(), usize::from(allowed));
-            if allowed {
-                assert_eq!(sent[0]["result_protocol"], "jtc_action_v1");
-                assert_eq!(sent[0]["friction_profile"], "triple_both");
-                assert_eq!(sent[0]["friction_start_urad"], 0);
-            }
-            drop(requests);
+            assert_eq!(ack.metadata["evidence"], "not_published");
+            assert_not_submitted(ack, "trajectory_command", "triple");
+            assert!(hub.tasks.snapshot().is_none());
+            assert!(seen.lock().unwrap().iter().all(|m| m["op"] != "trajectory_command"));
             hub.close();
             server.abort();
         }
@@ -2640,6 +2549,14 @@ mod tests {
                 assert_eq!(ack.op(), "trajectory_command_ack");
                 let messages = seen.lock().unwrap();
                 let mut direct = messages.iter().filter(|m| m["op"] == "trajectory_command");
+                if label == "page-gravity" {
+                    assert!(direct.next().is_none());
+                    assert_eq!(ack.metadata["evidence"],"not_published");
+                    drop(messages);
+                    hub.close();
+                    server.abort();
+                    continue;
+                }
                 let sent = direct.next().unwrap();
                 assert!(direct.next().is_none());
                 if capability == Some(json!(true)) {
@@ -2698,14 +2615,15 @@ mod tests {
         let hub=Runtime::default();hub.connect_profile(port, offline_profile("fixture")).await.unwrap(); seed_idle_activity(&hub).await;
         let (gravity,_)=hub.attach("page-gravity").unwrap();
         let timeout=Duration::from_secs(2);
-        hub.request("page-gravity",&gravity,"task",json!({"op":"gravity_id_send_goal","command_id":"g","gravity_table_version":2}),timeout).await.unwrap();
+        hub.request("page-gravity",&gravity,"task",super::super::identification::fixture("gravity","g"),timeout).await.unwrap();
         assert!(hub.tasks.migration("page-gravity").is_err());
         hub.detach("page-gravity",&gravity).await.unwrap();
         tokio::time::timeout(timeout,async {
-            while !seen.lock().unwrap().iter().any(|m|m["op"]=="gravity_id_cancel" && m["command_id"]=="g"){tokio::task::yield_now().await;}
+            while !seen.lock().unwrap().iter().any(|m|m["op"]=="identification_cancel" && m["command_id"]=="g"){tokio::task::yield_now().await;}
         }).await.unwrap();
         assert!(hub.tasks.snapshot().is_some());
-        events.send(json!({"op":"gravity_id_result","command_id":"g","terminal":true,"task_phase":"canceled"})).unwrap();
+        events.send(json!({"op":"identification_result","command_id":"g","terminal":true,"task_phase":"canceled",
+            "success":false,"stop_verified":true,"bridge_stop_verified":true})).unwrap();
         tokio::time::timeout(timeout,async {while hub.tasks.snapshot().is_some(){tokio::task::yield_now().await;}}).await.unwrap();
         assert!(hub.tasks.migration("page-gravity").is_ok());
         hub.close();server.abort();
@@ -2717,7 +2635,7 @@ mod tests {
         for (kind,label,query,action) in [
             (Kind::Position,"page-motion","position_task_status",None),
             (Kind::Pick,"page-motion","visual_pick_observe",None),
-            (Kind::Gravity,"page-gravity","gravity_id_task_status",None),
+            (Kind::Identification,"page-gravity","identification_task_status",None),
             (Kind::Trajectory,"page-motion","trajectory_task_status",None),
             (Kind::Joint4,"page-calibration","joint4_task_status",Some("begin_pose")),
         ] {
@@ -2732,7 +2650,7 @@ mod tests {
             tokio::time::timeout(Duration::from_secs(2),async {
                 while !seen.lock().unwrap().iter().any(|m|m["op"]==query) {tokio::task::yield_now().await;}
             }).await.unwrap();
-            assert!(!seen.lock().unwrap().iter().any(|m|matches!(m["op"].as_str(),Some("position_move"|"position_group_start"|"visual_pick_start"|"gravity_id_send_goal"|"trajectory_command"|"joint4_start"|"joint4_capture"|"joint_command"|"position_motion_heartbeat"|"visual_pick_status"|"gravity_id_heartbeat"|"trajectory_heartbeat"|"joint4_heartbeat"))));
+            assert!(!seen.lock().unwrap().iter().any(|m|matches!(m["op"].as_str(),Some("position_move"|"position_group_start"|"visual_pick_start"|"identification_send_goal"|"trajectory_command"|"joint4_start"|"joint4_capture"|"joint_command"|"position_motion_heartbeat"|"visual_pick_status"|"identification_heartbeat"|"trajectory_heartbeat"|"joint4_heartbeat"))));
             if kind==Kind::Position {
                 tokio::time::timeout(Duration::from_secs(2),async {while hub.tasks.leased_terminal().is_none(){tokio::task::yield_now().await;}}).await.unwrap();
                 assert!(hub.tasks.migration(label).is_err());

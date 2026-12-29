@@ -25,42 +25,45 @@ class UpdateTests(unittest.TestCase):
         self.tasks = {"position_motion_observe": dict(busy=False, trajectory_drive=dict(hold_for_switch=False))}
         self.current = dict(pid=11, binary="old", device=["1", 2, 3], blocked=[], start="99")
 
-    def test_new_install_requires_three_speed_header_and_hello(self):
-        self.assertIn("friction_triple", j.FEATURES)
-        self.assertIn("managed_gravity", j.FEATURES)
-        self.assertIn("gravity_profiles", j.FEATURES)
-        self.assertIn("gravity_table", j.FEATURES)
+    def test_new_install_requires_v2_action_services_and_hello(self):
+        hello = dict(trajectory_action_supported=True, trajectory_task_supported=True)
+        self.assertEqual(j.identification_query(hello), "gravity_id_status")
+        self.assertNotEqual(j.advertised(hello), list(j.FEATURES))
+        hello["identification_action_version"] = 2
+        self.assertEqual(j.identification_query(hello), "identification_status")
+        self.assertEqual(j.advertised(hello), list(j.FEATURES))
         setup = self.root / "install/setup.bash"
         setup.parent.mkdir()
         setup.touch()
         headers = setup.parent / "microros_stm32h723_bridge/include/microros_stm32h723_bridge"
-        headers.mkdir(parents=True)
-        action = headers / "microros_stm32h723_bridge/action/gravity_identification.hpp"
-        action.parent.mkdir(parents=True)
-        action.touch()
-        (headers / "friction_sweep.hpp").write_text(
-            "#define REBOTARM_HAS_WIDE_IDENTIFICATION 1\n#define REBOTARM_HAS_DIRECTIONAL_FRICTION 1\n")
+        paths = ["microros_stm32h723_bridge/action/identification.hpp",
+                 "microros_stm32h723_bridge/srv/identification_control.hpp", "identification_manager.hpp",
+                 "gravity_regressor.hpp", "friction_regression.hpp", "gravity_profiles.hpp", "gravity_table.hpp",
+                 "gravity_table_geometry.hpp"]
+        for name in paths:
+            path = headers / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("TABLE_Z0_V2 b601-z-xy-j2-j6-v1")
         for part in j.PARTS:
             (self.root / part).mkdir(parents=True, exist_ok=True)
         lock = self.root / "lock"
         with patch.object(j, "SETUP", setup):
-            managed = headers / "managed_gravity.hpp"
-            managed.touch()
-            with self.assertRaisesRegex(RuntimeError, "控制栈缺少配套"):
-                j.begin(self.root / "slot", lock)
-            with (headers / "friction_sweep.hpp").open("a") as flags:
-                flags.write("#define REBOTARM_HAS_TRIPLE_FRICTION 1\n")
-            with self.assertRaisesRegex(RuntimeError, "控制栈缺少配套"):
-                j.begin(self.root / "slot", lock)
-            (headers / "gravity_profiles.hpp").touch()
-            with self.assertRaisesRegex(RuntimeError, "控制栈缺少配套"):
-                j.begin(self.root / "slot", lock)
-            (headers / "gravity_table.hpp").write_text("TABLE_Z0_V2")
-            (headers / "gravity_table_geometry.hpp").touch()
-            managed.unlink()
+            for name in paths:
+                (headers / name).unlink()
+                with self.assertRaisesRegex(RuntimeError, "控制栈缺少配套"):
+                    j.begin(self.root / "slot", lock)
+                (headers / name).write_text("TABLE_Z0_V2 b601-z-xy-j2-j6-v1")
+            (headers / "gravity_regressor.hpp").write_text("v0")
             with self.assertRaisesRegex(RuntimeError, "控制栈缺少配套"):
                 j.begin(self.root / "slot", lock)
         self.assertFalse(lock.exists())
+
+    def test_identification_blocks_updates(self):
+        for flag in ("identification_busy", "identification_locked", "gravity_table_hold"):
+            drive = self.tasks["position_motion_observe"]["trajectory_drive"]
+            drive[flag] = True
+            self.assertTrue(j.blockers(self.motor, self.tasks, 0))
+            del drive[flag]
 
     def test_guard_rejects_missing_fields_and_busy_or_enabled_devices(self):
         self.assertFalse(j.blockers(self.motor, self.tasks, 0))

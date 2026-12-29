@@ -45,14 +45,14 @@ For a default AI `subscribe_rgbd` request without detection, the desktop may sel
 Hello response:
 
 ```json
-{"op":"hello","bridge_version":"0.1.0","bridge_build_id":"dc9055f281f8","ros_distro":"humble","controllers_info_supported":true,"gravity_task_supported":true,"trajectory_task_supported":true,"trajectory_action_supported":true,"friction_sweep_supported":true,"friction_direction_supported":true,"friction_triple_supported":true,"wide_identification_supported":true}
+{"op":"hello","bridge_version":"0.1.0","bridge_build_id":"dc9055f281f8","ros_distro":"humble","controllers_info_supported":true,"identification_action_version":2,"trajectory_task_supported":true,"trajectory_action_supported":true}
 ```
 
 `bridge_version` comes from `bridge/easy_debug_bridge/package.xml`. `bridge_build_id` is a short content hash of the Bridge package sources (generated into `bridge_build_id.hpp` / `src/bridgeVersion.ts` by `npm run generate:bridge-build-id`). Older Bridges may omit `bridge_build_id`.
 
-- `gravity_task_supported` 表示支持按编号管理重力任务。
+- `identification_action_version:2` 表示配套的服务管理和重力、摩擦 Action 协议。0 或缺失时禁用自动辨识。不能通过旧请求降级执行。
 - `trajectory_task_supported` 表示支持直接轨迹任务。`trajectory_action_supported:true` 表示支持[以 JTC Action 结果为准的任务协议](#direct-jtc)。这些能力不保证当前控制器已激活或 Action 服务器在线。Runtime Gateway 模式下 `trajectory_action_supported` 为 `false`，禁止直接轨迹。
-- 自动摩擦往返需要 `trajectory_task_supported:true` 和 `friction_sweep_supported:true`。后者要求兼容模式、直接轨迹可用，且 Bridge 构建时找到控制栈的 `microros_stm32h723_bridge/friction_sweep.hpp`。两档单侧往返还需 `friction_direction_supported:true`。三档往返还需 `friction_triple_supported:true` 和 `trajectory_action_supported:true`，由配套轨迹头文件及运行模式决定。缺少这些能力时，桌面不会自行拼装轨迹。
+- 两项辨识均使用独立 `identification_*` 消息。Bridge 版本和控制栈的实时能力要分别核验。
 
 The native desktop waits up to eight seconds for the hello reply. Legacy Bridges can broadcast ordinary topics. A Bridge can also send motor telemetry and Joint4/gravity task events before handling hello. The desktop discards these unsolicited text events during the handshake. Other application frames, including request replies and errors, fail the handshake. Only frames received after hello enter the new session.
 
@@ -96,7 +96,7 @@ The native desktop waits up to eight seconds for the hello reply. Legacy Bridges
 }
 ```
 
-桌面辨识按关节名取前六个臂关节，使用同帧实测位置（rad）、速度（rad/s）和力矩（N·m）。缺失时间戳、零时间戳、重复关节名、数组长度不一致或臂关节值缺失、非有限时拒绝采样。源时间相同的帧忽略，时间倒退会打断采样。桌面按源时间约 50 Hz 封顶采样。接收龄超过 500 ms 的反馈视为过期。旧 Bridge 省略 `header` 时无法在线采样，需要更新 Bridge。离线复算不依赖此订阅。
+桌面只读采样按关节名取前六个臂关节，使用同帧实测位置（rad）、速度（rad/s）和力矩（N·m）。缺失时间戳、零时间戳、重复关节名、数组长度不一致或臂关节值缺失、非有限时拒绝采样。源时间相同的帧忽略，时间倒退会打断采样。桌面按源时间约 50 Hz 封顶采样。接收龄超过 500 ms 的反馈视为过期。旧 Bridge 省略 `header` 时无法在线采样，需要更新 Bridge。离线复算不依赖此订阅。
 
 ```json
 {"op":"resource","request_id":"uuid","uri":"package://robot_description/meshes/base.stl"}
@@ -201,42 +201,29 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 桌面端通过现有通用 `subscribe` 读取 active 控制器的 `control_msgs/msg/JointTrajectoryControllerState`（`~/controller_state`，旧版兼容 `~/state`），按其中的 `joint_names` 构造完整关节集合和顺序，不能直接复制可能含夹爪等额外关节的 JointState。下发前要求 JointState 与控制器反馈均在 1 秒内。`trajectory_command_ack` 的 `accepted:true` 仅确认 Bridge 已发送目标请求。JTC 仍可能拒绝该目标，执行结果以[原编号的终态](#direct-jtc)为准。
 
 
-### 辨识行程与能力
+### 辨识服务与预览
 
-兼容模式下，Bridge 具备重力 Action、直接轨迹和新版控制栈的行程生成器时，`hello.wide_identification_supported` 为真。该标记反映编译与运行模式，不代表当前 Action 服务器在线或控制器可用。旧版或缺失标记时，Desk 禁止大行程和高于 10 N·m 的重力任务。部署时先升级控制栈，再用相同 overlay 构建 Bridge 并重连。
-
-小行程省略以下两个字段。大行程必须在原有 `confirmation:"ARMED"` 之外同时提交两个顶层字段。
-
-- `range_confirmation:"URDF_90"` 表示单独核对了行程。
-- `range_preview` 为端点字符串，单轴摩擦一组，重力按 J1–J6 顺序六组。按 `floor(rad × 1000000 + 0.5)` 取整数微弧度，组内用冒号连接上下限，组间用逗号连接，不带空格、加号、前导零或负零。配套模型 J2 摩擦示例为 `"-2983000:-157000"`。六轴重力示例为 `"-1200000:1200000,-1600000:-157000,-1800000:-157000,-1000000:1000000,-1000000:1000000,-1500000:1500000"`。
-
-远端重算 URDF 两端各内收跨度的 5% 后与任务限位的交集，预览只参与比较。缺字段、起点不符合对应任务要求或预览不匹配时拒绝。摩擦测试轴和旧版独占重力的六轴起点必须在区间内。受管重力另允许从 HOME 附近进入。两类自动路径均不会自动绕障。重力任务独立核验 z=0 桌面净空。
-
-### 摩擦力辨识的单轴自动往返
-
-辨识页仅在原生桌面使用 `trajectory_command` 的受限变体。确认周围安全和运动范围后，每次只允许指定一个轴。示例包含 Rust 发往新版 Bridge 时补入的协议标记。
+需要原生会话和匹配的 v2 Bridge。Bridge 映射到 `/identification/{start_server,stop_server,get_status,preview}` 的 `microros_stm32h723_bridge/srv/IdentificationControl`。`kind` 为 `gravity` 或 `friction`。管理消息本身不提交轨迹。只允许 `preview` 带 `settings`。
 
 ```json
-{
-  "op":"trajectory_command",
-  "request_id":"request-uuid",
-  "command_id":"sweep-uuid",
-  "result_protocol":"jtc_action_v1",
-  "friction_joint":"joint2",
-  "confirmation":"ARMED"
-}
+{"op":"identification_server","request_id":"r1","kind":"gravity","operation":"start_server"}
+{"op":"identification_server","request_id":"r2","kind":"gravity","operation":"get_status"}
+{"op":"identification_server","request_id":"r3","kind":"gravity","operation":"preview","settings":{"drive":"MIT","profile":"standard","max_effort_nm":10,"timeout_ms":250,"pose_count":24,"joint_mask":30,"speed":0.15,"settle_s":1.5,"window_s":1,"relax_j13":false}}
+{"op":"identification_server","request_id":"r4","kind":"friction","operation":"preview","settings":{"drive":"MIT","profile":"triple","max_effort_nm":10,"timeout_ms":250,"axis":2}}
+{"op":"identification_server","request_id":"r5","kind":"gravity","operation":"stop_server"}
 ```
 
-- 必须指定 `joint1` 至 `joint6` 中的一个关节和 `confirmation:"ARMED"`。只允许上述字段和以下三组可选字段中的至多一组。原生 `page-gravity` 不能提交自定义轨迹、Topic 或速度，`page-motion` 仍走原有的完整轨迹请求。
-- 不带行程、方向或方案字段的小行程保留默认两档双侧语义，距两端各至少 0.13 rad。受管 MIT 驱动读回、六轴有限力矩、起始实测速度绝对值均 ≤0.02 rad/s 是所有自动往返的共同条件。
-- 两档单侧小行程必须同时带 `friction_direction`（字符串 `negative` 或 `positive`）与 `friction_start_urad`（确认时起点按 `floor(rad × 1000000 + 0.5)` 转换的安全整数）。例如 J2 起点 −0.01 rad，附加 `"friction_direction":"negative","friction_start_urad":-10000`。两端各内缩 0.01 rad，在此区间内必须恰好一个方向能移动 0.12 rad。Bridge 分别复核预览和最新原始实测的方向，偏差不得超过 0.003 rad，再从实测起点生成轨迹。缺字段、方向变化、两方向都可行或都不可行、起点不在区间内均拒绝。旧版不能接收单侧请求，禁止降级或自动重发。
-- 三档小行程必须同时带 `friction_profile` 和 `friction_start_urad`，起点编码与 0.003 rad 复核条件同上。不得另带 `friction_direction`、范围或速度字段。例如 J2 起点 −0.068475 rad、上限 0 时，附加 `"friction_profile":"triple_negative_offset","friction_start_urad":-68475`。Bridge 对确认起点和当前起点各自重新计算完整方案。任一不符即拒绝，不降级、不重试。
-  - `triple_both` 对应正负方向均可走 0.12 rad。先减小 0.12 rad，再以 0.08、0.14、0.20 rad/s 在两端各往返一次并回起点。33 点，约 20.9 秒。
-  - `triple_negative_offset` 和 `triple_positive_offset` 对应仅命名方向可走 0.12 rad，另一方向能走 0.04 rad。先向另一方向移动 0.04 rad，再与长端之间以 0.06、0.09、0.16 rad/s 各往返两次，最后回起点。进出段 0.05 rad/s，57 点，约 33.7 秒。
-  - `triple_negative` 和 `triple_positive` 对应仅命名方向可走 0.12 rad，另一方向不足 0.04 rad。从起点向命名方向以 0.06、0.11、0.16 rad/s 各往返两次。49 点，约 24.3 秒。三类方案均在硬限内保留 0.01 rad。
-- 大行程使用 `range_confirmation` 和 `range_preview`，不能与单侧或三档字段混用。URDF 中间 90% 再与两端各留 0.01 rad 的区间取交集，有效跨度至少 0.24 rad。受管驱动、控制器状态、反馈及模型持续受监测。丢失准入条件会请求停止。
-- Jetson 从六轴实测位置生成完整样条，通过已激活的机械臂 JTC 的 `/arm_trajectory_controller/follow_joint_trajectory` 执行。其余五轴保持经起点检查的目标，原始测量最多容许 0.01 rad 越界并钳到硬限内，控制器插值种子与所有轨迹点仍严格限位。默认两档双侧小行程下选中轴先到起点减 0.12 rad，再依次以 0.08 和 0.16 rad/s 在起点 ±0.12 rad 之间正反往返，最后回到起点。含 0.5 秒起始段、0.4 秒加减速段和每段后 0.3 秒停留，计划时长约 16.7 秒。两档单侧小行程仅向确认方向偏移 0.12 rad 再返回，每档各往返两次，计划时长 15.1 秒。大行程先到有效低端，再以相同两档速度各往返整个有效区间一次，最后回到实测起点。各轨迹点的时间就近舍入到整数纳秒。沿用直接 JTC 的订阅者、限位和连续样条校验，不做避障规划。
-- `trajectory_command_ack`、`trajectory_task_state`、取消、租约及断线恢复沿用下文直接 JTC 任务协议。桌面收到匹配的 `succeeded/jtc_succeeded` 后才采用未中断的自动往返样本，两档仍兼容旧版 Bridge 的 `succeeded/target_observed`，三档只采纳 JTC 成功回执。终态只证明轨迹任务结果，样本仍需通过正反向配对及拟合质量检查。反馈采集沿用 JointState，Bridge 不接收桌面传入的补偿参数。
+每行是独立示例。预览前要先启动对应服务。返回同名 `op`、`request_id`、`kind`、`operation`、`bridge_busy` 和 `state`。非预览时 `state` 含 `version=2`、`gravity/friction`（`off / ready / stopping`）、`owner`、`command_id`、`locked`、`ready`、`manager_pid`、`boot_id`、`control_epoch`、`drive` 和该服务的 `last`。`ready` 指当前驱动反馈条件，服务状态独立。停止服务使该预览失效，活动任务先取消再排空。
+
+| 设置 | 范围 |
+| --- | --- |
+| 公共 | `profile=standard / wide`，`max_effort_nm` 为 0.001–28，`timeout_ms` 为 1–250。`drive` 必须匹配普通七轴轨迹 |
+| 重力 | `drive=MIT / POS_VEL`，`pose_count=12 / 24`，`joint_mask` 为 J2–J6 的非空位集（默认 30）。`speed` 为 0.001–0.15 rad/s，`settle_s` 为 0.01–60，`window_s` 为 0.1–60。布尔 `relax_j13` 仅 MIT 小行程允许为真 |
+| 摩擦 | `drive=MIT`，`axis` 为 1–6 的单个整数。另支持小行程 `profile=triple` |
+
+预览返回的 `state` 含 `kind / drive / settings`、`preview_id`、`valid_for_s`、`model_id`、`scene`、`session`、`start`、`gripper_m`、`pose_count`、`segments`、`duration_s`、`peak_effort_nm`、`clearance_mm`。`session` 绑定 `manager_pid / boot_id / source_id / control_epoch / lease_id`。各段 `index` 从 1 开始，包含六轴 `target`、时间、峰值和净空。摩擦还含 `limits / speeds`，重力整组还含 `rank / condition / worst_fold_condition`。预览的 `gravity_source` 指示采集期间使用的重力前馈，POS_VEL 为 `none`，MIT 重力任务为 `urdf`，MIT 摩擦任务允许 `urdf` 或 `regressor`。仅 `regressor` 同时返回 `gravity_beta[10]`，报告与本次预览必须一致。
+
+`scene=move_group` 表示在线场景，`local_moveit` 表示本地静态场景。两者都检查 MoveIt 场景和工作台路径。最小预检净空为 80 mm，实测和参考的实时保护底线为 60 mm。管理器为预览生成 32 位小写十六进制编号。Bridge 将编号绑定到当前连接和驱动身份，单次有效，最多 120 秒。不允许客户端提交任意姿态或轨迹点。
 
 ### Controller 列表与查询状态
 
@@ -259,85 +246,18 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 - `refresh:true` 为强制核验：只能由本请求进入之后才发起的 ROS 查询完成，不能用旧缓存或预先在途的响应证明刷新成功。多个等待者合并后续请求；既有请求先结束或超时，再进行新查询，显式强制查询可跳过成功后的轮询间隔，失败退避仍有效。每个等待者最长 5 秒，全局最多 64 个、每连接最多 8 个；断开清理该连接等待者。
 - 桌面每秒读取缓存；手动刷新和 Controller 切换前后使用强制核验。切换后先排空操作期间发起的界面查询，再请求新的核验，避免用切换前的状态确认结果。Controller 类型、active/interface、硬件、时钟、反馈及运动门禁继续独立校验。
 
-### GravityIdentification
+### 提交与取消辨识任务
 
-`hello.gravity_task_supported` 表示支持既有重力任务生命周期。`hello.managed_gravity_supported:true` 另外要求兼容模式、配套 Action 和 `managed_gravity.hpp`、大行程与直接轨迹支持、Controller 查询能力和标准 `/stm32` 话题。它描述构建能力。运行中的控制器组合由 `controllers_info` 和 `position_motion_observe.trajectory_drive` 独立核验。自动执行仅在原生桌面开放，依赖原生会话续租。
-
-`hello.gravity_profiles_supported:true` 还要求编译所用 overlay 包含 `gravity_profiles.hpp`。运行时的 `trajectory_drive.identification` 可为 `none`、`gravity`、`gravity_pos_vel` 或 `friction`。具备 `gravity_profiles_version=1` 的七轴受管重力预设可附带 `trajectory_drive.gravity_drive_identity`。该身份用于绑定会话，锁存后仍可出现，不能单独作为放行凭据。该字符串为 `boot_id:control_epoch:source_id:lease_id`，依次为十进制 uint64、uint32、uint64、uint32，不能在 JS 中将两个 64 位值转成浮点数。前三项为正，MIT 的租约为 0，POS_VEL 必须为正。
-
-#### 桌面净空版本
-
-- 编译时具备 Gravity Action 和 `gravity_table.hpp` 且未处于 Runtime 模式的 Bridge 可以声明 `hello.gravity_table_supported:true`。原生端和 Bridge 对全部自动重力启动请求要求 `gravity_table_version:2`，这是独立于驱动模式和拟合协议的路径版本。客户端不能下发自定义姿态。查询、取消、停机不因缺少此启动标记被拦截。
-- `trajectory_drive.gravity_table_version` 为 2 或未核验时的 0。`gravity_table_hold` 表示受管驱动净空保持已锁存。新受管目标要求版本 2、未锁存、身份和全部原有准入条件满足。任一姿态的检查点高度低于 80 mm 拒绝预检，实测或参考低于 60 mm 触发受管保持。锁存后不能恢复运动或续租。POS_VEL 保持仍上报 TRACK，只有同一七轴会话、控制器、新鲜固件反馈、保持标志和静止证据均满足时，才允许确认本次任务停止。
-- 运动学预览采用 `TABLE_Z0_V2`，桌面是 `base_link` 下 z=0。配套版本、模型与几何限制见[操作说明](./gravity-identification#桌面净空)。
-
-#### 受管重力辨识
-
-受管会话的桌面请求示例如下。起点只用于一致性复核。每次启动均需重新进行安全确认。更改参数、切换页面或失去连接后撤销确认。
+确认现场和预览后，原生会话提交独立 `command_id`。下列编号仅为格式示例。正式请求必须使用本次预览得到的编号。
 
 ```json
-{
-  "op": "gravity_id_send_goal",
-  "gravity_table_version": 2,
-  "gravity_route": "managed_mit_v1",
-  "managed_start_urad": "0,-700000,-800000,0,0,0",
-  "command_id": "goal-uuid",
-  "request_id": "request-uuid",
-  "confirmation": "ARMED",
-  "joint_mask": 30,
-  "mode": 0,
-  "pose_set_id": [],
-  "settle_time_s": 1.5,
-  "capture_window_s": 1.0,
-  "write_yaml": false,
-  "hot_reload": false,
-  "output_yaml_path": "",
-  "max_effort_nm": 10.0,
-  "max_velocity_rad_s": 0.15,
-  "command_timeout_ms": 100,
-  "lock_gripper": true
-}
+{"op":"identification_send_goal","request_id":"r6","kind":"gravity","command_id":"job-01","preview_id":"1234567890abcdef1234567890abcdef","confirmation":"ARMED"}
+{"op":"identification_cancel","request_id":"r7","command_id":"job-01"}
+{"op":"identification_task_status","request_id":"r8","command_id":"job-01"}
+{"op":"identification_status","request_id":"r9"}
 ```
 
-- `gravity_route` 和 `managed_start_urad` 必须同时出现。`managed_start_urad` 是按 J1–J6 排列的 6 个十进制 int32 微弧度值，用逗号分隔，禁止空格、前导零、加号或负零。任一轴起点变化超过 0.003 rad 须重新确认。`mode=0`、`joint_mask=1..63`，禁止自定义姿态。锁定夹爪，禁止写 YAML 和热加载，路径为空。只有拟合轴受到掩码筛选，六轴均可运动。
-- 受管速度 0.001–0.15 rad/s，静稳时间大于 0 且至多 60 s，单姿采样 0.1–60 s，至少 5 个独立样本。`max_effort_nm` 大于 0 且至多 28 N·m。MIT 逐轴约束前馈，POS_VEL 只检查模型，不通过命令限制电机力矩。`command_timeout_ms` 为正数，受管控制器核验关节反馈年龄时最多取 250 ms。大行程还需 `range_confirmation:"URDF_90"` 和六组 `range_preview`。
-- 受管大行程的 `range_preview` 仍只描述 12 姿采样区间。区间外起步仅限六轴均距配套 HOME `[0, -0.01, -0.01, 0, 0, 0]` 不超过 0.1 rad，且 HOME 和实测起点均在 URDF 硬限内。`managed_start_urad` 仍传确认时的实测起点。控制器按最新实测位置生成首段，各轴进入即收回该轴的起步余量。无需新增字段，旧控制器会拒绝区间外起步，禁止自动降级。
-- Bridge 核验七轴实际驱动、专用控制器和接口、运动命令与失能订阅者，向 `/gravity_identification_controller/identify` 转发原有 Action 类型。`pose_set_id` 共三项。第一项见下表，第二项始终为 `managed_start_urad`，第三项必须是 `TABLE_Z0_V2`。目标由控制栈生成，服务缺失或能力不符时拒绝，禁止回退到旧节点。
-
-| WebSocket `gravity_route` | `identification` | ROS `mode` | `pose_set_id` 第一项 |
-|---|---|---|---|
-| `managed_mit_v1` | `gravity` | 4 或 5 | 小行程 `STANDARD_12_V2`，大行程 `range_preview` |
-| `managed_mit_measured_v1` | `gravity` | 6 | 仅小行程 `STANDARD_12_J13_V2` |
-| `managed_pos_vel_v1` | `gravity_pos_vel` | 7 或 8 | 小行程 `STANDARD_12_V2`，大行程 `range_preview` |
-
-原 MIT 路径禁止附加 `gravity_drive_identity`。后两种必须原样传回已确认的该字段，要求新能力、身份新鲜且匹配。除六轴位置与速度的 12 个接口和夹爪位置与速度的 2 个接口外，MIT 辨识控制器还应占用六轴 effort。POS_VEL 的专用采集器不占用任何命令接口，要求协议 4、四项七轴掩码、全部实际模式、TRACK、有效控制源和租约、操作成功及非零已接纳序号，换姿速度不得超过 `motor_speed_limit`。
-
-- 模式 6 要求节点基础门限为 0.030 rad，仅将 J1、J3 允许的偏差改为 0.055 rad。采样阶段与终态的 `message` 对超出常规误差的窗口逐行标记，例如「第 1 姿 J1、J3 超过 0.030 rad，待复核」。新 Bridge 在 Action 结果中附带 `gravity_profile`（ROS 模式编号）。成功报告可选 `gravity_run`，含 `profile`、`drive`、`range`（`standard` 或 `wide`）、`tolerance_ceiling_by_joint_rad`、`review`（从 1 开始的 `pose` 与 `joints`）和 `rmse_total_nm`。由远端结果生成，不从表单猜测。
-- ROS 接受目标后，Bridge 在 50 ms 定时器内向 `/gravity_identification_controller/lease` 发布含 Goal UUID 和当前时间戳的 `action_msgs/msg/GoalInfo`。首个有效租约须在 3 s 内到达，此后超过 1 s 未续约会中止。取消或原连接租约过期停止续约。Controller 仅取消本任务对应的 JTC 目标，等待其终态，取消后 2 s 未确认时请求锁存保持。
-- 反馈及结果沿用下文格式。`HOLD_SETTLE`（阶段 4）期间，若实测姿态尚未达到采样容差，控制器可在 JTC 成功后等待最多 5 秒。`message` 按行报告姿态与各超差轴的目标、实测和偏差。超时的终态 `message` 保留明细。桌面只显示当前任务的等待信息，只有阶段 5 的反馈可用于显示最近一次采样力矩。成功仅表示完成拟合与停稳核验，`yaml_path` 为空，不代表参数已生效。
-
-#### 旧版独占重力辨识
-
-旧版请求省略 `gravity_route`、`managed_start_urad` 和 `gravity_drive_identity`，只允许走 `/StartGravityID`。不得与受管会话并用。按[重力任务操作说明](./gravity-identification)启动 `state_only:=true` 和独立 Action，核对整组指令通道独占。
-
-- 大行程另需上述两个行程字段，显式指定 `mode=0`、非零的六位拟合掩码、`max_velocity_rad_s`（0.001–0.15）、`write_yaml` 与 `hot_reload`。禁止 WebSocket 传非空姿态集。Bridge 对通过检查的独占请求统一使用外层 ROS Action `mode=9`。大行程为 `pose_set_id=["TABLE_Z0_V2","2","URDF_90",range_preview]`。控制栈保留原重力软限位，预检全程桌面净空与力矩。
-- 小行程为 `pose_set_id=["TABLE_Z0_V2","0"]`。前馈上限超过 10 N·m 时改用 `["TABLE_Z0_V2","3"]`。旧节点会拒绝外层模式 9，新节点拒绝旧外层模式和不匹配的姿态集。WebSocket 不能指定这些 ROS 模式。
-- WebSocket 只支持 `mode=0`（FULL_ARM），拒绝 `mode=1`（PAYLOAD）。默认 12 个姿态，遇到低净空路径会拒绝，不能自动绕障。`joint_mask` **仅选拟合轴，全部六轴都可能运动**。默认选 J2–J5（`0x1E`）。常用模型的 J1、J6 重力变化通常不足。Desk 禁止空选。小行程旧客户端省略掩码或传零时 Bridge 仍按 `0x3F` 处理。
-- 配套节点在运动前根据模型核验所选轴的可观测性。要求三路新鲜的 JointState、HardwareStatus 和 MotorControlStatus，六轴静稳、七轴 MIT 均已核验、无 V2 所有者和租约，命令有订阅者。起始时 HardwareStatus 与 MotorControlStatus 必须同为 DISABLE，最后接纳序号一致且非零，驱动回读须为 `disabled_verified=true` 且 `enabled_joint_mask=0`。节点接续已接纳序号，首个 HOLD 经回读确认后才进入 TRACK。掩码和 V2 通道不能同时控制。若启用 `lock_gripper`，配套节点保持启动时的夹爪原始位置。关闭该项只将夹爪控制字段清零，七轴命令仍可能使能夹爪。旧版节点可能给出 0 rad 目标。
-- Desk 提交的数值必须为有限正数，静稳与单姿态采样时长各不超过 60 秒，前馈上限默认 10 N·m、最大 28 N·m，超过 10 的输入须在转换为 ROS float32 后仍高于 10（J1–J3 编码 28，J4–J6 编码 10）。实际前馈还受节点配置及 MIT 命令上限 24.3 / 6.3 N·m 约束，换姿速度不低于 0.001 rad/s。静置采样仍用 TRACK、零目标速度与重力前馈。`command_timeout_ms` 只传给主机端，不能改写固件约 100 ms 的保护 HOLD 和约 500 ms 的故障 11 超时。
-- `write_yaml` 与 `hot_reload` 独立，默认均关闭。启用写入会覆盖 Jetson 同名文件，空路径按节点默认路径处理。YAML 覆盖六轴，未拟合轴为先验值。配套节点的热加载仅请求更新已拟合轴。需要已配置的 `gravity_compensation_controller` 支持 `expected_gravity_params`、原子写入及读回核验。独占运行时若没有可用控制器，后续可导出报告再用 CLI 应用。结果 `success:true` 仍可能伴随 `message` 含 `hot_reload deferred`，此时不能推断运行时更新成功。
-
-Cancel：
-
-```json
-{"op":"gravity_id_cancel","request_id":"uuid","command_id":"goal-uuid"}
-```
-
-可选状态查询：
-
-```json
-{"op":"gravity_id_status","request_id":"uuid"}
-```
+Bridge 使用 `/identification/gravity/identify` 或 `/identification/friction/identify` 的 `action/Identification`。`identification_send_goal_ack` 带 `accepted` 和原命令编号。受理状态未知时发送 `identification_pending`，维持占用并请求取消。`identification_cancel_ack.accepted` 仅表示受理取消。查询返回 `known / busy / terminal / status / command_id / result`。只读状态查询不续租。
 
 ## Responses and events
 
@@ -443,79 +363,24 @@ Trajectory command acknowledgement:
 {"op":"trajectory_command_ack","request_id":"uuid","command_id":"trajectory-uuid","accepted":true}
 ```
 
-辨识任务的本地准入失败由原生层返回，例如缺少能力、运动冲突或出队时发送许可已失效。必须核验 `op` 和 `command_id`。重力受理需要 `accepted:true`。摩擦往返在发送前被拦截时还带有 `evidence:"not_published"`。超时、错号和未知发送结果不能按本地拒绝处理。
+### 辨识反馈与结果
 
-```json
-{"op":"gravity_id_send_goal_ack","command_id":"goal-uuid","accepted":false,"message":"本次运动未下发，桌面端拦截原因：已有运动任务"}
-```
-
-```json
-{"op":"trajectory_command_ack","command_id":"sweep-uuid","accepted":false,"evidence":"not_published","message":"本次运动未下发，桌面端拦截原因：缺少自动往返能力"}
-```
-
-Gravity ID feedback（Bridge → Desk，节流 ≤10 Hz）：
-
-```json
-{
-  "op": "gravity_id_feedback",
-  "command_id": "goal-uuid",
-  "phase": 5,
-  "pose_index": 3,
-  "pose_count": 12,
-  "active_joint_mask": 30,
-  "residual_nm": [0.1, 0.2, 0.05, 0.3, 0.0, 0.0],
-  "measured_effort_nm": [0.1, 1.2, 0.55, 0.4, 0.0, 0.0],
-  "model_effort_nm": [0.0, 1.0, 0.5, 0.1, 0.0, 0.0],
-  "rmse_running": 0.0,
-  "fault_code": 0,
-  "message": "capturing"
-}
-```
-
-换姿、静稳和采样阶段的 `pose_index` 从 0 起，界面将上例显示为第 4 个姿态。只有采样阶段（`phase=5`）的有效测量帧更新最近一次力矩。其他阶段的零占位数组不代表测量值。`active_joint_mask` 对应 Action 拟合关节，与固件 HardwareStatus 的七轴硬件掩码分开。
-
-Gravity ID result：
-
-```json
-{
-  "op": "gravity_id_result",
-  "command_id": "goal-uuid",
-  "terminal": true,
-  "task_phase": "succeeded",
-  "success": true,
-  "fault_code": 0,
-  "gravity_scales": [1,1,1,1,1,1],
-  "torque_biases_nm": [0,0,0,0,0,0],
-  "rmse_per_joint": [0,0.01,0.01,0.01,0.01,0],
-  "rmse_total": 0.01,
-  "yaml_path": "",
-  "message": "ok"
-}
-```
-
-Gravity ID status（推送或应答）：
-
-```json
-{"op":"gravity_id_status","command_id":"goal-uuid","status":"awaiting_stop","terminal":false,"busy":true}
-```
+- `identification_feedback` 带 `command_id / kind / state`。`state` 使用 `goal_uuid`、会话与单调增加的 `sequence` 过滤迟到消息。`stage`、`message`、`elapsed_s` 和从 0 开始的 `pose_index` 描述进度。`target / position / reference / velocity`、`measured_effort_nm / model_effort_nm / residual_nm` 为六轴数组。另含 `raw_frames / selected_frames / rejected_frames / valid_frames`、`source_ns`、`quiet_s` 和 `clearance_mm`。摩擦另显示 `axis / band / target_speed / pairs`。
+- 重力阶段包括 `PRECHECK → PLANNING → MOVING → WAIT_ARRIVAL → SETTLING → CAPTURING → CHECK_SAMPLE`，逐姿重复，再进入 `BUILD_REGRESSOR / FITTING / VALIDATING`。摩擦显示 `TRANSITION / FORWARD / REVERSE / PAIRING`。中止是 `ABORTING`（`phase=8`）。正常完成、取消或中止都要核验停稳，使用 `VERIFY_STOP`（`phase=11`）。阶段消息不表示已获终态。
+- `identification_status` 的 `status=awaiting_stop` 表示 ROS 目标已有结果，Bridge 正在检查新的反馈。`identification_result` 包含 `terminal:true`、`command_id`、`task_phase`、`success`、`stop_verified`、`bridge_stop_verified`、`message`。正常回执另含 `kind / fault_code / report`。明确受理前拒绝可用 `rejected:true` 结束。未知状态、缺失证据或编号不一致不放行。
+- 管理器的 `last` 可供服务停止后查询。没有 Bridge 独立停稳证明的历史记录仅供复核，不能单独用来恢复运动权限。报告 `applicable` 与任务成功是不同条件。
 
 ### 本地样本、报告和参数应用
 
-导出的 `rebotarm.samples.v1` JSON 包含 `joints`（按 joint1…joint6 排列）与 `samples`（只读或小行程采集最多 8,000 帧，大行程往返和样本导入最多 20,000 帧）。每帧有严格递增的 `timeS`、六项数组 `position/velocity/effort`，静态重力拟合另需六项模型力矩 `gravity`。同一数据集须全部提供或全部省略该字段。所有数值必须有限，样本文件上限 16 MiB。原生样本保存使用 `save_identification_samples`，只允许主窗口或辨识页写绝对路径的 `.json` 文件。普通诊断快照保持原限制。
+`rebotarm.samples.v1` JSON 包含按 joint1–joint6 排列的 `joints` 和 `samples`。只读采样上限 8,000 帧，导入上限 20,000 帧和 16 MiB。每帧有递增的有限秒数 `timeS` 及六项数组 `position / velocity / effort`。重力基线另需六项模型力矩 `gravity`，同一数据集需全部提供或全部省略。原生保存入口为 `save_identification_samples`。自动任务原始记录另存于 Jetson 的 JSONL 文件。
 
-三档样本与对应报告附加顶层 `"friction_sweep":{"joint":"joint2","profile":"triple_negative_offset","start_urad":-68475}`。轴号为 joint1 至 joint6，方案名及整数起点同上。三档样本不得混用重力模型。该字段只用于本地分析和记录，不构成动作请求或运动授权。未带此字段的样本继续按原算法复算。
+旧三档样本可附加顶层 `"friction_sweep":{"joint":"joint2","profile":"triple_negative_offset","start_urad":-68475}`。轴号为 joint1 至 joint6，`start_urad` 是以微弧度表示的安全整数。旧方案名只接受 `triple_both`、`triple_negative`、`triple_positive`、`triple_negative_offset` 或 `triple_positive_offset`。三档样本不得混用重力模型。该字段只用于本地分析和记录，不构成动作请求或运动授权。未带此字段的样本继续按原算法复算。
 
 三档按源时间相对首帧的秒数分段。令 Δ 为记录时长减计划时长，每个测量阶段仅取计划起点加 max(Δ, 0) + 0.04 秒至计划终点加 min(Δ, 0) − 0.04 秒的交集。缺时超过 0.2 秒或任一交集为空时拒绝分档。进出段和不同阶段之间不配对。逐档按实际匀速段配对，不足 3 对时只在该档复核时间窗。筛除异常值前后都要求至少两档各 3 对且实测速率中位数相差至少 0.05 rad/s，同时保留原有整体速度跨度检查。
 
-参数报告使用 `schema:"rebotarm.identification.v1"`、`kind:"gravity"|"friction"`、`source:"live"|"import"|"example"`。六行 `joints` 按臂关节顺序携带 `name/count/rejected/span`。未拟合轴给出 `error`。摩擦的 `count` 统计保留的正反向配对，`rejected` 为未用作配对力矩的帧数。时间窗验速的辅助帧不会增加配对数，分阶段计数和黏性复核提示只在桌面展示。有效行包含 `rmse_nm` 及重力的 `scale/bias_nm` 或摩擦的 `coulomb_nm/viscous_nm_s_rad`。自动重力报告的 `count` 为反馈中的姿态总数，无法从 Action 获取的统计量填 `null`。
+自动任务的 `rebotarm.identification.v2` 报告保留 `kind / source / command_id / model_id / trace_id / trace_complete / preview / outcome / stop_verified / applicable`、净空与帧统计。成功重力报告含 `basis / beta[10] / windows / review_poses / rank / condition / worst_fold_condition`、基线与训练和验证误差。摩擦报告含被测轴、分档计数及六行 `joints`，未测轴不可用于应用。失败或取消允许只保留诊断数据。
 
-除自动重力任务明确勾选热加载外，应用参数需要在 Jetson 调用控制栈 CLI。以下命令只预览所选轴。
-
-```bash
-ros2 run microros_stm32h723_bridge apply_identification.py --report gravity-action.json --joints joint2 joint3
-```
-
-只有 `live` 报告允许显式应用。完成现场安全核验后，CLI 需同时传入 `--apply --confirm ARMED`，按所选轴提交原子参数更新并检查读回。没有新增 WebSocket 参数写入操作，导入、查看及导出报告都不会触发更新。
+控制栈的 `apply_identification.py` 默认离线预览。在线应用须显式确认，核验模型、完整性与数据质量。重力一次选择六轴，摩擦仅应用被测轴。只读诊断、旧结果和示例不得应用。见[复核与应用](./gravity-identification#原始数据、报告与复算)。
 
 ## 发送队列与只读统计
 
@@ -868,7 +733,7 @@ These APIs provide session transport. Native page ownership and migration use th
 
 ### 原生任务状态（多窗口开发分支）
 
-`native_task_snapshot` 由已授权的主/功能 WebView 调用，返回 `null` 或 `{id, epoch, window, command_id, kind, phase, message}`；`kind` 为 `position | pick | motor | gravity | controller | arm_mode | trajectory | joint4`，`phase` 为 `submitting | running | stopping | uncertain`。`native-tasks-changed` 通知只触发合并读取该快照，不新建远端轮询。该状态属于桌面 IPC，不改写 Bridge 运动请求或机器人安全确认。
+`native_task_snapshot` 由已授权的主/功能 WebView 调用，返回 `null` 或 `{id, epoch, window, command_id, kind, phase, message}`；`kind` 为 `position | pick | motor | identification | controller | arm_mode | trajectory | joint4`，`phase` 为 `submitting | running | stopping | uncertain`。`native-tasks-changed` 通知只触发合并读取该快照，不新建远端轮询。该状态属于桌面 IPC，不改写 Bridge 运动请求或机器人安全确认。
 
 原生层在 Position/动作组/Pick 请求下发前登记实际调用 WebView、incarnation 和连接代次。尚未受理也占用任务；其他窗口不能并发提交执行指令。任务所属页面迁移与提交采用同一原子互斥；取消和 DISABLE 保持可用。发送前已明确失败的请求可释放占用；下发后的超时只请求取消，不重发运动。取消 ACK 不等于停止；仅同一任务的成功、失败或取消终态释放占用，`stop_failed` 保留。
 
@@ -887,9 +752,9 @@ Motor 的 DISABLE ACK 仅证明已发布。释放任务还需同一连接身份�
 
 #### 提交与准入
 
-`trajectory_command` 使用唯一 `command_id`。原生入口仅允许当前 Motion 页面提交自定义轨迹，辨识页仅允许前述 `friction_joint` 变体。两者都要求 `hello.trajectory_task_supported:true`。该能力取决于 Bridge 的编译依赖和运行模式。运行时还须确认目标 JTC 的 Action 服务可用。直接轨迹不调用 MoveIt Action，仍从 `/move_group` 读取模型、标定和限幅。
+`trajectory_command` 使用唯一 `command_id`。原生入口仅允许当前 Motion 页面提交自定义轨迹，要求 `hello.trajectory_task_supported:true` 以及目标 JTC 的 Action 服务可用。直接轨迹不调用 MoveIt Action，仍从 `/move_group` 读取模型、标定和限幅。摩擦往返使用独立辨识 Action。
 
-协议版本由每次连接的 `hello` 决定，适用于机械臂、夹爪和自动摩擦往返。
+协议版本由每次连接的 `hello` 决定，适用于机械臂和夹爪直接轨迹。
 
 | 客户端与 Bridge | 行为 |
 | --- | --- |
@@ -996,17 +861,11 @@ Monitor 使用 key `monitor`，仅实际 `page-monitor` / `page-dashboard` WebVi
 `native_local_task_snapshot` 返回 null 或 `{id,window,kind,phase,message}`，变化事件 `native-local-tasks-changed` 只通知重读。kind 为 capture/compute，phase 为 running/stopping/succeeded/failed/cancelled；仅保留最近一项，message 最多 512 字符。图像、样本、结果及 operationId 不广播。事件回调在状态锁外执行。任务取消/失败终态保留供其他窗口及重建页面读取；成功后全局状态条隐藏。断开/更换采集来源或页面卸载时前端请求取消并拒绝迟到结果。文件选择对话框、文件导出仍沿用既有前端忙状态，本阶段不宣称这些操作已经有同等原生任务生命周期。
 
 
-### 重力辨识任务租约与终态（多窗口开发分支）
+### 辨识任务租约与终态
 
-hello.gravity_task_supported=true 表示支持本节协议。开始和取消必须带独立于 request_id 的 command_id（1–80 个 ASCII 字母、数字或连字符），重复已保留编号拒绝。开始时即占用，ROS 尚未受理也不能提交第二个辨识；取消在 GoalHandle 到达前保留，之后重试。gravity_id_cancel_ack.accepted 仅表示取消请求登记，不能当作停止。异步发送异常返回 gravity_id_pending，结果未知时保留占用，不伪装成明确拒绝。
+`identification_heartbeat` 由原生会话绑定 `command_id` 发出，只有原 WebSocket 所有者可以续租。`identification_heartbeat_ack` 带 `renewed`。失联或超过 5 秒未续租时请求取消。Bridge 同时通过 `/identification/lease` 以目标 UUID 续约，控制栈在首帧后使用 1 秒期限。
 
-gravity_id_heartbeat 带 command_id，仅原 WebSocket 所属者可续租；响应 gravity_id_heartbeat_ack.renewed。5 秒无有效续租或连接退出请求取消；普通 gravity_id_status / gravity_id_task_status 查询不续租。原生 Rust 每 500 ms 为仍存活的所属页面续租，所属页面退出/失联则按编号取消。页面不能直接调用原生心跳。无能力标志的 Bridge 拒绝原生重力辨识执行。
-
-反馈、状态、结果都带 command_id。数值反馈 phase 不表示执行终态。Action 返回之后为 status=awaiting_stop，仍持锁；等待结果之后的 HardwareStatus（HOLD 或 DISABLE，受管重力另接受同一已核验驱动身份的健康 TRACK）及 joint1–joint6 的有限位置、速度 ≤0.02 rad/s，原生接收龄 <500 ms、源时刻距 ROS 当前时刻 <1 秒，两路源时间均推进，连续满足 200 ms 且距 Action 返回至少 300 ms，才发送 gravity_id_result。该事件 terminal=true，task_phase 为 succeeded/failed/canceled。明确未受理的拒绝可以立即返回失败终态。反馈不完整、过期、倒退或 Action 结果未知时不释放。HOLD 是维持输出，不等于 DISABLE。受管正常结束后保持当前位置。旧版独占节点若仍有控制权，在 Action 结束后仅继续发送约 200 ms 的零前馈 HOLD。需事先安排安全交接或显式 DISABLE。若仍处于非 DISABLE 且停止续发合法命令，固件会在超时后锁存故障 11。
-
-gravity_id_task_status 按 command_id 返回 known、terminal、status 和完整 result；未知编号不代表任务结束。最多保留 256 项 / 2 MiB，每项最多 256 KiB；Bridge 重启或淘汰后返回未知。恢复必须核验原连接、任务编号及完整匹配终态。切换到其他机器人时保留未确认任务，不向新连接发送原任务的查询或取消。前端忽略旧编号、早到的 DONE/FAILED 反馈及晚到 ACK，不让它们解除当前任务占用。运行环境须使用声明相应能力的 Bridge，部署验证见多窗口实现记录。
-
-辨识任务期间收到显式 DISABLE 时，会同时取消 Action，并记录“必须关闭输出”。鉴于当前编排器在返回结果后仍短暂发送 HOLD，Bridge 在结果返回至少 300 ms 后重新发布三帧清零的 DISABLE，每帧分配新的序列号；未确认时最多每秒重试一次。此时只有 mode=DISABLE 且 last_command_sequence 覆盖这批序列的新鲜固件反馈，连同上述六轴停稳条件，才能结束任务；HOLD 不满足。没有命令订阅者、没有确定 Action 结果或没有新鲜反馈时保持占用。该机制不承诺网络或硬件故障下的固定停机延迟。
+ROS 返回后，Bridge 至少等待 300 ms，并检查新状态和关节反馈连续 200 ms 的停稳条件。显式 DISABLE 额外要求新的关闭证明。恢复时仅查询原命令的 `identification_task_status`，核验对应终态，不重发运动。见[辨识反馈与结果](./protocol#辨识反馈与结果)。
 
 开发分支的 Controller 切换 IPC 仍为 `switch_ros_controller` / `switch_ros_controllers`，参数结构不变，但由实际调用 WebView（Motion 或 Status）、当前共享连接配置和原生任务占用校验。成功返回前要求远端完成记录确认命令成功和命令之后强制查询的新鲜目标状态；IPC 等待超过 25 秒返回未确认提示，已启动的原生工作不随调用页面退出而丢弃。成功命令的新状态核验可以跨同配置重连继续；SSH 超时或失败后按编号只读查询远端完成记录，不自动重发，也不借用普通列表/空闲状态解除占用。远端命令自身异常或超时仍保持未确认。
 
@@ -1157,7 +1016,7 @@ Bridge 保留互斥，先发布 DISABLE 并等待源时间、序列号推进，�
 
 `position_motion_info`（含只读 `position_motion_observe`）增加 `trajectory_drive`：
 `discovered/fresh/managed/ready/active/motion_inhibited/hold_for_switch` 布尔值、
-`drive_mode`（`MIT` / `POS_VEL` / `unknown`）、`identification`（`none` / `gravity` / `friction`，旧版本省略按 `none` 处理）及 `message`。有效快照还包含
+`drive_mode`（`MIT` / `POS_VEL` / `unknown`）、`message` 及 `identification_action_version / identification_busy / identification_locked / gravity_table_version / gravity_table_hold`。有效快照还包含
 `joint_mask`、`motor_speed_limit`（电机 rad/s）、`boot_id/source_id`（十进制字符串）、
 `control_epoch/lease_id` 和 `age_ms`。`ready` 只是驱动准入，不能代替整条运动链的 `available`。
 
@@ -1187,18 +1046,18 @@ MoveIt 执行 Action 已返回失败时，保持造成的运动准入拒绝不�
 
 只有已确认支撑的 `mode="force-exit"` 允许传入 `trajectory_shutdown.py --recover-reset`。该选项仅用于新固件已连续证明全局关闭、旧非零启动标识不同且插件已禁止运动并报告未就绪的恢复。旧常驻驱动的 `hold_for_switch=true` 还要求未配置或未激活的硬件、已禁止运动的旧会话、匹配驱动类型的首次应答和稳定的非零发布序列。在线切换的写服务在 HOLD 和 DISABLE 前都要复核进程启动时间、受管 launch、域和节点唯一性。缺失验证脚本将拒绝在线切换。
 
-桌面原生 `start_arm_mode` 在 `mode="gravity-id"`、`mode="friction-id"` 时使用 `trajectoryDrive:{mode:"MIT",speedLimit:0.2}`。`mode="gravity-pos-vel-id"` 要求 `trajectoryDrive:{mode:"POS_VEL",speedLimit:0.2}`（速度为可调整的正数，单位 rad/s）。三个预设都须明确传 `supportConfirmed=true`。远端的 `--identification` 分别为 `gravity`、`friction`、`gravity_pos_vel`，回执、驱动读回、启动预设及 Controller 组必须匹配。进入或退出辨识模式均完整重建，不隐式回零。两种重力预设使用专用 JTC。摩擦预设复用普通受管 MIT 轨迹与补偿，并启动或复用 MoveIt 提供模型。
+桌面原生 `start_arm_mode` 已移除重力和摩擦专用模式。两类服务均复用普通七轴轨迹会话。
 
 桌面原生 `start_arm_mode` 在 `mode="trajectory"` 时接受可选
 `trajectoryDrive:{mode:"MIT"|"POS_VEL",speedLimit:number}`，并要求 `supportConfirmed=true`。
-未知字段、非有限或非正速度、上述三种模式之外携带此选项均会被拒绝。仅普通 trajectory 可省略该选项以兼容旧调用。
+未知字段、非有限或非正速度、其他模式携带此选项均会被拒绝。普通 trajectory 可省略该选项以兼容旧调用。
 远端单次任务日志以 `ROBOT_CONSOLE_TRAJECTORY_RECEIPT=` 保存 `kind="trajectory_drive",schema_version=1`
 及上述模式身份字段；回执只表示远端步骤完成，原生还要核对同一连接中新鲜驱动读回和 active Controller 集合。
 该回执纳入原有任务编号与命令摘要绑定，重连/恢复仅查询，不重新执行切换。
 
 支持常驻切换的插件在 `trajectory_drive_status` 运行时快照中追加 `resident_switch=true`、`launch_drive_mode` 和布尔值 `prepared`。`launch_drive_mode` 对应进程启动时的预设，`drive_mode` 对应当前驱动配置。准备完成但尚未激活时 `prepared=true`，不得授权运动。旧版插件省略新增字段，要求启动与运行模式一致。
 
-切入或切出辨识预设时，`prepare` 在发现两项写服务和唯一节点后，使用本次切换进程的 ROS 节点读取 `trajectory_drive_status`。发现及首次双向通信共用 5 秒期限。只有白名单内的状态查询可在丢失响应时重读一次。回读过期、驱动未就绪或身份不符时，切换在 HOLD 前中止。回读成功后仍需获取新鲜固件和驱动状态。HOLD 和 DISABLE 各自的回执期限仍为 500 ms，均禁止重发。
+切换前检查驱动身份、握手与最新反馈。辨识占用或锁定时拒绝发起新的切换请求。
 
 桌面固定 SSH 任务中，`prepare` 只在普通受管轨迹会话切换 MIT 与 POS_VEL 且关节组相同时传递常驻切换凭据。准备时先验证 `~/.cache/robot-console/arm-trajectory.pid` 对应 launch 的直接父进程及本工作区原始启动命令。写服务发现不提交指令，HOLD 和 DISABLE 仍分别只请求一次。它将 Manager 和 launch 的 PID、启动时刻绑定到本次停稳后前进的 DISABLE 序号以及同一 STM32 启动标识与控制代次。通过进程核验后，任务以 `--manager-pid`、`--drive`、`--speed`、`--gripper`、`--boot-id`、`--control-epoch`、`--disable-sequence` 和 `--support-confirmed` 调用一次 `trajectory_switch.py`，限时 75 秒。凭据缺失、脚本不匹配、执行异常或超时均不自动重发。此路径不新增 WebView、Bridge 或 STM32 消息。
 

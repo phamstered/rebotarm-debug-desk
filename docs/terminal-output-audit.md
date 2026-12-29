@@ -16,7 +16,7 @@
 | Motor | MotorControl → Motor；原生控制任务 → Task | 固件读回、模式故障、参数校验、停止确认、DISABLE |
 | 数据采集 | OperationLogNotice → Collection；原生采集器日志尾部及 Episode 任务 | 帧数、FPS、Episode 状态、录制门禁与确认 |
 | 手眼（在线与离线） | OperationLogNotice → Handeye；原生本地任务事件 | 标定板/样本、图像、矩阵与误差结果、配置校验 |
-| 重力辨识 | OperationLogNotice 与变化的反馈文字 → Gravity；原生 Task | 阶段、数值反馈、参数/RMSE/YAML 结果、Abort 与安全规则 |
+| 重力与摩擦力辨识 | 辨识面板与原生 Task | 服务启停、阶段、实测与模型、样本质量、验证结果、取消及停稳核验 |
 
 原始 ROS 输出含 Teleop、Trajectory / VLA、示教、MoveIt、Controller、RealSense；读取源由原生白名单限定。页面关闭、切页和 Terminal 折叠不会停止原生采集。高频关节、图像及标量反馈不会逐帧写入文字日志。
 

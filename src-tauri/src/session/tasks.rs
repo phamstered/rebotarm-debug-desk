@@ -22,7 +22,8 @@ pub struct Owner {
 pub enum Kind {
     Position,
     Pick,
-    Gravity,
+    #[serde(alias = "gravity")]
+    Identification,
     Motor,
     Controller,
     ArmMode,
@@ -174,14 +175,14 @@ fn start_kind(op: &str) -> Option<Kind> {
     match op {
         "position_move" | "position_group_start" => Some(Kind::Position),
         "visual_pick_start" => Some(Kind::Pick),
-        "gravity_id_send_goal" => Some(Kind::Gravity),
+        "identification_send_goal" => Some(Kind::Identification),
         "trajectory_command" => Some(Kind::Trajectory),
         "joint4_start" => Some(Kind::Joint4),
         _ => None,
     }
 }
 fn leased(kind: Kind) -> bool {
-    matches!(kind, Kind::Position | Kind::Pick | Kind::Gravity | Kind::Trajectory | Kind::Joint4)
+    matches!(kind, Kind::Position | Kind::Pick | Kind::Identification | Kind::Trajectory | Kind::Joint4)
 }
 fn same_connection(task: &Task, identity: Option<&(u64, String)>, epoch: u64) -> bool {
     !leased(task.snapshot.kind) || identity.is_some_and(|(current_epoch, identity)|
@@ -195,7 +196,7 @@ pub(super) fn actuation(op: &str, message: &Value) -> bool {
         || matches!(
             op,
             "trajectory_command"
-                | "gravity_id_send_goal"
+                | "identification_send_goal"
                 | "position_group_resume"
                 | "position_group_pause"
                 | "joint4_capture"
@@ -846,23 +847,16 @@ impl Tasks {
             if message.get("result_protocol").is_some() {
                 return Err("直接轨迹结果协议由原生会话协商，页面不能指定".into());
             }
-            if message.get("friction_joint").is_some() {
-                let axis = message["friction_joint"].as_str().unwrap_or("");
-                if owner.window.label != "page-gravity" || message["confirmation"] != "ARMED"
-                    || !matches!(axis, "joint1" | "joint2" | "joint3" | "joint4" | "joint5" | "joint6")
-                    || !message.as_object().is_some_and(|fields| fields.keys().all(|k|
-                        matches!(k.as_str(), "op" | "request_id" | "command_id" | "friction_joint" | "friction_direction" | "friction_profile" | "friction_start_urad" | "confirmation" | "range_confirmation" | "range_preview")))
-                {
-                    return Err("自动摩擦辨识仅允许辨识页确认单轴，禁止自定义轨迹".into());
-                }
-            } else if owner.window.label != "page-motion" {
+            if owner.window.label != "page-motion" {
                 return Err("只有 Motion 页面可以下发直接轨迹".into());
             }
         }
-        if op=="gravity_id_send_goal" && owner.window.label!="page-gravity" {return Err("只有重力辨识页面可以开始辨识".into());}
+        if matches!(op,"identification_send_goal" | "identification_server") && owner.window.label!="page-gravity" {
+            return Err("只有辨识页面可以管理与执行辨识任务".into());
+        }
         if let Some(task) = &mut inner.task {
-            if op=="gravity_id_cancel" && (task.snapshot.kind!=Kind::Gravity || message["command_id"]!=task.snapshot.command_id) {
-                return Err("取消编号不匹配当前重力辨识任务".into());
+            if op=="identification_cancel" && (task.snapshot.kind!=Kind::Identification || message["command_id"]!=task.snapshot.command_id) {
+                return Err("取消编号不匹配当前辨识任务".into());
             }
             if op == "trajectory_cancel" && (task.snapshot.kind != Kind::Trajectory || message["command_id"] != task.snapshot.command_id) {
                 return Err("取消编号不匹配当前直接轨迹任务".into());
@@ -874,7 +868,7 @@ impl Tasks {
                 || (op == "joint4_cancel" && task.snapshot.kind == Kind::Joint4 && message["command_id"] == task.snapshot.command_id)
                 || (op == "trajectory_cancel" && task.snapshot.kind == Kind::Trajectory && message["command_id"] == task.snapshot.command_id)
                 || (op == "visual_pick_cancel" && task.snapshot.kind == Kind::Pick)
-                || (op == "gravity_id_cancel" && task.snapshot.kind == Kind::Gravity && message["command_id"]==task.snapshot.command_id)
+                || (op == "identification_cancel" && task.snapshot.kind == Kind::Identification && message["command_id"]==task.snapshot.command_id)
                 || (op == "position_cancel"
                     && task.snapshot.kind == Kind::Position
                     && message["command_id"] == task.snapshot.command_id);
@@ -1009,7 +1003,7 @@ impl Tasks {
         // before another window acquired a task. Never renew for a dead owner.
         let is_heartbeat = heartbeat(op);
         let is_continuation = matches!(op, "position_group_pause" | "position_group_resume" | "joint4_capture");
-        let is_cancel = matches!(op, "position_cancel" | "visual_pick_cancel" | "gravity_id_cancel" | "trajectory_cancel" | "joint4_cancel")
+        let is_cancel = matches!(op, "position_cancel" | "visual_pick_cancel" | "identification_cancel" | "trajectory_cancel" | "joint4_cancel")
             || (op == "joint_command" && message["mode"].as_i64() == Some(3));
         let tasks = self.clone();
         let is_disable = op == "joint_command" && message["mode"].as_i64() == Some(3);
@@ -1259,10 +1253,11 @@ impl Tasks {
                 && value["result"]["command_id"] == task.snapshot.command_id
                 && value["task_phase"] == value["result"]["task_phase"]
                 && super::trajectory_task::terminal(&value["result"]),
-            Kind::Gravity => value["op"]=="gravity_id_task_status" && value["known"]==true && value["terminal"]==true &&
-                value["result"]["op"]=="gravity_id_result" && value["result"]["command_id"]==task.snapshot.command_id &&
-                value["result"]["terminal"]==true && value["status"]==value["result"]["task_phase"] &&
-                matches!(value["status"].as_str(),Some("succeeded" | "failed" | "canceled")),
+            Kind::Identification => value["op"] == "identification_task_status"
+                && value["known"] == true && value["terminal"] == true && value["busy"] == false
+                && value["result"]["command_id"] == task.snapshot.command_id
+                && value["status"] == value["result"]["task_phase"]
+                && super::identification::terminal(&value["result"]),
             Kind::Position => {
                 value["op"] == "position_task_status"
                     && value["known"] == true
@@ -1317,7 +1312,7 @@ impl Tasks {
                     Kind::Motor | Kind::Controller | Kind::ArmMode => false,
                     Kind::Joint4 => value["op"] == "joint4_heartbeat_ack" && value["renewed"] == true,
                     Kind::Trajectory => value["op"] == "trajectory_heartbeat_ack" && value["renewed"] == true,
-                    Kind::Gravity => value["op"]=="gravity_id_heartbeat_ack" && value["renewed"]==true,
+                    Kind::Identification => value["op"]=="identification_heartbeat_ack" && value["renewed"]==true,
                     Kind::Position => {
                         value["op"] == "position_motion_heartbeat_ack" && value["renewed"] == true
                     }
@@ -1368,8 +1363,8 @@ impl Tasks {
         let terminal = match task.snapshot.kind {
             Kind::Joint4 if message["op"] == "joint4_task_state" => super::joint4_task::terminal(message, &task.joint4.as_ref().unwrap().action),
             Kind::Trajectory if message["op"] == "trajectory_task_state" => super::trajectory_task::terminal(message),
-            Kind::Gravity if message["op"]=="gravity_id_result" => message["terminal"]==true && matches!(message["task_phase"].as_str(),Some("succeeded" | "failed" | "canceled")),
-            Kind::Gravity if matches!(message["op"].as_str(),Some("gravity_id_status" | "gravity_id_feedback")) => false,
+            Kind::Identification if message["op"] == "identification_result" => super::identification::terminal(message),
+            Kind::Identification if matches!(message["op"].as_str(),Some("identification_status" | "identification_feedback")) => false,
             Kind::Position if message["op"] == "position_motion" => matches!(
                 message["motion_phase"].as_str(),
                 Some("succeeded" | "failed" | "canceled")
@@ -1572,9 +1567,9 @@ impl Tasks {
             (Kind::Trajectory, false, true) => json!({"op":"trajectory_heartbeat","command_id":task.snapshot.command_id}),
             (Kind::Trajectory, false, false) => json!({"op":"trajectory_cancel","command_id":task.snapshot.command_id}),
             (Kind::Trajectory, true, _) => json!({"op":"trajectory_task_status","command_id":task.snapshot.command_id}),
-            (Kind::Gravity, false, true) => json!({"op":"gravity_id_heartbeat","command_id":task.snapshot.command_id}),
-            (Kind::Gravity, false, false) => json!({"op":"gravity_id_cancel","command_id":task.snapshot.command_id}),
-            (Kind::Gravity, true, _) => json!({"op":"gravity_id_task_status","command_id":task.snapshot.command_id}),
+            (Kind::Identification, false, true) => json!({"op":"identification_heartbeat","command_id":task.snapshot.command_id}),
+            (Kind::Identification, false, false) => json!({"op":"identification_cancel","command_id":task.snapshot.command_id}),
+            (Kind::Identification, true, _) => json!({"op":"identification_task_status","command_id":task.snapshot.command_id}),
             (Kind::Position, false, true) => {
                 json!({"op":"position_motion_heartbeat", "command_id":task.snapshot.command_id})
             }
@@ -1726,7 +1721,7 @@ mod tests {
         assert!(tasks.begin_controller(owner("page-motion")).is_err());
         assert!(tasks.begin_arm_mode(owner("page-status")).is_err());
         assert!(tasks.migration("page-status").is_err());
-        for op in ["position_move", "visual_pick_start", "gravity_id_send_goal", "trajectory_command"] {
+        for op in ["position_move", "visual_pick_start", "identification_send_goal", "trajectory_command"] {
             assert!(tasks.admit(owner("page-motion"), &json!({"op":op,"command_id":"conflict"}), now).is_err());
         }
         tasks.controller_sent(id).unwrap();
@@ -1888,7 +1883,7 @@ mod tests {
             "position_group_start",
             "visual_pick_start",
             "trajectory_command",
-            "gravity_id_send_goal",
+            "identification_send_goal",
             "joint_command",
         ] {
             assert!(tasks
@@ -2733,17 +2728,21 @@ mod leased_identity_tests {
 
     fn owner(op: &str, epoch: u64) -> Owner {
         Owner { epoch, window: WindowToken {
-            label: if op == "gravity_id_send_goal" { "page-gravity" } else { "page-motion" }.into(),
+            label: if op == "identification_send_goal" { "page-gravity" } else { "page-motion" }.into(),
             incarnation: epoch,
         } }
+    }
+    fn leased_start(op: &str) -> Value {
+        if op=="identification_send_goal" { super::super::identification::fixture("gravity","same-id") }
+        else { json!({"op":op,"command_id":"same-id"}) }
     }
     fn cases() -> Vec<(&'static str, Value)> {
         vec![
             ("position_move", json!({"op":"position_task_status","command_id":"same-id","known":true,"terminal":true,
                 "motion_phase":"canceled","motion_state":{"op":"position_motion","command_id":"same-id","motion_phase":"canceled"}})),
             ("visual_pick_start", json!({"op":"visual_pick_state","command_id":"same-id","busy":false,"pick_phase":"canceled"})),
-            ("gravity_id_send_goal", json!({"op":"gravity_id_task_status","command_id":"same-id","known":true,"terminal":true,"status":"canceled",
-                "result":{"op":"gravity_id_result","command_id":"same-id","terminal":true,"task_phase":"canceled"}})),
+            ("identification_send_goal", json!({"op":"identification_task_status","command_id":"same-id","known":true,"terminal":true,"busy":false,"status":"canceled",
+                "result":{"op":"identification_result","stop_verified":true,"bridge_stop_verified":true,"success":false,"command_id":"same-id","terminal":true,"task_phase":"canceled"}})),
         ]
     }
 
@@ -2755,7 +2754,7 @@ mod leased_identity_tests {
                 let tasks = Arc::new(Tasks::default());
                 let now = Instant::now();
                 tasks.configure_motor(1, &original);
-                let admission = tasks.admit(owner(op, 1), &json!({"op":op,"command_id":"same-id"}), now).unwrap();
+                let admission = tasks.admit(owner(op, 1), &leased_start(op), now).unwrap();
                 let ticket = admission.ticket.unwrap();
                 assert!((admission.permit.unwrap())());
                 tasks.lost(None, "disconnected");
@@ -2788,7 +2787,7 @@ mod leased_identity_tests {
         for (op, _) in cases() {
             let tasks = Arc::new(Tasks::default());
             let now = Instant::now();
-            let request = json!({"op":op,"command_id":"same-id"});
+            let request = leased_start(op);
             assert!(tasks.admit(owner(op, 1), &request, now).is_err());
             tasks.configure_motor(0, &json!({"host":"original"}));
             assert!(tasks.admit(owner(op, 1), &request, now).is_err());
@@ -2810,39 +2809,42 @@ mod gravity_tests {
     fn gravity_requires_owner_and_correlated_terminal_not_cancel_ack_or_feedback() {
         let tasks=Arc::new(Tasks::default()); let now=Instant::now();
         tasks.configure_motor(1, &json!({"host":"fixture"}));
-        let request=json!({"op":"gravity_id_send_goal","command_id":"gravity-1"});
+        let request=super::super::identification::fixture("gravity","gravity-1");
         let mut wrong=owner();wrong.window.label="main".into();
         assert!(tasks.admit(wrong,&request,now).is_err());
         let admitted=tasks.admit(owner(),&request,now).unwrap();
         assert!(tasks.migration("page-gravity").is_err()); assert!(admitted.permit.unwrap()());
-        tasks.reply(admitted.ticket,1,&request,Ok(&json!({"op":"gravity_id_send_goal_ack","accepted":true,"command_id":"gravity-1"})));
+        tasks.reply(admitted.ticket,1,&request,Ok(&json!({"op":"identification_send_goal_ack","accepted":true,"command_id":"gravity-1"})));
         let heartbeat=tasks.poll(1,now).unwrap();
-        assert_eq!(heartbeat.message["op"],"gravity_id_heartbeat");
+        assert_eq!(heartbeat.message["op"],"identification_heartbeat");
         tasks.finish_action(heartbeat.ticket,heartbeat.action);
         tasks.lost(Some(&owner()),"closed");
         assert!(!(heartbeat.permit)());
         let cancel=tasks.poll(1,now).unwrap();assert_eq!(cancel.message["command_id"],"gravity-1");
-        assert_eq!(cancel.message["op"],"gravity_id_cancel");
+        assert_eq!(cancel.message["op"],"identification_cancel");
         for event in [
-            json!({"op":"gravity_id_cancel_ack","accepted":true,"command_id":"gravity-1"}),
-            json!({"op":"gravity_id_status","status":"idle","command_id":"gravity-1"}),
-            json!({"op":"gravity_id_feedback","phase":8,"command_id":"gravity-1"}),
-            json!({"op":"gravity_id_result","terminal":false,"task_phase":"succeeded","command_id":"gravity-1"}),
-            json!({"op":"gravity_id_result","terminal":true,"task_phase":"succeeded","command_id":"old"}),
+            json!({"op":"identification_cancel_ack","accepted":true,"command_id":"gravity-1"}),
+            json!({"op":"identification_status","status":"idle","command_id":"gravity-1"}),
+            json!({"op":"identification_feedback","phase":8,"command_id":"gravity-1"}),
+            json!({"op":"identification_result","terminal":false,"task_phase":"succeeded","command_id":"gravity-1"}),
+            json!({"op":"identification_result","terminal":true,"task_phase":"succeeded","command_id":"old"}),
+            json!({"op":"identification_result","terminal":true,"task_phase":"succeeded",
+                "success":true,"stop_verified":true,"command_id":"gravity-1"}),
         ] {tasks.observe(1,&event); assert!(tasks.snapshot().is_some());}
-        tasks.observe(1,&json!({"op":"gravity_id_result","terminal":true,"task_phase":"canceled","command_id":"gravity-1"}));
+        tasks.observe(1,&json!({"op":"identification_result","terminal":true,"task_phase":"canceled","command_id":"gravity-1",
+            "success":false,"stop_verified":true,"bridge_stop_verified":true}));
         assert!(tasks.snapshot().is_none());assert!(tasks.migration("page-gravity").is_ok());
     }
     #[test]
     fn gravity_recovery_requires_full_retained_matching_terminal() {
         let tasks=Arc::new(Tasks::default());let now=Instant::now();
         tasks.configure_motor(1, &json!({"host":"fixture"}));
-        let a=tasks.admit(owner(),&json!({"op":"gravity_id_send_goal","command_id":"g"}),now).unwrap();
+        let a=tasks.admit(owner(),&super::super::identification::fixture("gravity","g"),now).unwrap();
         assert!(a.permit.unwrap()());tasks.lost(None,"disconnected");
         tasks.configure_motor(2, &json!({"host":"fixture"}));
-        let probe=tasks.poll(2,now).unwrap();assert_eq!(probe.message["op"],"gravity_id_task_status");
-        let proof=json!({"op":"gravity_id_task_status","command_id":"g","known":true,"terminal":true,"status":"failed",
-            "result":{"op":"gravity_id_result","command_id":"g","terminal":true,"task_phase":"failed"}});
+        let probe=tasks.poll(2,now).unwrap();assert_eq!(probe.message["op"],"identification_task_status");
+        let proof=json!({"op":"identification_task_status","command_id":"g","known":true,"terminal":true,"busy":false,"status":"failed",
+            "result":{"op":"identification_result","stop_verified":true,"bridge_stop_verified":true,"success":false,"command_id":"g","terminal":true,"task_phase":"failed"}});
         for key in ["command_id","known","terminal","result"] {let mut bad=proof.clone();bad[key]=Value::Null;assert!(!tasks.recover(a.ticket.unwrap(),2,&bad));}
         assert!(tasks.recover(a.ticket.unwrap(),2,&proof));
         assert!(!(probe.permit)());assert!(tasks.snapshot().is_none());

@@ -93,7 +93,7 @@ def main(binary):
             stack.callback(client.socket.close)
             hello = client.request('hello')
             assert hello['runtime_gateway'] is True
-            assert hello['wide_identification_supported'] is False
+            assert hello['identification_action_version'] == 0
             assert hello['trajectory_action_supported'] is False
             return client
 
@@ -104,7 +104,7 @@ def main(binary):
         for op in ('position_move', 'position_group_start', 'position_group_resume',
                    'trajectory_command', 'motor_command_v2', 'motor_control_lease',
                    'motor_set_control_mode', 'motor_recover_fault', 'joint_command',
-                   'gravity_id_send_goal', 'joint4_start', 'joint4_capture', 'visual_pick_start'):
+                   'identification_server', 'identification_send_goal', 'joint4_start', 'joint4_capture', 'visual_pick_start'):
             reply = owner.request(op, command_id='legacy')
             assert reply['op'] == 'error' and 'Runtime' in reply['message'], (op, reply)
 

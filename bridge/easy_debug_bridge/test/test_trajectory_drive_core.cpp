@@ -25,7 +25,7 @@ int main() {
   preset.identification="gravity";
   assert(!preset.valid());
   preset.mask=127;
-  assert(preset.valid());
+  assert(!preset.valid());
   preset.mode=motor_v2::pos_vel;
   assert(!preset.valid());
   preset.identification="other";
@@ -36,38 +36,42 @@ int main() {
     auto r = drive(mode).runtime;
     r.mask=127;
     r.identification=pos_vel ? "gravity_pos_vel" : "gravity";
-    assert(r.valid() == !pos_vel);
-    assert(r.gravity_identity().empty());
-    r.gravity_profiles=true;
-    assert(r.valid() && r.gravity_identity() == (pos_vel ? "42:7:123:9" : "42:7:123:0"));
+    assert(!r.valid());
+    r.identification="none";
+    r.identification_actions=true;
+    assert(r.valid());
     TrajectoryDriveCore d;
     d.observe(r, now);
     auto f = firmware(mode);
     f.status.enabled_joint_mask=f.status.selected_joint_mask=127;
     f.status.last_command_sequence=91;
     f.status.operation_state=2;
-    assert(!d.verified_gravity(f, now, true, !pos_vel, pos_vel ? 7 : 4));
+    assert(!d.verified_identification(f,now,true,!pos_vel,pos_vel));
     d.runtime.gravity_table = true;
-    for (uint8_t profile=0; profile<10; ++profile) {
-      const bool ok = pos_vel ? (profile==7 || profile==8) : (profile>=4 && profile<=6);
-      assert(d.verified_gravity(f,now,true,!pos_vel,profile) == ok);
-      assert(!d.verified_gravity(f,now,false,!pos_vel,profile));
-      assert(!d.verified_gravity(f,now+500ms,true,!pos_vel,profile));
-    }
+    assert(d.verified_identification(f,now,true,!pos_vel,pos_vel));
+    assert(!d.verified_identification(f,now,true,!pos_vel,!pos_vel));
+    assert(!d.verified_identification(f,now,false,!pos_vel,pos_vel));
+    assert(!d.verified_identification(f,now+500ms,true,!pos_vel,pos_vel));
+    d.runtime.identification_busy = true;
+    assert(!d.error(f,now,127,true,!pos_vel).empty());
+    assert(!d.verified_identification(f,now,true,!pos_vel,pos_vel));
+    assert(d.verified_identification(f,now,true,!pos_vel,pos_vel,true));
+    d.runtime.identification_locked = true;
+    assert(!d.verified_identification(f,now,true,!pos_vel,pos_vel,true));
+    d.runtime.identification_busy = d.runtime.identification_locked = false;
     d.runtime.switch_hold = d.runtime.gravity_table_hold = true;
-    assert(!d.verified_gravity(f,now,true,!pos_vel,pos_vel?7:4));
-    assert(d.verified_gravity_table_hold(f,now,true,false,7) == pos_vel);
-    assert(!d.verified_gravity_table_hold(f,now,true,false,4));
-    assert(!d.verified_gravity_table_hold(f,now,true,true,7));
-    assert(!d.verified_gravity_table_hold(f,now+500ms,true,false,7));
+    assert(!d.verified_identification(f,now,true,!pos_vel,pos_vel));
+    assert(d.verified_identification_hold(f,now,true,false)==pos_vel);
+    assert(!d.verified_identification_hold(f,now,true,true));
+    assert(!d.verified_identification_hold(f,now+500ms,true,false));
     d.runtime.switch_hold = false;
-    assert(!d.verified_gravity_table_hold(f,now,true,false,7));
+    assert(!d.verified_identification_hold(f,now,true,false));
     d.runtime.gravity_table_hold = false;
-    d.runtime.gravity_profiles=false;
-    assert(!d.verified_gravity(f,now,true,!pos_vel,pos_vel?7:6));
+    d.runtime.identification_actions=false;
+    assert(!d.verified_identification(f,now,true,!pos_vel,pos_vel));
     if (!pos_vel) continue;
-    d.runtime.gravity_profiles=true;
-    assert(!d.verified_gravity(f,now,true,true,7));
+    d.runtime.identification_actions=true;
+    assert(!d.verified_identification(f,now,true,true,true));
     for (int k=0; k<11; ++k) {
       auto bad=f;
       switch (k) {
@@ -83,7 +87,7 @@ int main() {
         case 9: bad.status.operation_state=3;break;
         case 10: bad.status.last_command_sequence=0;break;
       }
-      assert(!d.verified_gravity(bad,now,true,false,7));
+      assert(!d.verified_identification(bad,now,true,false,true));
     }
   }
   TrajectoryDriveCore legacy; motor_v2::Cache old;

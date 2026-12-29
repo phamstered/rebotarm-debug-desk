@@ -24,8 +24,20 @@ PORT = 8765
 JOINTS = "/stm32/joint_states"
 COMMAND = ["--ros-args", "-p", f"port:={PORT}", "-p", f"joint_state_topic:={JOINTS}",
            "-p", "command_topic:=/stm32/joint_commands", "-p", "status_topic:=/stm32/status"]
-FEATURES = ("trajectory_action", "trajectory_task", "friction_sweep", "friction_direction", "friction_triple",
-            "wide_identification", "gravity_task", "managed_gravity", "gravity_profiles", "gravity_table")
+FEATURES = ("trajectory_action", "trajectory_task", "identification_action_v2")
+
+
+def advertised(hello):
+    features = [k for k in FEATURES[:-1] if hello.get(k + "_supported") is True]
+    if hello.get("identification_action_version") == 2:
+        features.append("identification_action_v2")
+    return features
+
+
+def identification_query(hello):
+    # During the one-way upgrade, inspect the old Bridge without sending
+    # any legacy goals. An unknown response is a blocker, never idle.
+    return "identification_status" if hello.get("identification_action_version") == 2 else "gravity_id_status"
 
 
 def require(condition, message):
@@ -117,7 +129,10 @@ def blockers(motor, tasks, clients):
     for op, reply in tasks.items():
         if reply.get("busy") is not False:
             reasons.append(f"{op} 忙或状态未知")
-    if tasks.get("position_motion_observe", {}).get("trajectory_drive", {}).get("hold_for_switch") is not False:
+    drive = tasks.get("position_motion_observe", {}).get("trajectory_drive", {})
+    if drive.get("identification_busy") or drive.get("identification_locked") or drive.get("gravity_table_hold"):
+        reasons.append("辨识仍在执行或保护保持未解除")
+    if drive.get("hold_for_switch") is not False:
         reasons.append("轨迹交接保持未解除或状态未知")
     return reasons
 
@@ -128,14 +143,14 @@ def inspect():
     try:
         hello = ws.request("hello")
         tasks = {}
-        for op in ("position_motion_observe", "visual_pick_observe", "gravity_id_status",
+        for op in ("position_motion_observe", "visual_pick_observe", identification_query(hello),
                    "trajectory_task_status", "joint4_task_status"):
             fields = {"command_id": str(uuid.uuid4())} if op in ("trajectory_task_status", "joint4_task_status") else {}
             tasks[op] = ws.request(op, **fields)
         feedback(ws)
         motor = ws.request("motor_capabilities")["motor_control"]
         snapshot.update(build=hello["bridge_build_id"], version=hello["bridge_version"],
-                        features=[k for k in FEATURES if hello.get(k + "_supported") is True],
+                        features=advertised(hello),
                         device=[motor["boot_id"], motor["control_epoch"], motor["last_command_sequence"]],
                         blocked=blockers(motor, tasks, snapshot["clients"]))
     finally:
@@ -300,15 +315,14 @@ def begin(slot, lock):
     require(SETUP.is_file() and all((ROOT / p).is_dir() and not (ROOT / p).is_symlink()
             for p in PARTS), "需要现有的标准 Jetson 工作区和控制栈 overlay")
     headers = SETUP.parent / "microros_stm32h723_bridge/include/microros_stm32h723_bridge"
-    flags = (headers / "friction_sweep.hpp").read_text()
-    require(all(f"#define REBOTARM_HAS_{feature} 1" in flags for feature in
-                ("WIDE_IDENTIFICATION", "DIRECTIONAL_FRICTION", "TRIPLE_FRICTION"))
-            and (headers / "managed_gravity.hpp").is_file()
-            and (headers / "gravity_profiles.hpp").is_file()
-            and (headers / "gravity_table.hpp").is_file()
+    interfaces = headers / "microros_stm32h723_bridge"
+    require((interfaces / "action/identification.hpp").is_file()
+            and (interfaces / "srv/identification_control.hpp").is_file()
+            and all((headers / name).is_file() for name in (
+                "identification_manager.hpp", "gravity_regressor.hpp", "friction_regression.hpp",
+                "gravity_profiles.hpp", "gravity_table.hpp", "gravity_table_geometry.hpp"))
             and "TABLE_Z0_V2" in (headers / "gravity_table.hpp").read_text()
-            and (headers / "gravity_table_geometry.hpp").is_file()
-            and (headers / "microros_stm32h723_bridge/action/gravity_identification.hpp").is_file(),
+            and "b601-z-xy-j2-j6-v1" in (headers / "gravity_regressor.hpp").read_text(),
             "控制栈缺少配套的辨识接口，未开始更新")
     lock.mkdir()
     try:

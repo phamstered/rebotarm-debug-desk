@@ -279,8 +279,8 @@ export type RobotTaskState = {
 export type BridgeEnvelope = {
   runtime_gateway?: boolean;
   runtime?: RobotTaskState;
-  operation?: "observe" | "submit" | "heartbeat" | "cancel" | "pause" | "resume";
-  kind?: "inspect" | "group";
+  operation?: "start_server" | "stop_server" | "preview" | "get_status" | "observe" | "submit" | "heartbeat" | "cancel" | "pause" | "resume";
+  kind?: "inspect" | "group" | "gravity" | "friction";
   plan?: string;
   transport?: "lan" | "quic" | "websocket";
   preview_sequence?: number;
@@ -345,7 +345,7 @@ export type BridgeEnvelope = {
   preview_frame_seq?: number;
   objects?: ObjectDetectionFrame;
   supported?: boolean;
-  state?: ClockSyncInfo["state"];
+  state?: ClockSyncInfo["state"] | Record<string, unknown>;
   source_topic?: string;
   source_offset_ms?: number;
   feedback_age_ms?: number;
@@ -380,13 +380,8 @@ export type BridgeEnvelope = {
   /** Bitmask of joints the UI wants to command; Bridge requires full firmware coverage. */
   active_joint_mask?: number;
   confirmation?: string;
-  range_confirmation?: "URDF_90";
-  range_preview?: string;
-  gravity_table_version?: number;
-  gravity_route?: "managed_mit_v1" | "managed_mit_measured_v1" | "managed_pos_vel_v1";
-  gravity_drive_identity?: string;
-  gravity_profile?: number;
-  managed_start_urad?: string;
+  preview_id?: string;
+  settings?: import("./identificationActionLogic").IdentificationSettings;
   sequence?: number;
   joint_names?: string[];
   trajectory_points?: TrajectoryPoint[];
@@ -452,21 +447,10 @@ export type BridgeEnvelope = {
   bridge_version?: string;
   bridge_build_id?: string;
   motion_observation_supported?: boolean;
-  gravity_task_supported?: boolean;
+  identification_action_version?: number;
   trajectory_task_supported?: boolean;
   /** Native transport negotiates the result protocol after validating the page request. */
   trajectory_action_supported?: boolean;
-  friction_sweep_supported?: boolean;
-  friction_direction_supported?: boolean;
-  friction_triple_supported?: boolean;
-  wide_identification_supported?: boolean;
-  managed_gravity_supported?: boolean;
-  gravity_profiles_supported?: boolean;
-  gravity_table_supported?: boolean;
-  friction_joint?: string;
-  friction_direction?: "negative" | "positive";
-  friction_profile?: import("./frictionSweepLogic").TripleProfile;
-  friction_start_urad?: number;
   evidence?: string;
   joint4_task_supported?: boolean;
   task_phase?: string;
@@ -476,33 +460,17 @@ export type BridgeEnvelope = {
   motion_state?: BridgeEnvelope | null;
   result?: BridgeEnvelope | null;
   ros_distro?: string;
-  /** GravityIdentification Bridge ops (stack PR #23). */
+  /** Jetson identification v2. Raw responses are checked at the panel boundary. */
+  bridge_busy?: boolean;
+  stop_verified?: boolean;
+  bridge_stop_verified?: boolean;
+  rejected?: boolean;
+  report?: unknown;
   joint_mask?: number;
-  pose_set_id?: string[];
-  settle_time_s?: number;
-  capture_window_s?: number;
-  write_yaml?: boolean;
-  hot_reload?: boolean;
-  output_yaml_path?: string;
-  max_effort_nm?: number;
-  max_velocity_rad_s?: number;
-  command_timeout_ms?: number;
-  lock_gripper?: boolean;
   phase?: number;
   motion_phase?: string;
-  pose_index?: number;
-  pose_count?: number;
-  residual_nm?: number[];
-  measured_effort_nm?: number[];
-  model_effort_nm?: number[];
-  rmse_running?: number;
   fault_code?: number;
   success?: boolean;
-  gravity_scales?: number[];
-  torque_biases_nm?: number[];
-  rmse_per_joint?: number[];
-  rmse_total?: number;
-  yaml_path?: string;
   status?: string;
   accepted?: boolean;
   code?: number;
@@ -584,7 +552,7 @@ export type UsbProbeStatus = {
 /** Desktop-only native task ownership; not a ROS/Bridge input. */
 export type NativeTaskSnapshot = {
   id: number; epoch: number; window: string; command_id: string;
-  kind: "position" | "pick" | "motor" | "gravity" | "controller" | "arm_mode" | "trajectory" | "joint4";
+  kind: "position" | "pick" | "motor" | "identification" | "controller" | "arm_mode" | "trajectory" | "joint4";
   phase: "submitting" | "running" | "stopping" | "uncertain";
   message: string;
   recovery_error?: boolean;
@@ -652,8 +620,9 @@ export type NativeCollectionOperation = {
 
 /** Independently observed plugin session, cross-checked against firmware. */
 export interface TrajectoryDriveStatus {
-  identification?: "none" | "gravity" | "gravity_pos_vel" | "friction";
-  gravity_drive_identity?: string;
+  identification_action_version?: number;
+  identification_busy?: boolean;
+  identification_locked?: boolean;
   discovered: boolean;
   fresh: boolean;
   managed: boolean;

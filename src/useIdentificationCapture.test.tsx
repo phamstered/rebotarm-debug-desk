@@ -1,68 +1,102 @@
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useIdentificationCapture } from "./useIdentificationCapture";
-import { ARM_JOINT_NAMES } from "./positionLogic";
+import { poseEvent, start, xml } from "./test/identificationPeer";
 import type { BridgeEnvelope } from "./types";
-
-const invoke = vi.hoisted(() => vi.fn());
-vi.mock("@tauri-apps/api/core", () => ({ invoke }));
-vi.mock("./nativeWorkspaceLogic", async original => ({ ...await original<object>(), nativeDesktop: () => true }));
 
 function fixture() {
   vi.useFakeTimers();
-  const urdf = "<robot>" + ARM_JOINT_NAMES.map(name =>
-    `<joint name="${name}" type="revolute"><limit lower="-2" upper="2"/></joint>`).join("") + "</robot>";
-  let send: (value: BridgeEnvelope) => void;
-  let tick = 0;
-  const request = vi.fn(async (msg: BridgeEnvelope) =>
-    ({ op: "trajectory_command_ack", command_id: msg.command_id, accepted: true }));
-  const bridge = { request, onMessage(cb: typeof send) { send = cb; return () => {}; } } as never;
-  const { result, rerender } = renderHook((xml: string) =>
-    useIdentificationCapture({ bridge, connected: true, topic: "/test", blocked: "", urdf: xml }), { initialProps: urdf });
-  const sample = (q = 0, v = 0) => act(() => send({ op: "topic_message", topic: "/test", data: {
-    header: { stamp: { sec: 60, nanosec: ++tick * 20000000 } }, name: ARM_JOINT_NAMES,
-    position: Array(6).fill(q), velocity: Array(6).fill(v), effort: Array(6).fill(.1),
-  } }));
-  sample();
-  act(() => vi.advanceTimersByTime(150));
-  return { result, request, sample, rerender, urdf };
+  let send: (row: BridgeEnvelope) => void;
+  const request = vi.fn();
+  const bridge = {
+    request,
+    onMessage(cb: typeof send) {
+      send = cb;
+      return () => {};
+    },
+  } as never;
+  const props = { bridge, connected: true, topic: "/stm32/joint_states", blocked: "", urdf: xml, connectionKey: "a" };
+  const { result, rerender } = renderHook(useIdentificationCapture, { initialProps: props });
+  function sample(n: number, position = start, speed = 0) {
+    act(() => send(poseEvent(n, position, speed)));
+  }
+  sample(1);
+  act(() => vi.advanceTimersByTime(100));
+  return { result, request, props, rerender, sample };
 }
-
-describe("identification capture admission", () => {
-  afterEach(() => { vi.useRealTimers(); invoke.mockReset(); });
-  it("rechecks the latest position, motion, preview and freshness before the next render tick", () => {
-    const { result, request, sample } = fixture();
-    expect(result.current.positions?.[0]).toBe(0);
-    const start = (preview = "-1800000:1800000") =>
-      act(() => result.current.start(undefined, "joint1", preview));
-    start("-1800000:1799999");
-    expect(result.current.notice).toContain("预览已变化");
-    sample(1.9);
-    expect(result.current.positions?.[0]).toBe(0);
-    expect(result.current.latestStationaryPositions()?.[0]).toBe(1.9);
-    start();
-    expect(result.current.notice).toContain("起点超出");
-    sample(0, .03);
+describe("passive identification capture", () => {
+  afterEach(() => vi.useRealTimers());
+  it("uses the latest stationary source between renders, rejects reordered and frozen source stamps", () => {
+    const { result, sample, request } = fixture();
+    const q = start.map((v) => v + 0.03);
+    sample(2, q);
+    expect(result.current.positions).toEqual(start);
+    expect(result.current.latestStationaryPositions()).toEqual(q);
+    sample(3, q, 0.03);
     expect(result.current.latestStationaryPositions()).toBeUndefined();
-    start();
-    sample();
+    sample(4);
     act(() => vi.advanceTimersByTime(501));
+    sample(4);
     expect(result.current.latestStationaryPositions()).toBeUndefined();
-    start();
+    sample(3);
+    expect(result.current.feedback).toContain("倒退");
+    act(() => result.current.start());
+    expect(result.current.progress).toBeUndefined();
     expect(request).not.toHaveBeenCalled();
   });
-  it("cancels an active wide sweep when the model changes and waits for stop evidence", async () => {
-    const { result, request, sample, rerender, urdf } = fixture();
-    await act(async () => result.current.start(undefined, "joint1", "-1800000:1800000"));
-    const id = request.mock.calls[0][0].command_id;
-    expect(result.current.progress?.phase).toBe("running");
-    expect(result.current.maxSamples).toBe(20000);
-    sample(.05, .08);
-    invoke.mockResolvedValueOnce({ kind: "trajectory", id: 8, command_id: id });
-    await act(async () => rerender(urdf.replace('upper="2"', 'upper="1"')));
-    expect(invoke).toHaveBeenCalledWith("native_trajectory_cancel", { id: 8, commandId: id });
-    expect(result.current.progress?.phase).toBe("awaiting_stop");
-    expect(result.current.dataset).toBeNull();
-    expect(result.current.notice).toContain("URDF 已变化");
+  it("never publishes and deduplicates live samples", () => {
+    const { result, sample, request } = fixture();
+    act(() => result.current.start((q) => q));
+    for (let n = 2; n <= 24; n++) {
+      sample(n);
+      sample(n);
+    }
+    act(() => result.current.stop());
+    expect(result.current.dataset?.samples).toHaveLength(23);
+    expect(result.current.dataset?.samples[0].gravity).toEqual(start);
+    expect(request).not.toHaveBeenCalled();
+  });
+  it.each(["blocked", "urdf", "connectionKey", "connected", "topic"] as const)(
+    "discards a partial run after changes to %s",
+    (key) => {
+      const { result, rerender, sample, props, request } = fixture();
+      act(() => result.current.start());
+      sample(2);
+      rerender({ ...props, [key]: key === "connected" ? false : "changed" });
+      act(() => vi.advanceTimersByTime(100));
+      expect(result.current.progress).toBeUndefined();
+      expect(result.current.dataset).toBeNull();
+      expect(request).not.toHaveBeenCalled();
+    },
+  );
+  it("does not accept a stale import or unlock a second dialog after switching robots", async () => {
+    const { result, props, rerender } = fixture();
+    type Done = (v: { message: string }) => void;
+    let old!: Done, latest!: Done;
+    act(() => {
+      void result.current.fileOperation(
+        "import",
+        () =>
+          new Promise((resolve) => {
+            old = resolve;
+          }),
+      );
+    });
+    rerender({ ...props, connectionKey: "b" });
+    act(() => {
+      void result.current.fileOperation(
+        "import",
+        () =>
+          new Promise((resolve) => {
+            latest = resolve;
+          }),
+      );
+    });
+    await act(async () => old({ message: "first" }));
+    expect(result.current.fileTask).toBe("import");
+    expect(result.current.notice).not.toContain("first");
+    await act(async () => latest({ message: "second" }));
+    expect(result.current.fileTask).toBeNull();
+    expect(result.current.notice).toBe("second");
   });
 });
