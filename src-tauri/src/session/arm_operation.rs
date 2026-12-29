@@ -318,7 +318,7 @@ pub async fn start(
             id,
             async {
                 if crate::trajectory_drive::identification(&mode) != "none" {
-                    hub.require_identification_modes(mode == "gravity-pos-vel-id")?;
+                    hub.require_identification_modes(&mode)?;
                 }
                 read_only_preflight(&profile, &mode, drive).await?;
                 if drive.is_some() { hub.tasks.trajectory_activation_ready()?; }

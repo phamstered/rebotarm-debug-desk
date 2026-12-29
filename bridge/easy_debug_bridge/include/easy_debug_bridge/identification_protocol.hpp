@@ -64,7 +64,7 @@ inline GravityIdGoalFields parse_gravity_id_goal(const boost::property_tree::ptr
     "settle_time_s", "capture_window_s", "write_yaml", "hot_reload", "output_yaml_path",
     "max_effort_nm", "max_velocity_rad_s", "command_timeout_ms", "lock_gripper",
     "confirmation", "range_confirmation", "range_preview", "gravity_route", "managed_start_urad",
-    "gravity_drive_identity"};
+    "gravity_drive_identity", "gravity_table_version"};
   for (const auto &[key, value] : request) {
     if (!allowed.count(key) || request.count(key) != 1)
       throw std::runtime_error("重力辨识包含未知或重复字段：" + key);
@@ -72,6 +72,8 @@ inline GravityIdGoalFields parse_gravity_id_goal(const boost::property_tree::ptr
       throw std::runtime_error("重力辨识不接受外部 pose_set_id");
     if (!value.empty()) throw std::runtime_error("重力辨识参数必须是标量：" + key);
   }
+  if (request.get<std::string>("gravity_table_version", "") != "2")
+    throw std::runtime_error("重力辨识需要桌面净空检查 V2，请更新后重新预览");
   if (request.get<std::string>("mode", "0") != "0")
     throw std::runtime_error("重力辨识 WebSocket 仅接受 mode=0");
   const auto read = [&](const char *key, auto fallback) {
@@ -174,8 +176,8 @@ inline GravityIdGoalFields parse_gravity_id_goal(const boost::property_tree::ptr
       throw std::runtime_error("受管重力辨识要求有效轴、时长、速度和力矩，保持夹爪且不写入或热加载");
     // Neither the legacy selector nor a client-supplied pose list can address this action.
     goal.mode = measured ? 6 : pos_vel ? (preview.empty() ? 7 : 8) : (preview.empty() ? 4 : 5);
-    const auto tag = measured ? "STANDARD_12_J13_V1" : "STANDARD_12_V1";
-    goal.pose_set_id = {preview.empty() ? tag : preview, start};
+    const auto tag = measured ? "STANDARD_12_J13_V2" : "STANDARD_12_V2";
+    goal.pose_set_id = {preview.empty() ? tag : preview, start, "TABLE_Z0_V2"};
   }
   return goal;
 }

@@ -4,6 +4,7 @@
 Load the two colcon overlays. Add the matching stack package test directory to
 PYTHONPATH. Reuse its mock-MCU launcher, controller readiness and safe shutdown.
 --full and --wide fit all 12 poses. --preset friction tests the regular JTC.
+TEST_GRAVITY_TABLE_HOLD=1 injects low synthetic feedback and checks the latched stop.
 """
 import json
 import os
@@ -54,7 +55,7 @@ def observe(ws, command, limit, kind="gravity_id"):
 def exercise(ws, peer, preset, full):
     hello = ws.request("hello")
     assert hello["managed_gravity_supported"] and hello["friction_triple_supported"], hello
-    assert hello["gravity_profiles_supported"], hello
+    assert hello["gravity_profiles_supported"] and hello["gravity_table_supported"], hello
     pos_vel = preset == "gravity_pos_vel"
     measured = getattr(peer, "measured", False)
     expected_mode = "POS_VEL" if pos_vel else "MIT"
@@ -82,14 +83,15 @@ def exercise(ws, peer, preset, full):
                     "boot_id", "control_epoch", "source_id", "lease_id"):
             assert receipt[key] == live[key], (receipt, live)
         print("PASS native readiness receipt and WebSocket identity agree", preset, flush=True)
-    goal = dict(mode=0, confirmation="ARMED", joint_mask=30, lock_gripper=True, hot_reload=False,
+    goal = dict(mode=0, gravity_table_version=2, confirmation="ARMED", joint_mask=30, lock_gripper=True, hot_reload=False,
                 write_yaml=False, output_yaml_path="", max_velocity_rad_s=.15, max_effort_nm=10.,
                 command_timeout_ms=100., capture_window_s=.2, settle_time_s=.25, pose_set_id=[])
     legacy = ws.request("gravity_id_send_goal", command_id="legacy", **goal)
     assert legacy["op"] == "error" and "/StartGravityID" in legacy["message"], legacy
 
     def send(command, **overrides):
-        route, start = stack.goal(peer).pose_set_id
+        route, start, table = stack.goal(peer).pose_set_id
+        assert table == "TABLE_Z0_V2"
         options = dict(range_confirmation="URDF_90", range_preview=route) if peer.wide else {}
         options["gravity_route"] = "managed_mit_v1"
         if pos_vel or measured:
@@ -99,6 +101,13 @@ def exercise(ws, peer, preset, full):
         options.update(overrides)
         return ws.request("gravity_id_send_goal", command_id=command,
                           managed_start_urad=start, **goal, **options)
+
+    if preset != "friction":
+        live = ws.request("position_motion_observe")["trajectory_drive"]
+        assert live["gravity_table_version"] == 2 and not live["gravity_table_hold"], live
+        outdated = {key: value for key, value in goal.items() if key != "gravity_table_version"}
+        refusal = ws.request("gravity_id_send_goal", command_id="no-table", **outdated)
+        assert refusal["op"] == "error" and "V2" in refusal["message"], refusal
 
     if pos_vel or measured:
         assert send("wrong-identity", gravity_drive_identity="1:1:1:1")["op"] == "error"
@@ -128,6 +137,27 @@ def exercise(ws, peer, preset, full):
         assert stopped["task_phase"] == "canceled" and not stopped["success"], stopped
         assert stopped["gravity_profile"] == stack.goal(peer).mode
         print("PASS managed gravity, rejected legacy, canceled first goal and verified stop", flush=True)
+        if os.environ.get("TEST_GRAVITY_TABLE_HOLD") == "1":
+            assert not full
+            wait_for(ready)
+            reply = send("trip")
+            assert reply["accepted"], reply
+            time.sleep(1.)
+            # No other network interfaces are up. Replace only the local
+            # simulator's feedback, never send the low posture as a goal.
+            peer.feedback_positions = dict(enumerate([.45, -1.1, -.35, .3, -.25, .35]))
+            try:
+                failed = observe(ws, "trip", 12)
+                assert failed["task_phase"] == "failed" and not failed["success"], failed
+                assert "桌面净空不足" in failed["message"], failed
+                live = ws.request("position_motion_observe")["trajectory_drive"]
+                assert live["hold_for_switch"] and live["gravity_table_hold"], live
+                assert not live["ready"] and send("after-hold")["op"] == "error", live
+                assert not peer.stops and not peer.errors and not peer.model.fault_code
+                print("PASS table stop terminal only after verified stationary hold", preset, flush=True)
+            finally:
+                peer.feedback_positions = {}
+            return
         if full:
             wait_for(ready)
             reply = send("fit")

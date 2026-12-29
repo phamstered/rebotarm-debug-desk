@@ -29,6 +29,7 @@ class UpdateTests(unittest.TestCase):
         self.assertIn("friction_triple", j.FEATURES)
         self.assertIn("managed_gravity", j.FEATURES)
         self.assertIn("gravity_profiles", j.FEATURES)
+        self.assertIn("gravity_table", j.FEATURES)
         setup = self.root / "install/setup.bash"
         setup.parent.mkdir()
         setup.touch()
@@ -52,6 +53,10 @@ class UpdateTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "控制栈缺少配套"):
                 j.begin(self.root / "slot", lock)
             (headers / "gravity_profiles.hpp").touch()
+            with self.assertRaisesRegex(RuntimeError, "控制栈缺少配套"):
+                j.begin(self.root / "slot", lock)
+            (headers / "gravity_table.hpp").write_text("TABLE_Z0_V2")
+            (headers / "gravity_table_geometry.hpp").touch()
             managed.unlink()
             with self.assertRaisesRegex(RuntimeError, "控制栈缺少配套"):
                 j.begin(self.root / "slot", lock)

@@ -11,7 +11,7 @@ struct TrajectoryDriveRuntime {
   uint64_t boot{}, source{};
   double speed{};
   std::string identification{"none"};
-  bool gravity_profiles{};
+  bool gravity_profiles{}, gravity_table{}, gravity_table_hold{};
   std::string gravity_identity() const {
     if (!gravity_profiles || !managed || mask != 127 ||
         (identification != "gravity" && identification != "gravity_pos_vel")) return {};
@@ -70,6 +70,7 @@ struct TrajectoryDriveCore {
       return firmware.mit_allowed(now) ? "" : "旧轨迹栈仅允许新鲜、无 V2 占用的整组 MIT";
     }
     if (!fresh(now)) return "轨迹驱动会话状态缺失或过期";
+    if (runtime.gravity_table_hold) return "桌面净空不足，驱动已请求锁存保持。请核验停稳，可靠支撑后失能并重建会话";
     if (runtime.switch_hold) return "轨迹驱动已锁存保持（hold_for_switch），请在可靠支撑后退出并重建控制会话";
     if (!runtime.active || !runtime.ready || runtime.inhibited) return "轨迹驱动未就绪或已中断";
     if ((runtime.mask & required_mask) != required_mask) return "轨迹请求包含控制会话之外的关节";
@@ -85,12 +86,24 @@ struct TrajectoryDriveCore {
     const bool pos_vel = profile == 7 || profile == 8;
     if (profile < 4 || profile > 8 || !discovered || !have || !runtime.managed || !controllers_fresh ||
         !error(firmware, now, 127, controllers_fresh, effort_active).empty() ||
-        (profile >= 6 && !runtime.gravity_profiles)) return false;
+        !runtime.gravity_table || (profile >= 6 && !runtime.gravity_profiles)) return false;
     if (!pos_vel) return runtime.mode == motor_v2::mit && runtime.identification == "gravity";
     const auto &s = firmware.status;
     return runtime.mode == motor_v2::pos_vel && runtime.identification == "gravity_pos_vel" &&
            s.pos_vel_supported_mask == 127 && s.verified_joint_mask == 127 && s.mode == 1 &&
            s.operation_state == 2 && !s.reject_code && s.last_command_sequence;
+  }
+  // A latched POS_VEL hold still reports TRACK. This is terminal evidence
+  // only, never authority to start motion or renew the action lease.
+  bool verified_gravity_table_hold(const motor_v2::Cache &firmware, motor_v2::Time now,
+      bool controllers_fresh, bool effort_active, uint8_t profile) const {
+    const auto &s = firmware.status;
+    return (profile == 7 || profile == 8) && controllers_fresh && !effort_active &&
+        runtime.mode == motor_v2::pos_vel && runtime.identification == "gravity_pos_vel" &&
+        runtime.gravity_profiles && runtime.gravity_table && runtime.gravity_table_hold &&
+        runtime.switch_hold && runtime.ready && !runtime.inhibited && runtime.mask == 127 &&
+        holding(firmware, now) && s.verified_joint_mask == 127 &&
+        s.operation_state == 2 && !s.reject_code && s.last_command_sequence;
   }
   std::string firmware_error(const motor_v2::Cache &firmware, motor_v2::Time now) const {
     if (!firmware.fresh(now)) return "轨迹需要新鲜固件模式反馈";

@@ -8,7 +8,9 @@ Bridge 源码在仓库 `bridge/easy_debug_bridge`，依赖 ROS 2 Humble、Boost.
 
 适用于已有安装的 macOS 和 Jetson。两个组件从同一个 Git 提交构建。脚本只切换 Robot Console 和指定的 Bridge 进程，保留控制栈、JTC 参数、micro-ROS Agent、固件和其他工作区包。**不会自动失能、使能、解除 Hold、恢复控制会话或发起辨识。**
 
-**首次升级辨识模式前**，先在 Jetson 安装支持 `--identification=gravity|gravity_pos_vel|friction` 的[控制栈](https://phamstered.github.io/rebotarm-ros2-stack/trajectory-session)。配套更新脚本检查头文件及新进程 `hello.managed_gravity_supported:true` 和 `hello.gravity_profiles_supported:true`。仅升级 Bridge 或仅更新磁盘文件不能替换正在运行的控制器。若连接配置已关闭「连接时启动 host Bridge」，重连会复用已启动的进程。
+**首次升级辨识模式前**，先在 Jetson 安装支持 `--identification=gravity|gravity_pos_vel|friction` 的[控制栈](https://phamstered.github.io/rebotarm-ros2-stack/trajectory-session)。配套更新脚本检查头文件及新进程 `hello.managed_gravity_supported:true`、`hello.gravity_profiles_supported:true` 和 `hello.gravity_table_supported:true`。仅升级 Bridge 或仅更新磁盘文件不能替换正在运行的控制器。若连接配置已关闭「连接时启动 host Bridge」，重连会复用已启动的进程。
+
+V2 需要 `gravity_table.hpp`、`gravity_table_geometry.hpp` 和新版插件，运行时驱动需报告 `gravity_table_version=2` 且未锁存。同步更新 `rebotarm_moveit_config`，在控制环境允许时安全重启规划服务。Bridge 检查运行中 `move_group` 的工作台，不以安装目录中的文件作为生效证明。
 
 ### 下一次更新
 

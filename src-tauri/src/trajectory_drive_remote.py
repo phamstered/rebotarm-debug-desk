@@ -153,6 +153,8 @@ def require_identification_install(root, identification='gravity'):
         share / 'gravity_compensation_controller.xml': 'GravityIdentificationController',
         share / 'urdf/rebotarm.arm.micro_ros.xacro': 'gravity_id',
     }
+    if identification in ('gravity', 'gravity_pos_vel'):
+        required[prefix / 'include' / package / 'gravity_table.hpp'] = 'TABLE_Z0_V2'
     if identification == 'gravity_pos_vel':
         required.update({
             root / 'scripts/start_arm_teleop.sh': 'gravity_pos_vel',
@@ -173,7 +175,12 @@ def require_identification_install(root, identification='gravity'):
         marker = b'gravity_id'
         if identification == 'gravity_pos_vel':
             marker = b'gravity_profiles_version' if library == 'hardware' else b'PosVelGravityIdentificationController'
-        if not path.is_file() or marker not in path.read_bytes():
+        binary = path.read_bytes() if path.is_file() else b''
+        if identification in ('gravity', 'gravity_pos_vel'):
+            guard = b'gravity_table_version' if library == 'hardware' else b'TABLE_Z0_V2'
+            if guard not in binary:
+                raise RuntimeError(f'控制栈缺少桌面净空检查 V2，请重新编译安装 {path}')
+        if marker not in binary:
             raise RuntimeError(f'请重新构建并安装 Jetson 控制栈（{path.name}）')
 
 
@@ -195,6 +202,9 @@ def transition(io, phase, drive, mask, speed, identification='none'):
             raise RuntimeError('new runtime does not match the requested drive')
         if runtime.get('identification', 'none') != identification:
             raise RuntimeError('运行中的控制器与辨识预设不匹配')
+        if identification in ('gravity', 'gravity_pos_vel') and (
+                runtime.get('gravity_table_version') != 2 or runtime.get('gravity_table_hold') is not False):
+            raise RuntimeError('未核验重力辨识桌面净空检查 V2 或已锁存保持')
         if pos_vel_gravity and (
                 runtime.get('gravity_profiles_version') != 1 or runtime.get('launch_drive_mode') != drive or
                 runtime.get('prepared') is not False or runtime.get('first_pos_vel_ack') is not True or

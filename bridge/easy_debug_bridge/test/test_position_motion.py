@@ -8,6 +8,7 @@ No physical controllers or motor outputs are used.
 import os
 import subprocess
 import threading
+import xml.etree.ElementTree as ET
 import time
 from pathlib import Path
 
@@ -42,7 +43,9 @@ class Fixture(rclpy.node.Node):
         self.slow_execution = False; self.reject_execution = False; self.fail_execution = False
         urdf = Path(get_package_share_directory("rebotarm_gazebo")) / "urdf/rebotarm.urdf"
         srdf = Path(get_package_share_directory("rebotarm_moveit_config")) / "config/rebotarm.srdf"
-        params = {"robot_description": urdf.read_text(), "robot_description_semantic": srdf.read_text(),
+        robot = ET.parse(urdf).getroot()
+        robot.extend(ET.parse(srdf.with_name("worktable.urdf")).getroot())
+        params = {"robot_description": ET.tostring(robot, encoding="unicode"), "robot_description_semantic": srdf.read_text(),
                   "moveit_manage_controllers": False, "moveit_controller_manager": "moveit_simple_controller_manager/MoveItSimpleControllerManager",
                   "moveit_simple_controller_manager.controller_names": ["arm_trajectory_controller"],
                   "moveit_simple_controller_manager.arm_trajectory_controller.joints": NAMES,

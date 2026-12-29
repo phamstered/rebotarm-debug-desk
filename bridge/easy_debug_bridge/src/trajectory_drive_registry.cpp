@@ -38,6 +38,10 @@ TrajectoryDriveRuntime parse_runtime(const std::string &json) {
     r.gravity_profiles = tree.get<std::string>("launch_drive_mode") == mode && !boolean("prepared") &&
         boolean("first_mit_ack") == (mode == "MIT") && boolean("first_pos_vel_ack") == (mode == "POS_VEL");
   }
+  if (tree.get<std::string>("gravity_table_version", "") == "2") {
+    r.gravity_table_hold = boolean("gravity_table_hold");
+    r.gravity_table = true;
+  }
   r.managed = boolean("managed"); r.active = boolean("active"); r.ready = boolean("ready");
   r.inhibited = boolean("motion_inhibited"); r.switch_hold = boolean("hold_for_switch");
   r.mask = integer("joint_mask", 127); r.epoch = integer("control_epoch", UINT32_MAX);
@@ -171,7 +175,9 @@ std::string TrajectoryDriveRegistry::Snapshot::json() const {
       << ",\"identification\":" << position_json_quote(drive.have ? r.identification : "none")
       << ",\"drive_mode\":" << position_json_quote(drive.have ? (r.mode == motor_v2::mit ? "MIT" : "POS_VEL") : "unknown")
       << ",\"active\":" << (drive.have && r.active) << ",\"motion_inhibited\":" << (drive.have && r.inhibited)
-      << ",\"hold_for_switch\":" << (drive.have && r.switch_hold);
+      << ",\"hold_for_switch\":" << (drive.have && r.switch_hold)
+      << ",\"gravity_table_version\":" << (drive.have && r.gravity_table ? 2 : 0)
+      << ",\"gravity_table_hold\":" << (drive.have && r.gravity_table_hold);
   if (drive.have && !r.gravity_identity().empty())
     out << ",\"gravity_drive_identity\":" << position_json_quote(r.gravity_identity());
   if (drive.have) out << ",\"joint_mask\":" << r.mask << ",\"motor_speed_limit\":" << r.speed

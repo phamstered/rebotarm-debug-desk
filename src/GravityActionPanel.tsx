@@ -1,3 +1,4 @@
+import { TABLE_LIVE_MM, TABLE_PLAN_MM, type TablePreview as TablePreviewData } from "./gravityTableLogic";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActionButton } from "./ActionButton";
 import { TerminalLink } from "./TerminalLink";
@@ -97,11 +98,32 @@ function Result({ result, mask, poses, managed }: {
 }
 
 const standardPoses = gravityStandardPoses();
+const floorMm = (mm: number) => (Math.floor(mm * 10) / 10).toFixed(1);
+
+function TablePreview({ plan }: { plan?: TablePreviewData }) {
+  const rows = plan?.segments ?? [];
+  return <div className="ga-admission">
+    <strong>桌面净空 · B601 V2</strong>
+    <small>桌面与 base_link 齐平（z = 0）。每段检查全臂及两指全行程，规划检查点至少 {TABLE_PLAN_MM} mm，实测低于 {TABLE_LIVE_MM} mm 中止。</small>
+    {!!rows.length && <details>
+      <summary>夹爪包络最低 {floorMm(Math.min(...rows.map(h => h.gripperMm)))} mm · 查看 12 段</summary>
+      <div className="ga-table"><table aria-label="各段桌面净空">
+        <thead><tr><th>路径</th><th>活动件最低</th><th>夹爪最低</th></tr></thead>
+        <tbody>{rows.map((row, i) => <tr key={i} className={row.mm < TABLE_PLAN_MM ? "ga-warning" : undefined}>
+          <th scope="row">{i || "起点"} → {i + 1}</th><td>{floorMm(row.mm)} mm</td><td>{floorMm(row.gripperMm)} mm</td>
+        </tr>)}</tbody>
+      </table></div>
+      <small>数值为规划检查点的模型包络下界，固定底座除外。Jetson 在每段前从实测位置重新计算。</small>
+    </details>}
+    {plan?.issue && <small role="alert" className="ga-warning">{plan.issue}</small>}
+    <small>两个相机安装点各预留半径 80 mm。线缆、外接工具、工件、凸起和自碰撞须另行核对。</small>
+  </div>;
+}
 
 function StandardPath({ positions }: { positions?: number[] }) {
   return <section className="ga-card ga-path">
     <div className="ga-row"><h3>小行程 · 12 个目标姿态</h3><small>关节位置 · rad</small></div>
-    <p>从实测起点依次换姿，最后保持第 12 姿。请核对整条路径，含起点到第 1 姿。</p>
+    <p>从实测起点依次换姿，按序到第 12 姿。请核对整条路径，含起点到第 1 姿。</p>
     <div className="ga-table"><table aria-label="小行程重力姿态">
       <thead><tr><th>序号</th>{JOINT_BIT_LABELS.map(name => <th key={name}>{name}</th>)}</tr></thead>
       <tbody>{[positions, ...standardPoses].map((row, i) => <tr key={i}>
@@ -146,7 +168,7 @@ export function GravityActionPanel({
   const arrivalView = useRef<HTMLParagraphElement>(null);
   const [refusal, refuse] = useState("");
   const limits = useMemo(() => managed ? armLimits(urdf) : undefined, [managed, urdf]);
-  const pathIssue = !managed ? "" : modeIssue || limits?.error ||
+  const pathIssue = !managed ? (inMotion ? "请等待六轴停稳" : "") : modeIssue || limits?.error ||
     (!positions || !gravityStart(positions) ? "等待新鲜的六轴实测起点" : inMotion ? "请等待六轴停稳" :
       limits?.ranges.some(({ axis, lower, upper }) => positions[axis] < lower || positions[axis] > upper)
         ? "实测起点超出 URDF 限位，请核对模型" : "");
@@ -191,10 +213,10 @@ export function GravityActionPanel({
   }, [positions, managed, origin, armed]);
   function arm(checked: boolean) {
     refuse("");
-    const actual = checked && managed ? latestStationaryPositions?.() : undefined;
+    const actual = checked ? latestStationaryPositions?.() : undefined;
     const start = gravityStart(actual);
-    const problem = checked && managed && range.gravityStartIssue(actual);
-    if (checked && managed && (problem || !matchesGravityStart(start, positions))) {
+    const problem = checked && range.gravityStartIssue(actual);
+    if (checked && (problem || (managed && !matchesGravityStart(start, positions)))) {
       refuse(problem || "无法确认实测起点，请等待六轴停稳并重新预览。");
       range.clear();
       return;
@@ -205,7 +227,7 @@ export function GravityActionPanel({
   }
   function submit() {
     if (!canArm || !armed || confirmedSession !== session) return;
-    const actual = managed || range.wide ? latestStationaryPositions?.() : undefined;
+    const actual = latestStationaryPositions?.();
     if (managed && (!origin || !matchesGravityStart(origin, actual))) {
       range.clear();
       refuse("本次未发送。起点变化超过 0.003 rad 或反馈已失效，请重新确认。");
@@ -351,6 +373,7 @@ export function GravityActionPanel({
           </>}
         </fieldset>
         {!state.restored && range.picker}
+        {!running && !state.restored && <TablePreview plan={range.clearance} />}
         {managed ? <>
           {!state.restored && <div className="ga-admission">
             {offerMeasured && <label className="ga-check">
@@ -363,13 +386,14 @@ export function GravityActionPanel({
             <small>停稳条件保持不变。六轴速度绝对值 ≤ 0.020 rad/s，静稳和采样期间位置漂移 ≤ 0.010 rad。</small>
           </div>}
           {!running && positions && <p>实测起点（rad） · {positions.map(format).join(" / ")}</p>}
-          <p className="ga-warning">六轴换姿，无避障规划。请检查全程净空、工具和线缆，确认防护不干涉运动。</p>
+          <p className="ga-warning">六轴换姿，无避障规划。发生接触请中止，整批数据不得用于标定。</p>
           {!running && !modeIssue && warning && <p role="alert" className="ga-warning">{warning}</p>}
-        </> : <p className="ga-warning">确认指令通道独占，七轴均为 MIT，已核验 DISABLE 和零使能。请支撑机械臂并清空运动范围。12 个姿态之间无避障规划。</p>}
+        </> : <p className="ga-warning">确认指令通道独占，七轴均为 MIT，已核验 DISABLE 和零使能。请支撑机械臂并清空运动范围。12 个姿态之间无避障规划。发生接触请中止，整批数据不得用于标定。</p>}
+        {!managed && !running && !startBlocked && warning && <p role="alert" className="ga-warning">{warning}</p>}
         {startBlocked && !running && <p className="ga-warning">{startBlocked}</p>}
         {issue && <p role="alert" className="ga-warning">{issue}</p>}
         <label className="ga-check"><input type="checkbox" aria-label="安全确认" disabled={!canArm} checked={armed}
-          onChange={e => arm(e.target.checked)} />{managed ? "已核对起点和 12 个姿态，全程有人看护，急停可用，允许六轴运动" : "我已逐项核实，现场急停就绪，允许全臂运动"}</label>
+          onChange={e => arm(e.target.checked)} />{managed ? "已核对桌面高度、起点和 12 个姿态，全程有人看护，急停可用，允许六轴运动" : "我已逐项核实，现场急停就绪，允许全臂运动"}</label>
         <ActionButton type="button" className="primary" disabled={!canArm || !armed || confirmedSession !== session} aria-busy={status === "submitting"}
           onClick={submit}>启动自动辨识</ActionButton>
       </section>
@@ -395,7 +419,7 @@ export function GravityActionPanel({
         {result && <div className="ga-result" ref={resultView}>
           <Result result={result} mask={mask} poses={total} managed={managed} />
         </div>}
-        {managed && !range.wide && !running && !state.restored && <StandardPath positions={positions} />}
+        {!range.wide && !running && !state.restored && <StandardPath positions={positions} />}
         <section className="ga-card">
           <div className="ga-row"><h3>最近采样 · N·m</h3><small>{capture ? "姿态 " + (capture.poseIndex + 1) : running && online ? "等待采样" : "暂无采样"}</small></div>
           <div className="ga-table">

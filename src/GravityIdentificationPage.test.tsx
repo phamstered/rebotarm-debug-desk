@@ -677,9 +677,9 @@ describe("wide identification plans", () => {
   });
 
   const managedProps = () => ({
-    connected:true, urdf:rangeModel, managedSupported:true, wideSupported:true, hardwareMode:1,
+    connected:true, urdf:rangeModel, tableSupported:true, managedSupported:true, wideSupported:true, hardwareMode:1,
     trajectoryDrive:{discovered:true, managed:true, fresh:true, active:true, ready:true, drive_mode:"MIT" as const,
-      message:"", identification:"gravity" as const, joint_mask:127, control_epoch:5, boot_id:"345", source_id:"21", lease_id:0,
+      gravity_table_version:2, gravity_table_hold:false, message:"", identification:"gravity" as const, joint_mask:127, control_epoch:5, boot_id:"345", source_id:"21", lease_id:0,
       hold_for_switch:false, motion_inhibited:false},
     controllers:{available:true, fresh:true, manager:"/controller_manager", message:"", controllers:[
       {name:"joint_state_broadcaster",typeName:"joint_state_broadcaster/JointStateBroadcaster"},
@@ -694,6 +694,43 @@ describe("wide identification plans", () => {
       name:ARM_JOINT_NAMES,position:[0,j2,-1,0,0,0],velocity:Array(6).fill(0),effort:Array(6).fill(0),
       header:{stamp:{sec,nanosec:0}},
     },
+  });
+
+  it("requires V2 on the Bridge and active driver and disarms on a low approach or latched hold", async () => {
+    const api = fixture(), props = managedProps();
+    const view = render(<GravityIdentificationPage {...props} tableSupported={false} bridge={api.bridge} />);
+    frameAt(api, 1, -.7);
+    await refreshPosition();
+    expect(screen.getByText(/请更新 Bridge 和控制栈后重连/)).toBeVisible();
+    expect(checkGravity()).toBeDisabled();
+    const drive = props.trajectoryDrive;
+    view.rerender(<GravityIdentificationPage {...props} bridge={api.bridge}
+      trajectoryDrive={{...drive, gravity_table_version: undefined}} />);
+    await refreshPosition();
+    expect(screen.getByText(/等待重力辨识驱动确认桌面净空检查 V2/)).toBeVisible();
+    expect(checkGravity()).toBeDisabled();
+    view.rerender(<GravityIdentificationPage {...props} bridge={api.bridge} />);
+    frameAt(api, 2, -.7);
+    await refreshPosition();
+    expect(checkGravity()).toBeEnabled();
+    fireEvent.click(screen.getByText(/查看 12 段/));
+    expect(within(screen.getByRole("table", {name:"各段桌面净空"})).getAllByRole("row")).toHaveLength(13);
+    fireEvent.click(checkGravity());
+    api.emit({op:"topic_message",topic:"/stm32/joint_states",data:{
+      name:ARM_JOINT_NAMES,position:[.45,-1.1,-.35,.3,-.25,.35],velocity:Array(6).fill(0),
+      effort:Array(6).fill(0),header:{stamp:{sec:3,nanosec:0}},
+    }});
+    await refreshPosition();
+    expect(screen.getByText(/桌面净空不足，gripper_finger_right/)).toBeVisible();
+    expect(checkGravity()).not.toBeChecked();
+    expect(checkGravity()).toBeDisabled();
+    view.rerender(<GravityIdentificationPage {...props} bridge={api.bridge}
+      trajectoryDrive={{...drive, gravity_table_hold: true, hold_for_switch: true}} />);
+    frameAt(api, 4, -.7);
+    await refreshPosition();
+    expect(screen.getByText(/桌面净空不足，已锁存保持/)).toBeVisible();
+    expect(checkGravity()).toBeDisabled();
+    expect(api.request.mock.calls.some(([m]) => m.op === "gravity_id_send_goal")).toBe(false);
   });
 
   it.each([false,true])("binds the managed gravity start, holds the gripper and shows only verified results (wide=%s)", async wide => {
@@ -1046,7 +1083,7 @@ describe("wide identification plans", () => {
 
   it("previews all gravity targets and does not silently fall back on a changed or invalid range", async () => {
     const { bridge, emit, request } = fixture();
-    const props = { bridge, connected: true, urdf: rangeModel, wideSupported: true };
+    const props = { bridge, connected: true, tableSupported: true, urdf: rangeModel, wideSupported: true };
     const view = render(<GravityIdentificationPage {...props} />);
     const frame = (sec: number, j2: number) => emit({ op: "topic_message", topic: "/stm32/joint_states",
       data: { name: ARM_JOINT_NAMES, position: [0, j2, -1, 0, 0, 0], velocity: Array(6).fill(0), effort: Array(6).fill(0),
@@ -1091,7 +1128,7 @@ describe("wide identification plans", () => {
 
   it("retains both gravity confirmations for fresh in-range feedback and revokes them on motion or loss of eligibility", async () => {
     const { bridge, emit, request } = fixture();
-    const props = { bridge, connected: true, wideSupported: true, urdf: rangeModel };
+    const props = { bridge, connected: true, tableSupported: true, wideSupported: true, urdf: rangeModel };
     const view = render(<GravityIdentificationPage {...props} />);
     const tick = async (sec: number, j2: number, speed = 0) => {
       emit({ op: "topic_message", topic: "/stm32/joint_states", data: {
@@ -1132,7 +1169,7 @@ describe("wide identification plans", () => {
 
   it("checks the latest gravity start against the confirmed interval even before the next preview refresh", async () => {
     const { bridge, emit, request } = fixture();
-    render(<GravityIdentificationPage bridge={bridge} connected urdf={rangeModel} wideSupported />);
+    render(<GravityIdentificationPage bridge={bridge} connected tableSupported urdf={rangeModel} wideSupported />);
     click("自动重力任务");
     click("大行程");
     const frame = (sec: number, j2: number) => emit({ op: "topic_message", topic: "/stm32/joint_states",

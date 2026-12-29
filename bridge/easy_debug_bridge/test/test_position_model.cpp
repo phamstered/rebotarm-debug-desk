@@ -4,6 +4,12 @@
 using namespace easy_debug_bridge;
 int main() {
   std::string urdf="<robot name='real'>", srdf="<robot name='real'><group name='arm'>";
+  const std::string table = "<link name='base_link'/><link name='worktable'><collision>"
+    "<origin xyz='0 0 -0.75' rpy='0 0 0'/><geometry><box size='3 3 1.5'/></geometry></collision></link>"
+    "<joint name='worktable_fixed' type='fixed'><origin xyz='0 0 0' rpy='0 0 0'/>"
+    "<parent link='base_link'/><child link='worktable'/></joint>";
+  const std::string mount = "<disable_collisions link1='base_link' link2='worktable' reason='Adjacent'/>";
+  urdf+=table;
   for (int i=1;i<=6;++i) {
     const auto name="joint"+std::to_string(i);
     urdf+="<joint name='"+name+"' type='revolute'><limit lower='-1' upper='1'/></joint>";
@@ -11,7 +17,7 @@ int main() {
   }
   urdf+="</robot>"; srdf+="</group><group_state name='home' group='arm'>";
   for(int i=6;i>=1;--i) srdf+="<joint name='joint"+std::to_string(i)+"' value='"+std::to_string(i*.1)+"'/>";
-  srdf+="</group_state></robot>";
+  srdf+="</group_state>"+mount+"</robot>";
   const auto model=position_motion_model(urdf,srdf);
   const GripperCalibration calibration{-.008612826752, .004282757541, 0, .05};
   auto gripper_urdf = urdf;
@@ -43,6 +49,20 @@ int main() {
   for(size_t i=0;i<6;++i) assert(std::abs(model.home[i]-(i+1)*.1)<1e-8);
   const auto rejects=[&](std::string u,std::string s) { try { position_motion_model(u,s); } catch (...) { return true; } return false; };
   assert(rejects(urdf,"<robot/>"));
+  const auto replace = [](std::string xml, std::string from, std::string to) {
+    return xml.replace(xml.find(from), from.size(), to);
+  };
+  assert(rejects(replace(urdf,table,""),srdf));
+  assert(rejects(replace(urdf,table,table+table),srdf));
+  assert(rejects(replace(urdf,"-0.75","-0.751"),srdf));
+  assert(rejects(replace(urdf,"3 3 1.5","1 1 1.5"),srdf));
+  assert(rejects(replace(urdf,"rpy='0 0 0'","rpy='0 0.2 0'"),srdf));
+  assert(rejects(replace(urdf,"type='fixed'","type='revolute'"),srdf));
+  assert(rejects(replace(urdf,"parent link='base_link'","parent link='link6'"),srdf));
+  assert(rejects(urdf,replace(srdf,mount,"")));
+  assert(rejects(urdf,replace(srdf,mount,mount+"<disable_default_collisions link='worktable'/>")));
+  assert(rejects(urdf,replace(srdf,mount,mount+
+    "<disable_collisions link1='worktable' link2='gripper_finger_right'/>")));
   auto invalid=srdf; invalid.replace(invalid.find("value='0.600000'"),16,"value='9.000000'");
   assert(rejects(urdf,invalid));
   assert(rejects("<robot/>",srdf));

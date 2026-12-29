@@ -308,7 +308,10 @@ export function StatusPage({
   // list used to label the current mode. An expired list cannot authorize a switch.
   const teachingRunning = armMode?.teachingRunning === true;
   const preset = isIdentification(targetMode) ? targetMode : undefined;
-  const presetUnavailable = preset && (!hello?.managedGravitySupported || (preset === "gravity-pos-vel-id" && !hello.gravityProfilesSupported)) ? "需要配套的 Bridge 和 Jetson 控制栈，请更新后重连" : "";
+  const gravityPreset = preset === "gravity-id" || preset === "gravity-pos-vel-id";
+  const presetUnavailable = preset && (!hello?.managedGravitySupported ||
+    (preset === "gravity-pos-vel-id" && !hello.gravityProfilesSupported)) ? "需要配套的 Bridge 和 Jetson 控制栈，请更新后重连" :
+    gravityPreset && !hello?.gravityTableSupported ? "需要桌面净空检查 V2，请更新 Bridge 和控制栈后重连" : "";
   const exitIdentification = !controlStopped && !preset && targetMode !== "trajectory" &&
     (isIdentification(activeMode) || trajectoryDrive?.identification === "gravity" || trajectoryDrive?.identification === "gravity_pos_vel" || trajectoryDrive?.identification === "friction");
   const startReason = modeBlock || targetAction.disabledReason || presetUnavailable ||

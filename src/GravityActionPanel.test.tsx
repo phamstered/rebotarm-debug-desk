@@ -46,7 +46,7 @@ const emit = (message: BridgeEnvelope) =>
 
 async function setup() {
   const user = userEvent.setup();
-  const view = render(<GravityActionPanel connected bridge={bridge} onSessionActiveChange={doubles.onSession} />);
+  const view = render(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} connected bridge={bridge} onSessionActiveChange={doubles.onSession} />);
   await waitFor(() => expect(arm()).toBeEnabled());
   return { user, view };
 }
@@ -65,6 +65,26 @@ beforeEach(() => {
 });
 
 describe("GravityActionPanel", () => {
+  it("refuses a low approach on both confirmation and dispatch even before the next render", async () => {
+    let actual = zero;
+    const unsafe = [0, -1.6, -.6, 1.4, -1.5, -2.2];
+    const user = userEvent.setup();
+    render(<GravityActionPanel connected bridge={bridge} positions={zero} latestStationaryPositions={() => actual} />);
+    await waitFor(() => expect(arm()).toBeEnabled());
+    actual = unsafe;
+    await user.click(arm());
+    expect(arm()).not.toBeChecked();
+    expect(screen.getByText(/前往第 1 姿时桌面净空不足/)).toBeVisible();
+    actual = zero;
+    await user.click(arm());
+    expect(startButton()).toBeEnabled();
+    actual = unsafe;
+    await user.click(startButton());
+    expect(screen.getByText(/本次未发送，前往第 1 姿时桌面净空不足/)).toBeVisible();
+    expect(startButton()).toBeDisabled();
+    expect(doubles.request.mock.calls.some(([m]) => m.op === "gravity_id_send_goal")).toBe(false);
+  });
+
   it("requires ARMED, warns about the gripper, and starts with observable joints and no persistent changes", async () => {
     const { user } = await setup();
     expect(screen.getByText(/主动 HOLD.*前馈.*超时/)).toBeVisible();
@@ -177,7 +197,7 @@ describe("GravityActionPanel", () => {
     const { user, view } = await startTask();
     emit(feedback);
     emit({ op: "disconnected" });
-    view.rerender(<GravityActionPanel connected={false} bridge={bridge} onSessionActiveChange={doubles.onSession} />);
+    view.rerender(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} connected={false} bridge={bridge} onSessionActiveChange={doubles.onSession} />);
     await act(async () => resolve(ack(started())));
     expect(screen.getByText("连接中断，停止未确认")).toBeVisible();
     expect(screen.queryByText("CAPTURING")).toBeNull();
@@ -186,7 +206,7 @@ describe("GravityActionPanel", () => {
     const command_id = started().command_id;
     const retained = { op: "gravity_id_task_status", command_id, known: true, terminal: true, status: "succeeded", busy: false };
     doubles.request.mockResolvedValueOnce({ ...retained, result: { ...result, command_id: "another" } });
-    view.rerender(<GravityActionPanel connected bridge={bridge} onSessionActiveChange={doubles.onSession} />);
+    view.rerender(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} connected bridge={bridge} onSessionActiveChange={doubles.onSession} />);
     expect(await screen.findByText(/终态与原任务不匹配/)).toBeVisible();
     expect(abortButton()).toBeEnabled();
     expect(doubles.request).toHaveBeenLastCalledWith({ op: "gravity_id_task_status", command_id });
@@ -225,15 +245,15 @@ describe("GravityActionPanel", () => {
 it("revokes arming when replay or a hidden panel blocks starting and preserves the cancel path", async () => {
   const { user, view } = await setup();
   await user.click(arm());
-  view.rerender(<GravityActionPanel bridge={bridge} startBlocked="回放中" />);
+  view.rerender(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} bridge={bridge} startBlocked="回放中" />);
   expect(arm()).not.toBeChecked();
   expect(startButton()).toBeDisabled();
   expect(screen.getByText("回放中")).toBeVisible();
-  view.rerender(<GravityActionPanel bridge={bridge} />);
+  view.rerender(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} bridge={bridge} />);
   expect(startButton()).toBeDisabled();
   await user.click(arm());
   await user.click(startButton());
-  view.rerender(<GravityActionPanel bridge={bridge} startBlocked="未就绪" />);
+  view.rerender(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} bridge={bridge} startBlocked="未就绪" />);
   expect(abortButton()).toBeEnabled();
   await user.click(abortButton());
   expect(doubles.request).toHaveBeenLastCalledWith(expect.objectContaining({ op: "gravity_id_cancel", command_id: started().command_id }));
@@ -269,7 +289,7 @@ it("keeps an in-progress task locked against delayed admission errors after a po
 
 it("recovers an existing task on load and requires verified fit selection before exporting", async () => {
   doubles.request.mockResolvedValueOnce({ op: "gravity_id_status", busy: true, command_id: "external-task", status: "executing" });
-  render(<GravityActionPanel bridge={bridge} />);
+  render(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} bridge={bridge} />);
   await waitFor(() => expect(abortButton()).toBeEnabled());
   expect(arm()).toBeDisabled();
   expect(screen.getByText("任务 external-task")).toBeVisible();
@@ -285,7 +305,7 @@ it("does not recover or cancel a pending task on a different robot", async () =>
   const oldListener = doubles.listener;
   const command_id = started().command_id;
   const before = doubles.request.mock.calls.length;
-  view.rerender(<GravityActionPanel connected bridge={bridge} connectionKey="other-robot" />);
+  view.rerender(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} connected bridge={bridge} connectionKey="other-robot" />);
   expect(screen.getByText(/请连接原机器人/)).toBeVisible();
   expect(screen.getByRole("button", { name: "核验任务" })).toBeDisabled();
   act(() => doubles.listener?.({ ...result, command_id }));
@@ -297,7 +317,7 @@ it("does not recover or cancel a pending task on a different robot", async () =>
   expect(screen.queryByText("拟合成功")).toBeNull();
   doubles.request.mockResolvedValueOnce({ op: "gravity_id_task_status", command_id, known: true, terminal: false,
     status: "awaiting_stop", busy: true });
-  view.rerender(<GravityActionPanel connected bridge={bridge} />);
+  view.rerender(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} connected bridge={bridge} />);
   await waitFor(() => expect(abortButton()).toBeEnabled());
   expect(doubles.request).toHaveBeenLastCalledWith({ op: "gravity_id_task_status", command_id });
   act(() => oldListener?.({ ...result, command_id }));
@@ -309,7 +329,7 @@ it("does not recover or cancel a pending task on a different robot", async () =>
 it("keeps arming blocked until an inconsistent initial state has been rechecked", async () => {
   const user = userEvent.setup();
   doubles.request.mockResolvedValueOnce({ ...idle, command_id: "still-halting", status: "awaiting_stop" });
-  render(<GravityActionPanel bridge={bridge} />);
+  render(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} bridge={bridge} />);
   expect(await screen.findByText(/任务状态字段冲突/)).toBeVisible();
   expect(arm()).toBeDisabled();
   doubles.request.mockResolvedValueOnce({ ...idle, command_id: "", status: "unknown", known: false, terminal: false });
@@ -322,7 +342,7 @@ it("signals availability only after a verified idle or terminal state", async ()
   const user = userEvent.setup();
   const available = vi.fn();
   doubles.request.mockRejectedValueOnce(new Error("状态查询超时"));
-  const view = render(<GravityActionPanel bridge={bridge} onAvailabilityChange={available} />);
+  const view = render(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} bridge={bridge} onAvailabilityChange={available} />);
   expect(await screen.findByText("状态查询超时")).toBeVisible();
   expect(available).not.toHaveBeenCalledWith(true);
   let reply!: (value: unknown) => void;
@@ -360,10 +380,10 @@ it("allows abort to preempt verification, preserves its ACK across stale replies
   doubles.request.mockRejectedValueOnce(new Error("查询超时"));
   await user.click(screen.getByRole("button", { name: "核验任务" }));
   expect(abortButton()).toBeDisabled();
-  view.rerender(<GravityActionPanel bridge={bridge} connected={false} />);
+  view.rerender(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} bridge={bridge} connected={false} />);
   expect(screen.getByRole("button", { name: "核验任务" })).toBeDisabled();
   doubles.request.mockResolvedValueOnce({ ...status, status: "awaiting_stop" });
-  view.rerender(<GravityActionPanel bridge={bridge} connected />);
+  view.rerender(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} bridge={bridge} connected />);
   expect(await screen.findByText("等待固件停稳")).toBeVisible();
   expect(abortButton()).toBeDisabled();
   expect(arm()).toBeDisabled();
@@ -392,7 +412,7 @@ it("retries an unconfirmed abort and keeps stop evidence when a late ACK arrives
 
 it("does not resend a cancellation accepted on the remote side", async () => {
   doubles.request.mockResolvedValueOnce({ op: "gravity_id_status", busy: true, command_id: "task", status: "canceling" });
-  render(<GravityActionPanel bridge={bridge} />);
+  render(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} bridge={bridge} />);
   expect(await screen.findByText("中止已受理，等待任务结束")).toBeVisible();
   expect(abortButton()).toBeDisabled();
   expect(screen.getByRole("button", { name: "核验任务" })).toBeEnabled();
@@ -446,7 +466,7 @@ it("distinguishes the MIT encoding envelope from per-axis output caps and blocks
   expect(arm()).not.toBeChecked();
   expect(arm()).toBeDisabled();
   expect(screen.getByRole("alert")).toHaveTextContent("需要新版 Bridge");
-  view.rerender(<GravityActionPanel connected bridge={bridge} wideSupported />);
+  view.rerender(<GravityActionPanel positions={zero} latestStationaryPositions={() => zero} connected bridge={bridge} wideSupported />);
   expect(within(proximal).getByText("24.3 N·m")).toBeVisible();
   expect(within(distal).getByText("6.3 N·m")).toBeVisible();
   await user.click(arm());

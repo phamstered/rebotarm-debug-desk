@@ -9,6 +9,8 @@ describe("identification range preview", () => {
     const poses=gravityStandardPoses();
     expect(poses).toHaveLength(12);
     expect(poses[0]).toEqual([.45,-.3,-.35,.3,.25,.35]);
+    expect(poses[2]).toEqual([.45,-1.1,-.8,.3,-.25,.35]);
+    expect(poses[3]).toEqual([-.45,-1.1,-.8,-.3,-.25,-.35]);
     expect(poses[4]).toEqual([.45,-.3,-1.25,.3,.25,-.35]);
     expect(poses[5]).toEqual([-.45,-.3,-1.25,-.3,.25,.35]);
     expect(poses[11]).toEqual([0,-1.1,-.8,-.3,.25,0]);
@@ -26,6 +28,9 @@ describe("identification range preview", () => {
     expect(preview).toBe("-1200000:1200000,-1600000:-150000,-1800000:-150000,-1000000:1000000,-1000000:1000000,-1500000:1500000");
     const poses = gravityWidePoses(ranges);
     expect(poses).toHaveLength(12);
+    expect(poses[0][2]).toBe(-.975);
+    expect(poses[2]).toEqual([1.2, -.875, -1.8, -1, -1, 1.5]);
+    expect(poses[3][2]).toBe(-.975);
     expect(poses[4]).toEqual([1.2, -1.6, -1.8, 1, 1, -1.5]);
     expect(poses[5]).toEqual([-1.2, -1.6, -1.8, -1, 1, 1.5]);
     expect(poses[10]).toEqual([0, -.15, -.975, 1, -1, 0]);

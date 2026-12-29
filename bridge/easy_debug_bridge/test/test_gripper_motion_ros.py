@@ -115,6 +115,12 @@ class MockRobot(Node):
         srdf += '</group><group_state name="home" group="arm">' + ''.join('<joint name="%s" value="0"/>' % j for j in ARM)
         srdf += '</group_state><group name="gripper"><joint name="%s"/></group>' % GRIPPER
         srdf += '<group name="arm_with_gripper">' + ''.join('<joint name="%s"/>' % j for j in ARM + [GRIPPER]) + '</group></robot>'
+        urdf = urdf.replace('</robot>',
+            '<link name="worktable"><collision><origin xyz="0 0 -0.75" rpy="0 0 0"/>'
+            '<geometry><box size="3 3 1.5"/></geometry></collision></link>'
+            '<joint name="worktable_fixed" type="fixed"><parent link="base_link"/><child link="worktable"/>'
+            '<origin xyz="0 0 0" rpy="0 0 0"/></joint></robot>')
+        srdf = srdf.replace('</robot>', '<disable_collisions link1="base_link" link2="worktable"/></robot>')
         params = {'robot_description': urdf, 'robot_description_semantic': srdf,
                   'moveit_manage_controllers': False,
                   'moveit_controller_manager': 'moveit_simple_controller_manager/MoveItSimpleControllerManager',

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { buildWideRange, gravityWidePoses, sweepFitsCapture, wideStartCheck, wideSweepSeconds, type WideRange, type WideStart } from "./identificationRangeLogic";
+import { gravityTablePlan } from "./gravityTableLogic";
+import { buildWideRange, gravityStandardPoses, gravityWidePoses, sweepFitsCapture, wideStartCheck, wideSweepSeconds, type WideRange, type WideStart } from "./identificationRangeLogic";
 import { nativeDesktop } from "./nativeWorkspaceLogic";
 
 type Inputs = {
@@ -28,6 +29,10 @@ export function useIdentificationRange({
   const unavailable = !connected || !nativeDesktop() ? "大行程需要原生桌面实时连接" :
     !supported ? "当前连接不支持大行程，请检查 Bridge 和控制栈版本" : "";
   const plan = useMemo(() => wide ? buildWideRange(urdf, axis) : undefined, [urdf, axis, wide]);
+  const table = useMemo(() => axis === undefined && !running && !plan?.error ?
+    gravityTablePlan(plan ? gravityWidePoses(plan.ranges, true) : gravityStandardPoses()) : undefined,
+    [axis, running, plan]);
+  const clearance = useMemo(() => !blocked ? table?.(positions) : undefined, [table, positions, blocked]);
   const speedValid = velocity !== undefined && velocity >= .001 && velocity <= .15;
   const exceedsCapacity = axis !== undefined && plan?.ranges.length && positions &&
     !sweepFitsCapture(plan.ranges[0], positions[axis]);
@@ -37,7 +42,7 @@ export function useIdentificationRange({
     (inMotion ? "请等待六轴停稳，速度绝对值均须 ≤ 0.02 rad/s" : "") ||
     (axis === undefined && !speedValid ? "大行程换姿速度须在 0.001–0.15 rad/s 范围内" : "") : "";
   const shown = running ? submitted : plan;
-  const ready = !blocked && !running && !issue && (wide || !standardBlocked);
+  const ready = !blocked && !running && !issue && !clearance?.issue && (wide || !standardBlocked);
 
   function clear() {
     setConfirmed(false);
@@ -50,10 +55,12 @@ export function useIdentificationRange({
   useEffect(() => { if (!running) setSubmitted(undefined); }, [running]);
 
   function gravityStartIssue(actual?: number[]) {
-    if (!plan || axis !== undefined) return "";
+    if (axis !== undefined) return "";
+    if (!plan) return table?.(actual).issue ?? "";
     if (!actual) return "缺少新鲜的六轴停稳反馈";
     const current = wideStartCheck(plan.ranges, actual, managedHard);
-    return current.issue || (current.homeEntry?.joints !== start?.homeEntry?.joints ? "起步路径已变化" : "");
+    return current.issue || (current.homeEntry?.joints !== start?.homeEntry?.joints ? "起步路径已变化" : "") ||
+      table?.(actual).issue || "";
   }
 
   function submit(send: (preview?: string) => void, actual?: number[]) {
@@ -71,7 +78,7 @@ export function useIdentificationRange({
   }
 
   return {
-    clear, submit, gravityStartIssue,
+    clear, submit, gravityStartIssue, clearance: !issue ? clearance : undefined,
     canArm: ready && (!wide || confirmed),
     wide: !!shown,
     outside: !running && !!positions && !!start?.issue,
@@ -84,6 +91,7 @@ export function useIdentificationRange({
         </button>)}
       </div>
       {!running && !wide && unavailable && <small>{unavailable}</small>}
+      {!shown && !running && refusal && <strong role="alert">{refusal}</strong>}
       {shown && <Preview plan={shown} positions={running ? undefined : positions} issue={running ? "" : issue || refusal}
         homeEntry={running ? undefined : start?.homeEntry} />}
       {wide && !running && <label className="ga-check">

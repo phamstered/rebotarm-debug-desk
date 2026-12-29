@@ -40,6 +40,7 @@ export type BridgeHelloInfo = {
   wideIdentificationSupported?: boolean;
   managedGravitySupported?: boolean;
   gravityProfilesSupported?: boolean;
+  gravityTableSupported?: boolean;
   runtimeGateway?: boolean;
   controllersInfoSupported?: boolean;
   topicUnsubscribeSupported?: boolean;
