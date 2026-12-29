@@ -81,6 +81,7 @@ describe("gravityIdentificationLogic ARMED gate", () => {
     if (!ok.ok) throw new Error("expected ok");
     expect(ok.payload).toMatchObject({
       op: "gravity_id_send_goal",
+      gravity_table_version: 2,
       request_id: "r2",
       confirmation: "ARMED",
       joint_mask: 0b011110,

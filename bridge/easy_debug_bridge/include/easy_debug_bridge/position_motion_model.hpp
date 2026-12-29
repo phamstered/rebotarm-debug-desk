@@ -2,6 +2,8 @@
 #include "position_motion_core.hpp"
 #include "gripper_motion_core.hpp"
 #include <boost/property_tree/xml_parser.hpp>
+#include <array>
+#include <sstream>
 namespace easy_debug_bridge {
 inline void validate_gripper_motion_model(const std::string &urdf, const std::string &srdf,
     const GripperCalibration &calibration) {
@@ -41,11 +43,62 @@ inline void validate_gripper_motion_model(const std::string &urdf, const std::st
   }
   if (!gripper || !combined) throw std::runtime_error("缺少 gripper/arm_with_gripper 规划组");
 }
+// Validate the live move_group parameters. A new overlay on disk does not
+// imply that an already running planner loaded the matching URDF and SRDF.
+inline void require_worktable(const boost::property_tree::ptree &robot,
+                              const boost::property_tree::ptree &semantic) {
+  using Tree = boost::property_tree::ptree;
+  const auto check = [](bool ok) {
+    if (!ok) throw std::runtime_error(
+        "MoveIt 缺少有效的 base_link z=0 工作台或错误放行了碰撞，请核对模型并重启规划服务");
+  };
+  const auto vector_is = [](const Tree &node, const char *path, std::array<double, 3> expected) {
+    std::istringstream stream(node.get<std::string>(path, ""));
+    for (const double value : expected) {
+      double actual;
+      if (!(stream >> actual) || actual != value) return false;
+    }
+    return (stream >> std::ws).eof();
+  };
+  bool link = false, fixed = false, base = false, mount = false;
+  for (const auto &[tag, node] : robot) {
+    const auto name = node.get<std::string>("<xmlattr>.name", "");
+    if (tag == "link" && name == "base_link") {check(!base); base = true;}
+    if (tag == "link" && name == "worktable") {
+      check(!link && node.count("collision") == 1 &&
+            vector_is(node, "collision.origin.<xmlattr>.xyz", {0, 0, -.75}) &&
+            vector_is(node, "collision.origin.<xmlattr>.rpy", {0, 0, 0}) &&
+            vector_is(node, "collision.geometry.box.<xmlattr>.size", {3, 3, 1.5}));
+      link = true;
+    }
+    if (tag == "joint" && (name == "worktable_fixed" ||
+        node.get<std::string>("child.<xmlattr>.link", "") == "worktable")) {
+      check(!fixed && name == "worktable_fixed" && node.get<std::string>("<xmlattr>.type", "") == "fixed" &&
+            node.get<std::string>("parent.<xmlattr>.link", "") == "base_link" &&
+            node.get<std::string>("child.<xmlattr>.link", "") == "worktable" &&
+            vector_is(node, "origin.<xmlattr>.xyz", {0, 0, 0}) && vector_is(node, "origin.<xmlattr>.rpy", {0, 0, 0}));
+      fixed = true;
+    }
+  }
+  for (const auto &[tag, node] : semantic) {
+    check(tag != "disable_default_collisions");
+    if (tag != "disable_collisions") continue;
+    const auto a = node.get<std::string>("<xmlattr>.link1", "");
+    const auto b = node.get<std::string>("<xmlattr>.link2", "");
+    if (a == "worktable" || b == "worktable") {
+      check(!mount && (a == "base_link" || b == "base_link"));
+      mount = true;
+    }
+  }
+  check(link && fixed && base && mount);
+}
+
 inline PositionMotionModel position_motion_model(const std::string &urdf, const std::string &srdf) {
   using boost::property_tree::ptree;
   ptree robot, semantic;
   std::istringstream urdf_stream(urdf), srdf_stream(srdf);
   read_xml(urdf_stream, robot); read_xml(srdf_stream, semantic);
+  require_worktable(robot.get_child("robot"), semantic.get_child("robot"));
   PositionMotionModel result;
   std::vector<std::string> home_names, group_names;
   std::vector<double> home_values;

@@ -76,11 +76,13 @@ class Tests(unittest.TestCase):
             self.assertEqual(io.events, [])
         io = IO('POS_VEL')
         io.current.update(identification=preset, gravity_profiles_version=1, prepared=False,
+                          gravity_table_version=2, gravity_table_hold=False,
                           launch_drive_mode='POS_VEL', first_pos_vel_ack=True, first_mit_ack=False)
         io.firmware.selected_joint_mask = 127
         io.firmware.lease_id, io.firmware.owner_source_id, io.firmware.reject_code = 5, 42, 0
         self.assertEqual(remote.transition(io, 'ready', 'POS_VEL', 127, .2, preset)['identification'], preset)
-        for key, value in [('gravity_profiles_version', 0), ('prepared', True), ('first_mit_ack', True),
+        for key, value in [('gravity_table_version', 1), ('gravity_table_hold', True),
+                           ('gravity_profiles_version', 0), ('prepared', True), ('first_mit_ack', True),
                            ('launch_drive_mode', 'MIT'), ('lease_id', 3), ('source_id', '43')]:
             other = copy.deepcopy(io)
             other.current[key] = value
@@ -103,6 +105,10 @@ class Tests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, '预设'):
                 remote.transition(io, 'ready', 'MIT', 127, .2, preset)
             io.current['identification'] = preset
+            if preset == 'gravity':
+                with self.assertRaisesRegex(RuntimeError, '桌面净空'):
+                    remote.transition(io, 'ready', 'MIT', 127, .2, preset)
+                io.current.update(gravity_table_version=2, gravity_table_hold=False)
             receipt = remote.transition(io, 'ready', 'MIT', 127, .2, preset)
             self.assertEqual(receipt['identification'], preset)
             io = self.resident('MIT')

@@ -926,6 +926,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           wideIdentificationSupported: message.wide_identification_supported,
           managedGravitySupported: message.managed_gravity_supported,
           gravityProfilesSupported: message.gravity_profiles_supported,
+          gravityTableSupported: message.gravity_table_supported,
           bridgeBuildId: message.bridge_build_id,
           rosDistro: message.ros_distro,
           topicUnsubscribeSupported: message.topic_unsubscribe_supported,
@@ -1374,6 +1375,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         wideIdentificationSupported: hello.wide_identification_supported,
         managedGravitySupported: hello.managed_gravity_supported,
         gravityProfilesSupported: hello.gravity_profiles_supported,
+        gravityTableSupported: hello.gravity_table_supported,
         rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported,
         rgbdSubscriptionIdSupported: hello.rgbd_subscription_id_supported,
@@ -1450,6 +1452,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         wideIdentificationSupported: hello.wide_identification_supported,
         managedGravitySupported: hello.managed_gravity_supported,
         gravityProfilesSupported: hello.gravity_profiles_supported,
+        gravityTableSupported: hello.gravity_table_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported }));
       const versionCheck = checkBridgeVersion(hello);
       setBridgeVersionCheck(versionCheck);
@@ -2221,6 +2224,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           wideSupported={bridgeHello?.wideIdentificationSupported === true}
           managedSupported={bridgeHello?.managedGravitySupported === true}
           profilesSupported={bridgeHello?.gravityProfilesSupported === true}
+          tableSupported={bridgeHello?.gravityTableSupported === true}
           trajectoryDrive={positionMotion.trajectoryDrive}
           controllers={rosControl}
           hardwareMode={hardwareStatus?.mode}

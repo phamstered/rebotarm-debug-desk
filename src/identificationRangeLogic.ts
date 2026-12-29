@@ -136,22 +136,22 @@ export function wideStartIssue(ranges: Interval[], positions?: readonly number[]
   return wideStartCheck(ranges, positions).issue;
 }
 
-// Wide pose order used by GravityIdentificationNode. Poses 5 and 6 take J2 low.
+// TABLE_Z0_V2. Mirror gravity_identification_path.hpp, including the
+// shoulder and wrist exceptions for the larger travel.
 const poseSigns = [
   [1, 1, 1, 1, 1, 1], [-1, 1, 1, -1, 1, -1],
-  [1, -1, 1, 1, -1, 1], [-1, -1, 1, -1, -1, -1],
-  [1, -1, -1, 1, 1, -1], [-1, -1, -1, -1, 1, 1],
+  [1, -1, 0, 1, -1, 1], [-1, -1, 0, -1, -1, -1],
+  [1, 1, -1, 1, 1, -1], [-1, 1, -1, -1, 1, 1],
   [1, -1, -1, 1, -1, -1], [-1, -1, -1, -1, -1, 1],
   [1, 0, 1, -1, 0, 1], [-1, 0, -1, 1, 0, -1],
   [0, 1, 0, 1, -1, 0], [0, -1, 0, -1, 1, 0],
 ];
 
-// STANDARD_12_V1 has a smaller shoulder amplitude, so poses 5/6 use J2 high.
 export function gravityStandardPoses() {
   const centers = [0, -.7, -.8, 0, 0, 0];
   const amplitudes = [.45, .4, .45, .3, .25, .35];
-  return poseSigns.map((signs, i) => signs.map((sign, j) =>
-    microrad(centers[j] + amplitudes[j] * (j === 1 && (i === 4 || i === 5) ? 1 : sign)) / 1e6));
+  return poseSigns.map(signs => signs.map((sign, j) =>
+    microrad(centers[j] + amplitudes[j] * sign) / 1e6));
 }
 
 export function gravityStart(positions?: number[]) {
@@ -166,9 +166,26 @@ export function matchesGravityStart(confirmed?: string, actual?: number[]) {
   return q.length === 6 && actual!.every((value, j) => Math.abs(value - q[j] / 1e6) <= .003);
 }
 
-export function gravityWidePoses(ranges: Interval[]) {
-  return poseSigns.map(signs => ranges.map(({ axis, lower, upper }) =>
-    signs[axis] === 0 ? (lower + upper) / 2 : signs[axis] < 0 ? lower : upper));
+// The controller rounds range endpoints inward before forming midpoints.
+function inward(x: number, upper: boolean) {
+  const rounded = new Float32Array([x]);
+  if (upper ? rounded[0] > x : rounded[0] < x) {
+    const bits = new Uint32Array(rounded.buffer);
+    bits[0] += (x < 0) === upper ? 1 : -1;
+  }
+  return rounded[0];
+}
+
+export function gravityWidePoses(ranges: Interval[], wire = false) {
+  const wide = poseSigns.map(row => row.slice());
+  wide[0][2] = 0;
+  wide[2] = [1, 0, -1, -1, -1, 1];
+  wide[4][1] = wide[5][1] = -1;
+  return wide.map(signs => ranges.map(({ axis, lower, upper }) => {
+    const lo = wire ? inward(lower, false) : lower;
+    const hi = wire ? inward(upper, true) : upper;
+    return signs[axis] === 0 ? (lo + hi) / 2 : signs[axis] < 0 ? lo : hi;
+  }));
 }
 
 export function wideSweepSeconds({ lower, upper }: Interval, start: number) {

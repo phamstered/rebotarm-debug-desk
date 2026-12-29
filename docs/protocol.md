@@ -210,7 +210,7 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 - `range_confirmation:"URDF_90"` 表示单独核对了行程。
 - `range_preview` 为端点字符串，单轴摩擦一组，重力按 J1–J6 顺序六组。按 `floor(rad × 1000000 + 0.5)` 取整数微弧度，组内用冒号连接上下限，组间用逗号连接，不带空格、加号、前导零或负零。配套模型 J2 摩擦示例为 `"-2983000:-157000"`。六轴重力示例为 `"-1200000:1200000,-1600000:-157000,-1800000:-157000,-1000000:1000000,-1000000:1000000,-1500000:1500000"`。
 
-远端重算 URDF 两端各内收跨度的 5% 后与任务限位的交集，预览只参与比较。缺字段、起点不符合对应任务要求或预览不匹配时拒绝。摩擦测试轴和旧版独占重力的六轴起点必须在区间内。受管重力另允许从 HOME 附近进入。两类自动路径均无避障规划。
+远端重算 URDF 两端各内收跨度的 5% 后与任务限位的交集，预览只参与比较。缺字段、起点不符合对应任务要求或预览不匹配时拒绝。摩擦测试轴和旧版独占重力的六轴起点必须在区间内。受管重力另允许从 HOME 附近进入。两类自动路径均不会自动绕障。重力任务独立核验 z=0 桌面净空。
 
 ### 摩擦力辨识的单轴自动往返
 
@@ -263,7 +263,13 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 
 `hello.gravity_task_supported` 表示支持既有重力任务生命周期。`hello.managed_gravity_supported:true` 另外要求兼容模式、配套 Action 和 `managed_gravity.hpp`、大行程与直接轨迹支持、Controller 查询能力和标准 `/stm32` 话题。它描述构建能力。运行中的控制器组合由 `controllers_info` 和 `position_motion_observe.trajectory_drive` 独立核验。自动执行仅在原生桌面开放，依赖原生会话续租。
 
-`hello.gravity_profiles_supported:true` 还要求编译所用 overlay 包含 `gravity_profiles.hpp`。运行时的 `trajectory_drive.identification` 可为 `none`、`gravity`、`gravity_pos_vel` 或 `friction`。仅七轴受管重力插件报告 `gravity_profiles_version=1`，并通过启动模式、首帧应答和未处于切换准备态核验后，Bridge 才附带 `trajectory_drive.gravity_drive_identity`。该字符串为 `boot_id:control_epoch:source_id:lease_id`，依次为十进制 uint64、uint32、uint64、uint32，不能在 JS 中将两个 64 位值转成浮点数。前三项为正，MIT 的租约为 0，POS_VEL 必须为正。
+`hello.gravity_profiles_supported:true` 还要求编译所用 overlay 包含 `gravity_profiles.hpp`。运行时的 `trajectory_drive.identification` 可为 `none`、`gravity`、`gravity_pos_vel` 或 `friction`。具备 `gravity_profiles_version=1` 的七轴受管重力预设可附带 `trajectory_drive.gravity_drive_identity`。该身份用于绑定会话，锁存后仍可出现，不能单独作为放行凭据。该字符串为 `boot_id:control_epoch:source_id:lease_id`，依次为十进制 uint64、uint32、uint64、uint32，不能在 JS 中将两个 64 位值转成浮点数。前三项为正，MIT 的租约为 0，POS_VEL 必须为正。
+
+#### 桌面净空版本
+
+- 编译时具备 Gravity Action 和 `gravity_table.hpp` 且未处于 Runtime 模式的 Bridge 可以声明 `hello.gravity_table_supported:true`。原生端和 Bridge 对全部自动重力启动请求要求 `gravity_table_version:2`，这是独立于驱动模式和拟合协议的路径版本。客户端不能下发自定义姿态。查询、取消、停机不因缺少此启动标记被拦截。
+- `trajectory_drive.gravity_table_version` 为 2 或未核验时的 0。`gravity_table_hold` 表示受管驱动净空保持已锁存。新受管目标要求版本 2、未锁存、身份和全部原有准入条件满足。任一姿态的检查点高度低于 80 mm 拒绝预检，实测或参考低于 60 mm 触发受管保持。锁存后不能恢复运动或续租。POS_VEL 保持仍上报 TRACK，只有同一七轴会话、控制器、新鲜固件反馈、保持标志和静止证据均满足时，才允许确认本次任务停止。
+- 运动学预览采用 `TABLE_Z0_V2`，桌面是 `base_link` 下 z=0。配套版本、模型与几何限制见[操作说明](./gravity-identification#桌面净空)。
 
 #### 受管重力辨识
 
@@ -272,6 +278,7 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 ```json
 {
   "op": "gravity_id_send_goal",
+  "gravity_table_version": 2,
   "gravity_route": "managed_mit_v1",
   "managed_start_urad": "0,-700000,-800000,0,0,0",
   "command_id": "goal-uuid",
@@ -295,13 +302,13 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 - `gravity_route` 和 `managed_start_urad` 必须同时出现。`managed_start_urad` 是按 J1–J6 排列的 6 个十进制 int32 微弧度值，用逗号分隔，禁止空格、前导零、加号或负零。任一轴起点变化超过 0.003 rad 须重新确认。`mode=0`、`joint_mask=1..63`，禁止自定义姿态。锁定夹爪，禁止写 YAML 和热加载，路径为空。只有拟合轴受到掩码筛选，六轴均可运动。
 - 受管速度 0.001–0.15 rad/s，静稳时间大于 0 且至多 60 s，单姿采样 0.1–60 s，至少 5 个独立样本。`max_effort_nm` 大于 0 且至多 28 N·m。MIT 逐轴约束前馈，POS_VEL 只检查模型，不通过命令限制电机力矩。`command_timeout_ms` 为正数，受管控制器核验关节反馈年龄时最多取 250 ms。大行程还需 `range_confirmation:"URDF_90"` 和六组 `range_preview`。
 - 受管大行程的 `range_preview` 仍只描述 12 姿采样区间。区间外起步仅限六轴均距配套 HOME `[0, -0.01, -0.01, 0, 0, 0]` 不超过 0.1 rad，且 HOME 和实测起点均在 URDF 硬限内。`managed_start_urad` 仍传确认时的实测起点。控制器按最新实测位置生成首段，各轴进入即收回该轴的起步余量。无需新增字段，旧控制器会拒绝区间外起步，禁止自动降级。
-- Bridge 核验七轴实际驱动、专用控制器和接口、运动命令与失能订阅者，向 `/gravity_identification_controller/identify` 转发原有 Action 类型。`pose_set_id` 第二项始终为 `managed_start_urad`。目标由控制栈生成，服务缺失或能力不符时拒绝，禁止回退到旧节点。
+- Bridge 核验七轴实际驱动、专用控制器和接口、运动命令与失能订阅者，向 `/gravity_identification_controller/identify` 转发原有 Action 类型。`pose_set_id` 共三项。第一项见下表，第二项始终为 `managed_start_urad`，第三项必须是 `TABLE_Z0_V2`。目标由控制栈生成，服务缺失或能力不符时拒绝，禁止回退到旧节点。
 
 | WebSocket `gravity_route` | `identification` | ROS `mode` | `pose_set_id` 第一项 |
 |---|---|---|---|
-| `managed_mit_v1` | `gravity` | 4 或 5 | 小行程 `STANDARD_12_V1`，大行程 `range_preview` |
-| `managed_mit_measured_v1` | `gravity` | 6 | 仅小行程 `STANDARD_12_J13_V1` |
-| `managed_pos_vel_v1` | `gravity_pos_vel` | 7 或 8 | 小行程 `STANDARD_12_V1`，大行程 `range_preview` |
+| `managed_mit_v1` | `gravity` | 4 或 5 | 小行程 `STANDARD_12_V2`，大行程 `range_preview` |
+| `managed_mit_measured_v1` | `gravity` | 6 | 仅小行程 `STANDARD_12_J13_V2` |
+| `managed_pos_vel_v1` | `gravity_pos_vel` | 7 或 8 | 小行程 `STANDARD_12_V2`，大行程 `range_preview` |
 
 原 MIT 路径禁止附加 `gravity_drive_identity`。后两种必须原样传回已确认的该字段，要求新能力、身份新鲜且匹配。除六轴位置与速度的 12 个接口和夹爪位置与速度的 2 个接口外，MIT 辨识控制器还应占用六轴 effort。POS_VEL 的专用采集器不占用任何命令接口，要求协议 4、四项七轴掩码、全部实际模式、TRACK、有效控制源和租约、操作成功及非零已接纳序号，换姿速度不得超过 `motor_speed_limit`。
 
@@ -313,9 +320,9 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 
 旧版请求省略 `gravity_route`、`managed_start_urad` 和 `gravity_drive_identity`，只允许走 `/StartGravityID`。不得与受管会话并用。按[重力任务操作说明](./gravity-identification)启动 `state_only:=true` 和独立 Action，核对整组指令通道独占。
 
-- 大行程另需上述两个行程字段，显式指定 `mode=0`、非零的六位拟合掩码、`max_velocity_rad_s`（0.001–0.15）、`write_yaml` 与 `hot_reload`。禁止 WebSocket 传非空姿态集。只有 Bridge 可以将通过检查的大行程请求转换为 ROS Action `mode=2`、`pose_set_id=["URDF_90", range_preview]`。控制栈保留原重力软限位并预检换姿力矩。
-- 小行程且前馈上限超过 10 N·m 时，Bridge 使用 ROS Action `mode=3` 和空姿态集。沿用小行程姿态，新版节点核验扩展前馈请求，旧节点会拒绝未知模式。WebSocket 不能直接指定 ROS 模式 2 至 5。
-- WebSocket 只支持 `mode=0`（FULL_ARM），拒绝 `mode=1`（PAYLOAD）。默认 12 个姿态，不做避障规划。`joint_mask` **仅选拟合轴，全部六轴都可能运动**。默认选 J2–J5（`0x1E`）。常用模型的 J1、J6 重力变化通常不足。Desk 禁止空选。小行程旧客户端省略掩码或传零时 Bridge 仍按 `0x3F` 处理。
+- 大行程另需上述两个行程字段，显式指定 `mode=0`、非零的六位拟合掩码、`max_velocity_rad_s`（0.001–0.15）、`write_yaml` 与 `hot_reload`。禁止 WebSocket 传非空姿态集。Bridge 对通过检查的独占请求统一使用外层 ROS Action `mode=9`。大行程为 `pose_set_id=["TABLE_Z0_V2","2","URDF_90",range_preview]`。控制栈保留原重力软限位，预检全程桌面净空与力矩。
+- 小行程为 `pose_set_id=["TABLE_Z0_V2","0"]`。前馈上限超过 10 N·m 时改用 `["TABLE_Z0_V2","3"]`。旧节点会拒绝外层模式 9，新节点拒绝旧外层模式和不匹配的姿态集。WebSocket 不能指定这些 ROS 模式。
+- WebSocket 只支持 `mode=0`（FULL_ARM），拒绝 `mode=1`（PAYLOAD）。默认 12 个姿态，遇到低净空路径会拒绝，不能自动绕障。`joint_mask` **仅选拟合轴，全部六轴都可能运动**。默认选 J2–J5（`0x1E`）。常用模型的 J1、J6 重力变化通常不足。Desk 禁止空选。小行程旧客户端省略掩码或传零时 Bridge 仍按 `0x3F` 处理。
 - 配套节点在运动前根据模型核验所选轴的可观测性。要求三路新鲜的 JointState、HardwareStatus 和 MotorControlStatus，六轴静稳、七轴 MIT 均已核验、无 V2 所有者和租约，命令有订阅者。起始时 HardwareStatus 与 MotorControlStatus 必须同为 DISABLE，最后接纳序号一致且非零，驱动回读须为 `disabled_verified=true` 且 `enabled_joint_mask=0`。节点接续已接纳序号，首个 HOLD 经回读确认后才进入 TRACK。掩码和 V2 通道不能同时控制。若启用 `lock_gripper`，配套节点保持启动时的夹爪原始位置。关闭该项只将夹爪控制字段清零，七轴命令仍可能使能夹爪。旧版节点可能给出 0 rad 目标。
 - Desk 提交的数值必须为有限正数，静稳与单姿态采样时长各不超过 60 秒，前馈上限默认 10 N·m、最大 28 N·m，超过 10 的输入须在转换为 ROS float32 后仍高于 10（J1–J3 编码 28，J4–J6 编码 10）。实际前馈还受节点配置及 MIT 命令上限 24.3 / 6.3 N·m 约束，换姿速度不低于 0.001 rad/s。静置采样仍用 TRACK、零目标速度与重力前馈。`command_timeout_ms` 只传给主机端，不能改写固件约 100 ms 的保护 HOLD 和约 500 ms 的故障 11 超时。
 - `write_yaml` 与 `hot_reload` 独立，默认均关闭。启用写入会覆盖 Jetson 同名文件，空路径按节点默认路径处理。YAML 覆盖六轴，未拟合轴为先验值。配套节点的热加载仅请求更新已拟合轴。需要已配置的 `gravity_compensation_controller` 支持 `expected_gravity_params`、原子写入及读回核验。独占运行时若没有可用控制器，后续可导出报告再用 CLI 应用。结果 `success:true` 仍可能伴随 `message` 含 `hot_reload deferred`，此时不能推断运行时更新成功。
@@ -593,6 +600,8 @@ Jetson 为 RGB 和深度各保留采集时间最新的三帧，选取互为时�
 Bridge 取得写锁后、发出首个分片前检查二进制预览的剩余写入时间。少于 50 ms 时跳过整帧并计入 `delivery_stats.preview_dropped`，保留连接。跳过的 RGBD 帧不会替换可供抓取核验的快照。目标进入 `uncertain` 后停止对该目标做图像处理，失效通知成功送出后，同一目标的跟踪图降至最多 1 Hz，原始时间戳与失效状态保持不变。
 
 ## MoveIt2 保存点位执行
+
+Bridge 通过 ROS 读取运行中 `/move_group` 的 `robot_description` 和 `robot_description_semantic`。要求唯一的 `worktable_fixed` 将 `worktable` 固定到 `base_link`，关节变换为零，碰撞盒中心 `[0,0,-0.75]`、RPY 为零、尺寸 `[3,3,1.5]` 米。与工作台有关的免检对仅允许固定底座，拒绝默认关闭碰撞的配置。缺失、旧版或错误的规划模型会报告模型错误并拒绝点位请求。普通点位无新增 WebSocket 字段。上位机展示的物理 URDF 可以没有工作台。
 
 固定组为 `arm`（joint1–joint6）、`gripper`（独立夹爪）或 `arm_with_gripper`（联合七自由度）。固定 MoveIt Action `/move_action`，执行仅允许真实 `arm_trajectory_controller` 和可选 `gripper_trajectory_controller`；客户端不能指定组名或任意 Action/Topic。
 

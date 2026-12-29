@@ -90,13 +90,13 @@ def gravity(binary):
         wide = dict(range_confirmation='URDF_90', range_preview=preview)
 
         def submit(**changes):
-            fields = dict(command_id=str(uuid.uuid4()), confirmation='ARMED', mode=0, joint_mask=30,
+            fields = dict(command_id=str(uuid.uuid4()), confirmation='ARMED', mode=0, joint_mask=30, gravity_table_version=2,
                           pose_set_id=[], max_velocity_rad_s=.15, max_effort_nm=10., write_yaml=False, hot_reload=False)
             fields.update(changes)
             return ws.request('gravity_id_send_goal', **fields)
 
         time.sleep(.5)
-        for invalid in [dict(mode=2), dict(mode=3), dict(pose_set_id=['URDF_90', preview]),
+        for invalid in [dict(gravity_table_version=1), dict(mode=2), dict(mode=3), dict(pose_set_id=['URDF_90', preview]),
                         dict(max_effort_nm=10.0000001),
                         dict(max_effort_nm=28.01), dict(wide, max_effort_nm=28.01), dict(max_effort_nm=1.e-60),
                         dict(range_confirmation='URDF_90'), dict(range_preview=preview),
@@ -113,8 +113,8 @@ def gravity(binary):
             reply = submit(max_effort_nm=cap, **options)
             assert reply.get('accepted'), reply
             goal = robot.goals[-1]
-            assert goal.mode == mode
-            assert list(goal.pose_set_id) == (['URDF_90', preview] if options else [])
+            assert goal.mode == 9
+            assert list(goal.pose_set_id) == ['TABLE_Z0_V2', str(mode)] + (['URDF_90', preview] if options else [])
             assert math.isclose(goal.max_velocity_rad_s, .15, abs_tol=1.e-7)
             assert goal.max_effort_nm == cap
             wait_for(lambda: ws.request('gravity_id_task_status', command_id=reply['command_id'])['terminal'])

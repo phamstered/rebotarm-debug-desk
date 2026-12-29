@@ -46,12 +46,23 @@ int main() {
     f.status.enabled_joint_mask=f.status.selected_joint_mask=127;
     f.status.last_command_sequence=91;
     f.status.operation_state=2;
+    assert(!d.verified_gravity(f, now, true, !pos_vel, pos_vel ? 7 : 4));
+    d.runtime.gravity_table = true;
     for (uint8_t profile=0; profile<10; ++profile) {
       const bool ok = pos_vel ? (profile==7 || profile==8) : (profile>=4 && profile<=6);
       assert(d.verified_gravity(f,now,true,!pos_vel,profile) == ok);
       assert(!d.verified_gravity(f,now,false,!pos_vel,profile));
       assert(!d.verified_gravity(f,now+500ms,true,!pos_vel,profile));
     }
+    d.runtime.switch_hold = d.runtime.gravity_table_hold = true;
+    assert(!d.verified_gravity(f,now,true,!pos_vel,pos_vel?7:4));
+    assert(d.verified_gravity_table_hold(f,now,true,false,7) == pos_vel);
+    assert(!d.verified_gravity_table_hold(f,now,true,false,4));
+    assert(!d.verified_gravity_table_hold(f,now,true,true,7));
+    assert(!d.verified_gravity_table_hold(f,now+500ms,true,false,7));
+    d.runtime.switch_hold = false;
+    assert(!d.verified_gravity_table_hold(f,now,true,false,7));
+    d.runtime.gravity_table_hold = false;
     d.runtime.gravity_profiles=false;
     assert(!d.verified_gravity(f,now,true,!pos_vel,pos_vel?7:6));
     if (!pos_vel) continue;

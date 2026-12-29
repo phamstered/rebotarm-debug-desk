@@ -34,6 +34,7 @@ type Props = {
   wideSupported?: boolean;
   managedSupported?: boolean;
   profilesSupported?: boolean;
+  tableSupported?: boolean;
   sweepModelReady?: boolean;
   trajectoryDrive?: TrajectoryDriveStatus;
   controllers?: RosControlStatus | null;
@@ -112,7 +113,7 @@ function SweepPreview({ plan }: { plan: SweepPlan }) {
 
 export function GravityIdentificationPage({
   bridge, connected, connectionKey, topic = "/stm32/joint_states", urdf = "", liveBlocked = "", sweepSupported, directionSupported, tripleSupported, wideSupported,
-  onSessionActiveChange, onBusyChange, onBack, managedSupported, profilesSupported, sweepModelReady, trajectoryDrive, controllers, hardwareMode, onControl,
+  onSessionActiveChange, onBusyChange, onBack, managedSupported, profilesSupported, tableSupported, sweepModelReady, trajectoryDrive, controllers, hardwareMode, onControl,
 }: Props) {
   const preset = identificationPreset(trajectoryDrive);
   const posVel = preset === "gravity-pos-vel-id";
@@ -128,7 +129,10 @@ export function GravityIdentificationPage({
     identificationIssue(posVel ? "gravity-pos-vel-id" : "gravity-id", trajectoryDrive, controllers) ||
     (posVel ? (hardwareMode === 1 ? "" : "等待七轴 POS_VEL 跟踪反馈") :
       hardwareMode === 0 || hardwareMode === 1 ? "" : "等待七轴 MIT 保持或跟踪反馈");
-  const presetKey = JSON.stringify([trajectoryDrive?.boot_id, trajectoryDrive?.control_epoch,
+  const tableIssue = !tableSupported ? "自动重力辨识需要桌面净空检查 V2，请更新 Bridge 和控制栈后重连" :
+    managed && trajectoryDrive?.gravity_table_hold ? "桌面净空不足，已锁存保持。请核验停稳，可靠支撑后失能并重建会话" :
+    managed && trajectoryDrive?.gravity_table_version !== 2 ? "等待重力辨识驱动确认桌面净空检查 V2" : "";
+  const presetKey = JSON.stringify([tableIssue, trajectoryDrive?.boot_id, trajectoryDrive?.control_epoch,
     trajectoryDrive?.source_id, trajectoryDrive?.lease_id, trajectoryDrive?.drive_mode,
     trajectoryDrive?.motor_speed_limit, driveIdentity, preset, managed]);
   useEffect(() => setLegacy(false), [bridge, connectionKey, canUseLegacy]);
@@ -308,7 +312,7 @@ export function GravityIdentificationPage({
           onAvailabilityChange={setGravityAvailable} urdf={urdf} wideSupported={wideSupported}
           positions={feedback ? undefined : capture.positions} inMotion={inMotion}
           latestStationaryPositions={capture.latestStationaryPositions}
-          startBlocked={tab !== "action" ? "请先打开自动重力任务" : !nativeDesktop() ? "自动重力任务需使用原生桌面" : liveBlocked} />
+          startBlocked={tab !== "action" ? "请先打开自动重力任务" : !nativeDesktop() ? "自动重力任务需使用原生桌面" : liveBlocked || tableIssue} />
       </div>
       {tab !== "action" && <div className="id-content">
         <section className="id-card id-task" aria-label="当前任务" data-active={!!progress}>

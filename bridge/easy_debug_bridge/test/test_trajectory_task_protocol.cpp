@@ -86,7 +86,7 @@ void directional_friction() {
     rejects([&]{ parse_friction_request(bad); });
   }
   for (const auto *key : {"friction_direction", "friction_start_urad"}) {
-    auto gravity = json(R"({"confirmation":"ARMED"})");
+    auto gravity = json(R"({"confirmation":"ARMED","gravity_table_version":2})");
     gravity.put(key, home.get<std::string>(key));
     rejects([&]{ parse_gravity_id_goal(gravity, true); });
     auto nested = home;
@@ -173,11 +173,13 @@ void identification_ranges() {
        "1: 2", "1:2\n", "1:2.5", "-3:-3", "2:1", "-9007199254740992:0", "0:9007199254740992",
        "0:11111111111111111111111", "0:NaN"})
     assert(!valid_range_preview(invalid, 1));
-  const auto legacy = parse_gravity_id_goal(json(R"({"confirmation":"ARMED"})"), false);
+  rejects([&]{ parse_gravity_id_goal(json(R"({"confirmation":"ARMED"})"), false); });
+  rejects([&]{ parse_gravity_id_goal(json(R"({"confirmation":"ARMED","gravity_table_version":1})"), true); });
+  const auto legacy = parse_gravity_id_goal(json(R"({"confirmation":"ARMED","gravity_table_version":2})"), false);
   assert(legacy.mode == 0 && legacy.pose_set_id.empty() && legacy.joint_mask == 63);
   assert(legacy.write_yaml && legacy.hot_reload && legacy.max_velocity_rad_s == .15);
   assert(legacy.max_effort_nm == 1.);
-  auto managed = json(R"({"mode":0,"confirmation":"ARMED","joint_mask":30,"max_effort_nm":10,"max_velocity_rad_s":0.15,"write_yaml":false,"hot_reload":false,"lock_gripper":true,"gravity_route":"managed_mit_v1","managed_start_urad":"0,-12,-12345,0,0,4"})");
+  auto managed = json(R"({"mode":0,"confirmation":"ARMED","gravity_table_version":2,"joint_mask":30,"max_effort_nm":10,"max_velocity_rad_s":0.15,"write_yaml":false,"hot_reload":false,"lock_gripper":true,"gravity_route":"managed_mit_v1","managed_start_urad":"0,-12,-12345,0,0,4"})");
   rejects([&]{ parse_gravity_id_goal(managed, true); });
   for (bool pos : {false,true}) {
     auto request=managed;
@@ -189,7 +191,7 @@ void identification_ranges() {
     rejects([&]{parse_gravity_id_goal(request,true,false,true,key);});
     rejects([&]{parse_gravity_id_goal(request,true,true,true,"wrong");});
     const auto g=parse_gravity_id_goal(request,true,true,true,key);
-    assert(g.mode==(pos?7:6) && g.pose_set_id[0]==(pos?"STANDARD_12_V1":"STANDARD_12_J13_V1"));
+    assert(g.mode==(pos?7:6) && g.pose_set_id[0]==(pos?"STANDARD_12_V2":"STANDARD_12_J13_V2"));
     auto accidental=request; accidental.put("gravity_route","managed_mit_v1");
     rejects([&]{parse_gravity_id_goal(accidental,true,true,true,key);});
     if (has_wide_identification) {
@@ -201,8 +203,8 @@ void identification_ranges() {
     }
   }
   const auto routed = parse_gravity_id_goal(managed, true, true);
-  assert(routed.mode==4 && routed.pose_set_id==std::vector<std::string>({"STANDARD_12_V1","0,-12,-12345,0,0,4"}));
-  for (auto key : {"joint_mask","mode","lock_gripper","write_yaml","hot_reload","gravity_route","managed_start_urad","max_effort_nm","max_velocity_rad_s"}) {
+  assert(routed.mode==4 && routed.pose_set_id==std::vector<std::string>({"STANDARD_12_V2","0,-12,-12345,0,0,4","TABLE_Z0_V2"}));
+  for (auto key : {"gravity_table_version","joint_mask","mode","lock_gripper","write_yaml","hot_reload","gravity_route","managed_start_urad","max_effort_nm","max_velocity_rad_s"}) {
     auto bad = managed; bad.erase(key);
     rejects([&]{ parse_gravity_id_goal(bad, true, true); });
   }
@@ -223,7 +225,7 @@ void identification_ranges() {
     auto converted = parse_gravity_id_goal(wide, true, true);
     assert(converted.mode==5 && converted.pose_set_id[0]==gravity_preview);
   }
-  auto narrow = json(R"({"confirmation":"ARMED","max_effort_nm":28})");
+  auto narrow = json(R"({"confirmation":"ARMED","gravity_table_version":2,"max_effort_nm":28})");
   rejects([&]{ parse_gravity_id_goal(narrow, false); });
   if (has_wide_identification) {
     const auto high = parse_gravity_id_goal(narrow, true);
@@ -245,7 +247,7 @@ void identification_ranges() {
     narrow.put("max_effort_nm", zero);
     assert(parse_gravity_id_goal(narrow, false).max_effort_nm == 0.);
   }
-  auto gravity = json(R"({"mode":0,"confirmation":"ARMED","joint_mask":30,"pose_set_id":[],"max_velocity_rad_s":0.15,"write_yaml":false,"hot_reload":false})");
+  auto gravity = json(R"({"mode":0,"confirmation":"ARMED","gravity_table_version":2,"joint_mask":30,"pose_set_id":[],"max_velocity_rad_s":0.15,"write_yaml":false,"hot_reload":false})");
   gravity.put("max_effort_nm", 28.);
   gravity.put("range_confirmation", "URDF_90");
   gravity.put("range_preview", gravity_preview);
@@ -260,12 +262,12 @@ void identification_ranges() {
     rejects([&]{ parse_gravity_id_goal(g, true); });
     rejects([&]{ parse_friction_request(f); });
   }
-  for (const auto &text : {R"({"mode":2,"confirmation":"ARMED"})", R"({"mode":3,"confirmation":"ARMED"})",
-         R"({"mode":256,"confirmation":"ARMED"})",
-         R"({"mode":0,"mode":2,"confirmation":"ARMED"})", R"({"mode":"invalid","confirmation":"ARMED"})",
-         R"({"pose_set_id":"URDF_90","confirmation":"ARMED"})",
-         R"({"pose_set_id":["URDF_90","x"],"confirmation":"ARMED"})",
-         R"({"confirmation":"ARMED","targets":[1]})"})
+  for (const auto &text : {R"({"mode":2,"confirmation":"ARMED","gravity_table_version":2})", R"({"mode":3,"confirmation":"ARMED","gravity_table_version":2})",
+         R"({"mode":256,"confirmation":"ARMED","gravity_table_version":2})",
+         R"({"mode":0,"mode":2,"confirmation":"ARMED","gravity_table_version":2})", R"({"mode":"invalid","confirmation":"ARMED","gravity_table_version":2})",
+         R"({"pose_set_id":"URDF_90","confirmation":"ARMED","gravity_table_version":2})",
+         R"({"pose_set_id":["URDF_90","x"],"confirmation":"ARMED","gravity_table_version":2})",
+         R"({"confirmation":"ARMED","gravity_table_version":2,"targets":[1]})"})
     rejects([&]{ parse_gravity_id_goal(json(text), true); });
   for (const auto &key : {"mode", "joint_mask", "max_velocity_rad_s", "write_yaml", "hot_reload"}) {
     auto g = gravity;

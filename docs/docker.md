@@ -24,8 +24,10 @@ docker run --rm --init --network host -e ROS_DOMAIN_ID=0 \
 
 Automatic friction identification requires a paired stack image that installs
 `microros_stm32h723_bridge/friction_sweep.hpp`. Rebuild the stack first, then
-the Bridge image. The Docker CI workflow pins the paired revision from
-[stack PR 173](https://github.com/phamstered/rebotarm-ros2-stack/pull/173).
+the Bridge image. Docker CI pins the paired revision from
+[stack PR 189](https://github.com/phamstered/rebotarm-ros2-stack/pull/189)
+(`7f1dd643dee0eeeac65da96f3835118288f90b8d`). This revision includes the friction
+interfaces, the V2 gravity path and the MoveIt worktable at `base_link` z=0.
 The isolated trajectory test checks the Bridge hello capabilities against the
 installed header and exercises single-axis requests and managed HOLD.
 An older header can still support two-speed motion. The three-speed option also
@@ -33,10 +35,13 @@ requires `friction_triple_supported` and `trajectory_action_supported` in hello.
 Without the header, automatic sweeps are unavailable. See
 [辨识与运行时补偿](./gravity-identification) for deployment and controls.
 
-The optional J1/J3 sampling tolerance and POS_VEL gravity preset need an
-overlay with `gravity_profiles.hpp`. Rebuild the Bridge against that overlay
-and check `gravity_profiles_supported` on the running Bridge. The desktop
-also requires live mode and ownership evidence from the paired plugin.
+All automatic gravity presets require the V2 path. The stack overlay must
+include `gravity_profiles.hpp`, `gravity_table.hpp`, the generated geometry
+and `rebotarm_moveit_config/config/worktable.urdf`. Rebuild the Bridge
+against that overlay and check `gravity_profiles_supported` and
+`gravity_table_supported` on the running Bridge. The desktop also checks
+live mode and ownership from the paired plugin for managed presets.
+Position planning checks the running MoveIt model for the fixed worktable.
 
 The Bridge image includes the stack install and its resources, custom messages,
 Boost, OpenCV and PCL. It builds a separate `/opt/easy_debug_bridge` workspace;

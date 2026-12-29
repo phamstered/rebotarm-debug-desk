@@ -382,6 +382,7 @@ export type BridgeEnvelope = {
   confirmation?: string;
   range_confirmation?: "URDF_90";
   range_preview?: string;
+  gravity_table_version?: number;
   gravity_route?: "managed_mit_v1" | "managed_mit_measured_v1" | "managed_pos_vel_v1";
   gravity_drive_identity?: string;
   gravity_profile?: number;
@@ -461,6 +462,7 @@ export type BridgeEnvelope = {
   wide_identification_supported?: boolean;
   managed_gravity_supported?: boolean;
   gravity_profiles_supported?: boolean;
+  gravity_table_supported?: boolean;
   friction_joint?: string;
   friction_direction?: "negative" | "positive";
   friction_profile?: import("./frictionSweepLogic").TripleProfile;
@@ -661,6 +663,8 @@ export interface TrajectoryDriveStatus {
   active: boolean;
   motion_inhibited: boolean;
   hold_for_switch: boolean;
+  gravity_table_version?: number;
+  gravity_table_hold?: boolean;
   joint_mask?: number;
   motor_speed_limit?: number;
   boot_id?: string;

@@ -204,6 +204,7 @@ export function buildGravityIdSendGoalPayload(
   if (error) return { ok: false, error };
   return { ok: true, payload: {
     op: "gravity_id_send_goal",
+    gravity_table_version: 2,
     request_id: requestId,
     command_id: commandId,
     confirmation: "ARMED",

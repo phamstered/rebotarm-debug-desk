@@ -119,14 +119,17 @@ def main(binary):
             observer = WebSocket(port)
             clients.extend([owner, observer])
             send_json(observer.socket, {'op': 'hello'})
-            assert observer.receive()['gravity_task_supported']
+            capabilities = observer.receive()
+            assert capabilities['gravity_task_supported'] and capabilities['gravity_table_supported']
+            assert owner.request('gravity_id_send_goal', command_id='old', confirmation='ARMED')['op'] == 'error'
+            assert not robot.entered.is_set()
             time.sleep(.5)
             replies = []
             pending = threading.Thread(target=lambda: replies.append(owner.request(
-                'gravity_id_send_goal', command_id='first', confirmation='ARMED')))
+                'gravity_id_send_goal', gravity_table_version=2, command_id='first', confirmation='ARMED')))
             pending.start()
             assert robot.entered.wait(3)
-            assert observer.request('gravity_id_send_goal', command_id='conflict', confirmation='ARMED')['op'] == 'error'
+            assert observer.request('gravity_id_send_goal', gravity_table_version=2, command_id='conflict', confirmation='ARMED')['op'] == 'error'
             assert observer.request('gravity_id_heartbeat', command_id='first')['renewed'] is False
             # Cancel while the ROS goal handle has not yet arrived.
             assert observer.request('gravity_id_cancel', command_id='first')['accepted'] is True
@@ -146,12 +149,12 @@ def main(binary):
             assert final['result']['command_id'] == 'first'
             assert final['result']['task_phase'] == 'canceled'
             assert observer.request('gravity_id_task_status', command_id='unknown')['known'] is False
-            assert observer.request('gravity_id_send_goal', command_id='first', confirmation='ARMED')['op'] == 'error'
+            assert observer.request('gravity_id_send_goal', gravity_table_version=2, command_id='first', confirmation='ARMED')['op'] == 'error'
             # The owner may stay connected, but read-only queries never renew.
             robot.returned.clear()
             robot.mode = 1
             robot.speed = .1
-            assert owner.request('gravity_id_send_goal', command_id='lease', confirmation='ARMED')['accepted']
+            assert owner.request('gravity_id_send_goal', gravity_table_version=2, command_id='lease', confirmation='ARMED')['accepted']
             deadline = time.monotonic() + 8
             while not robot.returned.is_set() and time.monotonic() < deadline:
                 observer.request('gravity_id_task_status', command_id='lease')
@@ -165,7 +168,7 @@ def main(binary):
             robot.returned.clear()
             robot.mode = 1
             robot.speed = .1
-            assert owner.request('gravity_id_send_goal', command_id='disable', confirmation='ARMED')['accepted']
+            assert owner.request('gravity_id_send_goal', gravity_table_version=2, command_id='disable', confirmation='ARMED')['accepted']
             assert observer.request('joint_command', mode=3)['op'] == 'joint_command_ack'
             assert robot.returned.wait(5)
             robot.mode = 0

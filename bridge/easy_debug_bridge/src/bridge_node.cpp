@@ -1020,6 +1020,7 @@ class BridgeNode : public rclcpp::Node {
                      ",\"friction_direction_supported\":" + (friction && easy_debug_bridge::has_directional_friction ? "true" : "false") +
                      ",\"friction_triple_supported\":" + (friction && easy_debug_bridge::has_triple_friction ? "true" : "false") +
                      ",\"managed_gravity_supported\":" + (managed_gravity_supported() ? "true" : "false") +
+                     ",\"gravity_table_supported\":" + (gravity_table_supported() ? "true" : "false") +
                      ",\"gravity_profiles_supported\":" + (gravity_profiles_supported() ? "true" : "false") +
                      ",\"wide_identification_supported\":" + (wide_identification_supported() ? "true" : "false") +
                      ",\"trajectory_task_supported\":" + (position_motion_->trajectory_supported() ? "true" : "false") +
@@ -1767,6 +1768,14 @@ class BridgeNode : public rclcpp::Node {
 #endif
   }
 
+  bool gravity_table_supported() const {
+#if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && __has_include(<microros_stm32h723_bridge/gravity_table.hpp>)
+    return !runtime_mode_;
+#else
+    return false;
+#endif
+  }
+
   bool gravity_profiles_supported() const {
 #if __has_include(<microros_stm32h723_bridge/gravity_profiles.hpp>)
     return managed_gravity_supported();
@@ -1870,7 +1879,13 @@ class BridgeNode : public rclcpp::Node {
         drive.drive.verified_gravity(drive.firmware, drive.at, drive.controllers_fresh,
                                     drive.effort_active, task->profile) &&
         easy_debug_bridge::gravity_id_group(controllers, task->profile==7 || task->profile==8);
-      if (healthy_track) stopped=stopped && same_drive;
+      if (healthy_track) {
+        const bool frozen = task && task->managed && drive.identity() == task->drive_identity &&
+          drive.drive.verified_gravity_table_hold(drive.firmware, drive.at, drive.controllers_fresh,
+                                                 drive.effort_active, task->profile) &&
+          easy_debug_bridge::gravity_id_group(controllers, true);
+        stopped = stopped && (same_drive || frozen);
+      }
       done=gravity_task_.observe_stop(at,status_stamp,joint_stamp,stopped,mode,sequence);
       // A canceled orchestrator briefly publishes HOLD after its Action result.
       // Reassert an explicitly requested DISABLE after that interval, then
@@ -1906,6 +1921,8 @@ class BridgeNode : public rclcpp::Node {
                             const boost::property_tree::ptree &request,
                             const std::string &request_id) {
     const auto drive = trajectory_drive_->snapshot();
+    if (!gravity_table_supported())
+      throw std::runtime_error("未核验桌面净空检查 V2，禁止自动重力辨识，请更新控制栈和 Bridge");
     const auto fields = easy_debug_bridge::parse_gravity_id_goal(
       request, wide_identification_supported(), managed_gravity_supported(), gravity_profiles_supported(),
       drive.drive.have ? drive.drive.runtime.gravity_identity() : "");
@@ -1949,8 +1966,13 @@ class BridgeNode : public rclcpp::Node {
     using GravityIdentification = microros_stm32h723_bridge::action::GravityIdentification;
     auto goal = GravityIdentification::Goal();
     goal.joint_mask = easy_debug_bridge::gravity_id_effective_mask(fields.joint_mask);
-    goal.mode = fields.mode;
+    // Old standalone nodes ignore arbitrary selectors in mode 0. Use an
+    // unknown wire mode so they reject even the ordinary small-range task.
+    goal.mode = managed ? fields.mode : 9;
     goal.pose_set_id = fields.pose_set_id;
+    if (!managed) {
+      goal.pose_set_id.insert(goal.pose_set_id.begin(), {"TABLE_Z0_V2", std::to_string(fields.mode)});
+    }
     goal.settle_time_s = static_cast<float>(fields.settle_time_s);
     goal.capture_window_s = static_cast<float>(fields.capture_window_s);
     goal.write_yaml = fields.write_yaml;

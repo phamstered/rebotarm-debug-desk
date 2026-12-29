@@ -64,7 +64,7 @@ describe("StatusPage", () => {
     const user = userEvent.setup();
     const action = vi.fn();
     const props = {...baseProps, controlView:true, onQuickAction:action,
-      hello:{...baseProps.hello,managedGravitySupported:true,gravityProfilesSupported:true}};
+      hello:{...baseProps.hello,gravityTableSupported:true,managedGravitySupported:true,gravityProfilesSupported:true}};
     const view = render(<StatusPage {...props}/>);
     await user.click(screen.getByRole("button", {name:label}));
     expect(screen.queryByRole("combobox", { name: "Trajectory 驱动模式" })).not.toBeInTheDocument();
@@ -88,7 +88,7 @@ describe("StatusPage", () => {
     const user = userEvent.setup();
     const action = vi.fn(), open = vi.fn();
     const props = {...baseProps, controlView:true, onQuickAction:action, onIdentify:open,
-      hello:{...baseProps.hello,managedGravitySupported:true},
+      hello:{...baseProps.hello,gravityTableSupported:true,managedGravitySupported:true},
       armMode:{...baseProps.armMode,trajectoryRunning:true,trajectoryOwnsRos2Control:true},
       trajectoryDrive:{...drive,identification:"gravity" as const,joint_mask:127},
       rosControl:{...baseProps.rosControl, controllers:[

@@ -25,7 +25,7 @@ JOINTS = "/stm32/joint_states"
 COMMAND = ["--ros-args", "-p", f"port:={PORT}", "-p", f"joint_state_topic:={JOINTS}",
            "-p", "command_topic:=/stm32/joint_commands", "-p", "status_topic:=/stm32/status"]
 FEATURES = ("trajectory_action", "trajectory_task", "friction_sweep", "friction_direction", "friction_triple",
-            "wide_identification", "gravity_task", "managed_gravity", "gravity_profiles")
+            "wide_identification", "gravity_task", "managed_gravity", "gravity_profiles", "gravity_table")
 
 
 def require(condition, message):
@@ -305,6 +305,9 @@ def begin(slot, lock):
                 ("WIDE_IDENTIFICATION", "DIRECTIONAL_FRICTION", "TRIPLE_FRICTION"))
             and (headers / "managed_gravity.hpp").is_file()
             and (headers / "gravity_profiles.hpp").is_file()
+            and (headers / "gravity_table.hpp").is_file()
+            and "TABLE_Z0_V2" in (headers / "gravity_table.hpp").read_text()
+            and (headers / "gravity_table_geometry.hpp").is_file()
             and (headers / "microros_stm32h723_bridge/action/gravity_identification.hpp").is_file(),
             "控制栈缺少配套的辨识接口，未开始更新")
     lock.mkdir()
