@@ -3,7 +3,9 @@
 
 Load the two colcon overlays. Add the matching stack package test directory to
 PYTHONPATH. Reuse its mock-MCU launcher, controller readiness and safe shutdown.
---full and --wide fit all 12 poses. --preset friction tests the regular JTC.
+--full and --wide fit 12 or 24 poses. --preset friction tests the regular JTC.
+TEST_COMPENSATION=1 with --full in MIT tests actual apply, readback, a friction
+sweep with the learned model and rollback, all in this mock-only namespace.
 TEST_GRAVITY_TABLE_HOLD=1 injects low synthetic feedback and checks the latched stop.
 """
 import json
@@ -14,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from contextlib import contextmanager
 
 # Docker may expose inactive tunnel devices in a network-less namespace.
@@ -32,163 +35,256 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bridge/easy_debug_
 from ros_test_websocket import WebSocket, wait_for
 
 
+class Monitor(WebSocket):
+    def __init__(self, port):
+        super().__init__(port)
+        self.socket.settimeout(20)
+        self.states = []
+
+    def receive(self):
+        row = super().receive()
+        if row.get("op") == "identification_feedback":
+            state = row["state"]
+            assert row["command_id"] == state["command_id"]
+            if not self.states or self.states[-1]["stage"] != state["stage"]:
+                print(state["kind"], state["pose_index"] + 1, state["stage"], flush=True)
+            assert state["sequence"] > (self.states[-1]["sequence"] if self.states else 0)
+            self.states.append(state)
+        return row
+
+
 def connect(port):
     try:
-        return WebSocket(port)
+        return Monitor(port)
     except OSError:
         return None
 
 
-def observe(ws, command, limit, kind="gravity_id"):
-    deadline = time.monotonic() + limit
-    while time.monotonic() < deadline:
-        state = ws.request(kind + "_task_status", command_id=command)
-        assert state.get("known"), state
-        if state.get("terminal"):
-            assert not state["busy"] and state["result"]["command_id"] == command, state
-            return state["result"]
-        ws.request(kind + "_heartbeat", command_id=command)
-        time.sleep(.25)
-    raise AssertionError(state)
-
-
-def exercise(ws, peer, preset, full):
-    hello = ws.request("hello")
-    assert hello["managed_gravity_supported"] and hello["friction_triple_supported"], hello
-    assert hello["gravity_profiles_supported"] and hello["gravity_table_supported"], hello
-    pos_vel = preset == "gravity_pos_vel"
-    measured = getattr(peer, "measured", False)
-    expected_mode = "POS_VEL" if pos_vel else "MIT"
+def exercise(ws, peer, preset, full, beta=None):
+    assert ws.request("hello")["identification_action_version"] == 2
+    kind = "friction" if preset == "friction" else "gravity"
+    other = "gravity" if kind == "friction" else "friction"
+    mode = "POS_VEL" if peer.pos_vel_gravity else "MIT"
 
     def ready():
-        info = ws.request("position_motion_observe")
-        if preset == "friction" and len(info.get("home_positions", [])) != 6:
-            return False
-        drive = info.get("trajectory_drive", {})
+        drive = ws.request("position_motion_observe").get("trajectory_drive", {})
         controllers = ws.request("controllers_info")
-        return (drive.get("ready") and drive["identification"] == preset and drive["drive_mode"] == expected_mode
-                and drive["joint_mask"] == 127 and controllers.get("fresh") and controllers["has_snapshot"])
+        return (drive.get("ready") and drive["identification_action_version"] == 2
+                and not drive["identification_busy"] and not drive["identification_locked"]
+                and drive["drive_mode"] == mode and drive["joint_mask"] == 127
+                and controllers.get("fresh") and controllers["has_snapshot"])
 
-    wait_for(ready)
-    if preset != "friction":
-        helper = Path(__file__).resolve().parents[1] / "src-tauri/src/trajectory_drive_remote.py"
-        overlay = Path(get_package_prefix("microros_stm32h723_bridge")).parent.parent
-        result = subprocess.run([sys.executable, helper, "ready", "--drive", expected_mode, "--mask", "127",
-                                 "--speed", "0.2", "--identification", preset],
-                                text=True, stdout=subprocess.PIPE, check=True, timeout=30,
-                                env=dict(os.environ, LEADER_FOLLOWER_WS=str(overlay)))
-        receipt = json.loads(result.stdout.split("ROBOT_CONSOLE_TRAJECTORY_RECEIPT=")[1])
-        live = ws.request("position_motion_observe")["trajectory_drive"]
-        for key in ("drive_mode", "identification", "joint_mask", "motor_speed_limit",
-                    "boot_id", "control_epoch", "source_id", "lease_id"):
-            assert receipt[key] == live[key], (receipt, live)
-        print("PASS native readiness receipt and WebSocket identity agree", preset, flush=True)
-    goal = dict(mode=0, gravity_table_version=2, confirmation="ARMED", joint_mask=30, lock_gripper=True, hot_reload=False,
-                write_yaml=False, output_yaml_path="", max_velocity_rad_s=.15, max_effort_nm=10.,
-                command_timeout_ms=100., capture_window_s=.2, settle_time_s=.25, pose_set_id=[])
-    legacy = ws.request("gravity_id_send_goal", command_id="legacy", **goal)
-    assert legacy["op"] == "error" and "/StartGravityID" in legacy["message"], legacy
+    wait_for(ready, timeout=15)
+    helper = Path(__file__).resolve().parents[1] / "src-tauri/src/trajectory_drive_remote.py"
+    overlay = Path(get_package_prefix("microros_stm32h723_bridge")).parent.parent
+    result = subprocess.run([sys.executable, helper, "ready", "--drive", mode, "--mask", "127", "--speed", "0.2"],
+                            text=True, stdout=subprocess.PIPE, check=True, timeout=30,
+                            env=dict(os.environ, LEADER_FOLLOWER_WS=str(overlay)))
+    receipt = json.loads(result.stdout.split("ROBOT_CONSOLE_TRAJECTORY_RECEIPT=")[1])
+    live = ws.request("position_motion_observe")["trajectory_drive"]
+    for key in ("drive_mode", "joint_mask", "motor_speed_limit", "boot_id", "control_epoch", "source_id", "lease_id"):
+        assert receipt[key] == live[key], (receipt, live)
+    print("PASS native readiness receipt and WebSocket identity agree", mode, flush=True)
 
-    def send(command, **overrides):
-        route, start, table = stack.goal(peer).pose_set_id
-        assert table == "TABLE_Z0_V2"
-        options = dict(range_confirmation="URDF_90", range_preview=route) if peer.wide else {}
-        options["gravity_route"] = "managed_mit_v1"
-        if pos_vel or measured:
-            drive = ws.request("position_motion_observe")["trajectory_drive"]
-            options["gravity_drive_identity"] = drive["gravity_drive_identity"]
-            options["gravity_route"] = "managed_pos_vel_v1" if pos_vel else "managed_mit_measured_v1"
-        options.update(overrides)
-        return ws.request("gravity_id_send_goal", command_id=command,
-                          managed_start_urad=start, **goal, **options)
+    def manage(op, **fields):
+        reply = ws.request("identification_server", operation=op, kind=kind, **fields)
+        assert reply["op"] == "identification_server", reply
+        return reply["state"]
 
-    if preset != "friction":
-        live = ws.request("position_motion_observe")["trajectory_drive"]
-        assert live["gravity_table_version"] == 2 and not live["gravity_table_hold"], live
-        outdated = {key: value for key, value in goal.items() if key != "gravity_table_version"}
-        refusal = ws.request("gravity_id_send_goal", command_id="no-table", **outdated)
-        assert refusal["op"] == "error" and "V2" in refusal["message"], refusal
-
-    if pos_vel or measured:
-        assert send("wrong-identity", gravity_drive_identity="1:1:1:1")["op"] == "error"
-        wrong = "managed_mit_measured_v1" if pos_vel else "managed_pos_vel_v1"
-        assert send("wrong-drive", gravity_route=wrong)["op"] == "error"
-        print("PASS mismatched profile and stale firmware identity rejected before motion", flush=True)
-
-    if preset == "friction":
-        rejection = send("wrong-preset")
-        assert rejection["op"] == "error" and "MIT" in rejection["message"], rejection
-        # No automatic motion. The only positive command is a confirmed, bounded J1 sweep.
-        time.sleep(1.2)
-        reply = ws.request("trajectory_command", command_id="sweep", confirmation="ARMED",
-                           result_protocol="jtc_action_v1", friction_joint="joint1",
-                           friction_profile="triple_both", friction_start_urad=-200000)
-        assert reply["accepted"], reply
-        out = observe(ws, "sweep", 40, "trajectory")
-        assert out["evidence"] == "jtc_succeeded", out
-        assert abs(peer.model.position[0] + .2) < .003
-        print("PASS friction MIT, rejected gravity, completed three-speed J1 sweep")
+    assert ws.request("gravity_id_send_goal", command_id="legacy")["op"] == "error"
+    initial = list(peer.model.position)
+    manage("stop_server")
+    wait_for(lambda: manage("get_status")[kind] == "off")
+    assert manage("start_server")[kind] == "ready"
+    if kind == "friction":
+        peer.simulate_friction = True
+        profile = os.environ.get("TEST_SWEEP_PROFILE") or "standard"
+        cfg = dict(drive=mode, profile=profile, axis=1, max_effort_nm=10., timeout_ms=250)
     else:
-        reply = send("first")
-        assert reply["accepted"], reply
-        time.sleep(1.2)
-        assert ws.request("gravity_id_cancel", command_id="first")["accepted"]
-        stopped = observe(ws, "first", 9)
-        assert stopped["task_phase"] == "canceled" and not stopped["success"], stopped
-        assert stopped["gravity_profile"] == stack.goal(peer).mode
-        print("PASS managed gravity, rejected legacy, canceled first goal and verified stop", flush=True)
-        if os.environ.get("TEST_GRAVITY_TABLE_HOLD") == "1":
-            assert not full
-            wait_for(ready)
-            reply = send("trip")
-            assert reply["accepted"], reply
-            time.sleep(1.)
-            # No other network interfaces are up. Replace only the local
-            # simulator's feedback, never send the low posture as a goal.
-            peer.feedback_positions = dict(enumerate([.45, -1.1, -.35, .3, -.25, .35]))
-            try:
-                failed = observe(ws, "trip", 12)
-                assert failed["task_phase"] == "failed" and not failed["success"], failed
-                assert "桌面净空不足" in failed["message"], failed
-                live = ws.request("position_motion_observe")["trajectory_drive"]
-                assert live["hold_for_switch"] and live["gravity_table_hold"], live
-                assert not live["ready"] and send("after-hold")["op"] == "error", live
-                assert not peer.stops and not peer.errors and not peer.model.fault_code
-                print("PASS table stop terminal only after verified stationary hold", preset, flush=True)
-            finally:
-                peer.feedback_positions = {}
-            return
-        if full:
-            wait_for(ready)
-            reply = send("fit")
-            assert reply["accepted"], reply
-            if measured:
-                def wait_position(reached):
-                    deadline = time.monotonic() + 12
-                    while not reached(peer.model.position[0]):
-                        assert time.monotonic() < deadline, peer.model.position
-                        ws.request("gravity_id_heartbeat", command_id="fit")
-                        time.sleep(.05)
+        cfg = stack.settings(peer)
 
-                wait_position(lambda q: q > .41)
-                peer.feedback_positions = {0: .414474, 2: -.299649}
-                try:
-                    wait_position(lambda q: q < .39)
-                finally:
-                    peer.feedback_positions = {}
-            fit = observe(ws, "fit", 475 if peer.wide else 235)
-            assert fit["gravity_profile"] == stack.goal(peer).mode, fit
-            if measured:
-                assert "第 1 姿 J1、J3 超过 0.030 rad，待复核" in fit["message"], fit
-            assert fit["task_phase"] == "succeeded" and fit["success"] and not fit["yaml_path"], fit
-            assert fit["rmse_total"] < .001 and fit["fault_code"] == 0, fit
-            for i in range(1, 5):
-                assert abs(fit["gravity_scales"][i] - 1.05) < .001, fit
-                assert abs(fit["torque_biases_nm"][i] - .04) < .001, fit
-            print("PASS 12 poses, J2-J5 scale 1.05 and bias 0.04 Nm, RMSE", fit["rmse_total"])
+    def execute(cancel=False, trip=False, shutdown=False):
+        wait_for(ready)
+        plan = manage("preview", settings=cfg)
+        assert plan["drive"] == mode and plan["clearance_mm"] >= 80, plan
+        expected = "none" if peer.pos_vel_gravity else ("regressor" if beta else "urdf")
+        assert plan["gravity_source"] == expected and plan.get("gravity_beta") == beta, plan
+        if kind == "gravity":
+            assert plan["rank"] == 10 and len(plan["segments"]) == peer.count
+        else:
+            assert plan["scene"] == "move_group", plan
+        assert max(abs(a-b) for a, b in zip(initial, peer.model.position)) < .0001
+        command = str(uuid.uuid4())
+        args = dict(command_id=command, kind=kind, preview_id=plan["preview_id"])
+        assert ws.request("identification_send_goal", **args)["op"] == "error"
+        ws.states.clear()
+        response = ws.request("identification_send_goal", confirmation="ARMED", **args)
+        assert response.get("accepted"), response
+        assert ws.request("identification_send_goal", kind=other, command_id=str(uuid.uuid4()),
+                          preview_id=plan["preview_id"], confirmation="ARMED")["op"] == "error"
+        assert not ws.request("identification_cancel", command_id="foreign")["accepted"]
+        interrupted = injected = False
+        deadline = time.monotonic() + plan["duration_s"] * 1.6 + 35
+        try:
+            while time.monotonic() < deadline:
+                status = ws.request("identification_task_status", command_id=command)
+                assert status.get("known"), status
+                if status.get("terminal"):
+                    assert not status["busy"] and status["result"]["command_id"] == command, status
+                    report = status["result"]["report"]
+                    assert status["result"]["bridge_stop_verified"] is True
+                    assert report["stop_verified"] == status["result"]["stop_verified"]
+                    assert report["outcome"] == status["result"]["task_phase"]
+                    assert all(s["session"] == plan["session"] for s in ws.states)
+                    return status["result"]
+                ws.request("identification_heartbeat", command_id=command)
+                if not interrupted and any("jtc_goal" in s for s in ws.states):
+                    interrupted = True
+                    if cancel:
+                        assert ws.request("identification_cancel", command_id=command)["accepted"]
+                    if shutdown:
+                        assert manage("stop_server")[kind] == "stopping"
+                    if trip:
+                        peer.feedback_positions = dict(enumerate([.45, -1.1, -.35, .3, -.25, .35]))
+                if peer.measured and not (cancel or trip or shutdown):
+                    if not injected and peer.model.position[0] > .41:
+                        peer.feedback_positions = {0: .414474, 2: -.299649}
+                        injected = True
+                    if injected and peer.model.position[0] < .39:
+                        peer.feedback_positions = {}
+                time.sleep(.045 if peer.measured else .12)
+            raise AssertionError((status, ws.states[-1:]))
+        finally:
+            peer.feedback_positions = {}
+
+    if kind == "gravity":
+        canceled = execute(cancel=True)
+        assert canceled["task_phase"] == "canceled" and canceled["stop_verified"], canceled
+        assert canceled["report"]["trace_id"] == ws.states[-1]["goal_uuid"]
+        assert canceled["report"]["trace_complete"] and not canceled["report"]["applicable"]
+        print("PASS preview, confirmation, exclusivity, cancellation and stop proof", flush=True)
+        initial = list(peer.model.position)
+        if os.environ.get("TEST_STOP_SERVER") == "1":
+            stopped = execute(shutdown=True)
+            assert stopped["task_phase"] == "canceled" and stopped["stop_verified"], stopped
+            wait_for(lambda: manage("get_status")[kind] == "off")
+            assert manage("start_server")[kind] == "ready"
+            print("PASS stop_server cancels this goal, verifies rest, then retires the server", flush=True)
+            initial = list(peer.model.position)
+    if os.environ.get("TEST_GRAVITY_TABLE_HOLD") == "1":
+        assert kind == "gravity" and not full
+        failed = execute(trip=True)
+        assert failed["report"]["trace_id"] == ws.states[-1]["goal_uuid"]
+        assert failed["report"]["trace_complete"] and not failed["report"]["applicable"]
+        assert failed["task_phase"] == "failed" and "桌面净空不足" in failed["message"], failed
+        live = ws.request("position_motion_observe")["trajectory_drive"]
+        assert live["hold_for_switch"] and live["gravity_table_hold"] and not live["ready"], live
+        assert ws.request("identification_server", kind=kind, operation="preview", settings=cfg)["op"] == "error"
+        print("PASS table guard and terminal only after verified stationary hold", mode, flush=True)
+        return
+    if full or kind == "friction":
+        fit = execute()
+        assert fit["success"] and fit["stop_verified"] and fit["task_phase"] == "succeeded", fit
+        report = fit["report"]
+        assert report["kind"] == kind and report["schema"] == "rebotarm.identification.v2"
+        assert report["applicable"] and report["trace_id"] and report["min_live_mm"] >= 60
+        folder = Path(os.environ["REBOTARM_DYNAMICS_TRACE_DIR"])
+        with (folder / (report["trace_id"] + ".jsonl")).open() as events:
+            header = json.loads(next(events))
+            assert header["goal_uuid"] == report["trace_id"]
+            assert header["gravity_model_id"] == report["model_id"]
+            assert header["gravity_source"] == report["preview"]["gravity_source"]
+            assert header.get("gravity_beta") == report["preview"].get("gravity_beta") == beta
+            assert header["preview_id"] == report["preview"]["preview_id"]
+            assert header["command_id"] == report["command_id"]
+            frames, captured, previous = 0, 0, 0
+            sweep_origins, sweep_targets = set(), set()
+            last_phase = None
+            for line in events:
+                row = json.loads(line)
+                if row["kind"] != "state":
+                    continue
+                frames += 1
+                stamp = int(row["source_ns"])
+                assert stamp > previous
+                previous = stamp
+                last_phase = row["phase"]
+                assert last_phase != "ABORTING"
+                captured += last_phase == "CAPTURING"
+                if "sweep_band" in row:
+                    assert kind == "friction" and last_phase == "MOVING"
+                    origin = int(row["sweep_origin_ns"])
+                    assert 0 < origin < stamp
+                    sweep_origins.add(origin)
+                    sweep_targets.add((row["sweep_band"], row["target_speed_rad_s"]))
+            assert frames == report["raw_frames"], (frames, report["raw_frames"])
+            assert last_phase == "VERIFY_STOP"
+            if kind == "gravity":
+                assert captured == report["selected_frames"] and not sweep_targets
+            else:
+                speeds = report["preview"]["segments"][0]["speeds"]
+                assert len(sweep_origins) == 1
+                assert sweep_targets == {(0, 0.)} | {
+                    (i, sign * value) for i, value in enumerate(speeds, 1) for sign in (1, -1)}
+        if os.environ.get("WRITE_TEST_FIXTURE") == "1":
+            path = folder / ("friction-test.json" if beta else "websocket-test.json")
+            feedback = [row for i, row in enumerate(ws.states) if not i or row["stage"] != ws.states[i-1]["stage"]]
+            path.write_text(json.dumps(dict(plan=report["preview"], feedback=feedback, result=fit)))
+        if kind == "gravity":
+            assert report["rank"] == 10 and len(report["beta"]) == 10
+            assert report["pose_count"] == len(report["windows"]) == peer.count
+            assert report["validation_error"] < 1.e-4 < report["baseline_error"]
+            assert {s["pose_index"] for s in ws.states if s["stage"] == "CAPTURING"} == set(range(peer.count))
+            if peer.measured:
+                assert 1 in report["review_poses"] and report["windows"][0]["review_mask"] == 5, report
+                for j, value in [(0, .414474), (2, -.299649)]:
+                    assert abs(report["windows"][0]["position"][j] - value) < 1.e-6
+            print("PASS", peer.count, mode, report["validation_error"], report["review_poses"], flush=True)
+        else:
+            assert {"FORWARD", "REVERSE", "PAIRING", "FITTING"} <= {s["stage"] for s in ws.states}
+            assert report["axis"] == 1 and len(report["bands"]) == (3 if profile == "triple" else 2), report
+            assert abs(report["joints"][0]["coulomb_nm"] - .15) < .02
+            assert abs(report["joints"][0]["viscous_nm_s_rad"] - .25) < .08
+            print("PASS friction", report["joints"][0], flush=True)
+    manage("stop_server")
+    wait_for(lambda: manage("get_status")[kind] == "off")
     assert not peer.stops and not peer.errors and not peer.model.fault_code
     assert not json.loads(peer.trigger("trajectory_drive_status"))["hold_for_switch"]
     assert abs(peer.model.position[6] + 1) < .0001 and peer.model.enabled_joint_mask == 127
+    return report if full or kind == "friction" else None
+
+
+def check_compensation(ws, peer, gravity):
+    # This entry point is fenced to a network-less Linux fixture above.
+    assert gravity["kind"] == "gravity" and gravity["preview"]["drive"] == "MIT"
+    pkg = "microros_stm32h723_bridge"
+    tool = Path(get_package_prefix(pkg)) / "lib" / pkg / "apply_identification.py"
+    joints = [f"joint{i}" for i in range(1, 7)]
+
+    def update(selected, *args):
+        response = subprocess.run([sys.executable, str(tool), *args, "--joints", *selected,
+                                   "--apply", "--confirm", "ARMED"],
+                                  capture_output=True, check=False, timeout=20, text=True)
+        assert response.returncode == 0, (response.stdout, response.stderr)
+        return json.loads(response.stdout.strip().splitlines()[-1])["verified"]
+
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / "report.json"
+        path.write_text(json.dumps(gravity))
+        active = update(joints, "--report", str(path))
+        assert active == {"gravity_enabled": True, "gravity_beta": gravity["beta"]}
+        try:
+            peer.measured = False
+            sweep = exercise(ws, peer, "friction", False, gravity["beta"])
+            path.write_text(json.dumps(sweep))
+            row = update(["joint1"], "--report", str(path))
+            assert row["friction_enabled"] == [True] + [False] * 5
+            assert row["friction_coulomb_nm"][0] == sweep["joints"][0]["coulomb_nm"]
+            assert not any(update(["joint1"], "--disable-friction")["friction_enabled"])
+        finally:
+            assert update(joints, "--reset-gravity") == {"gravity_enabled": False, "gravity_beta": [0.] * 10}
+    print("PASS simulated apply, readback, pinned gravity in sweep, friction disable and gravity reset", flush=True)
+
 
 
 @contextmanager
@@ -212,13 +308,18 @@ def run(peer, preset, full=False):
         reserve.bind(("127.0.0.1", 0))
         port = reserve.getsockname()[1]
     executable = Path(get_package_prefix("easy_debug_bridge")) / "lib/easy_debug_bridge/bridge_node"
-    with model_server(preset), tempfile.NamedTemporaryFile(mode="w+") as log:
+    verify = os.environ.get("TEST_COMPENSATION") == "1"
+    if verify:
+        assert full and preset == "gravity" and not peer.pos_vel_gravity
+    with model_server("friction" if verify else preset), tempfile.NamedTemporaryFile(mode="w+") as log:
         process = subprocess.Popen([str(executable), "--ros-args", "-p", f"port:={port}"],
                                    stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             ws = wait_for(lambda: connect(port))
             try:
-                exercise(ws, peer, preset, full)
+                report = exercise(ws, peer, preset, full)
+                if verify:
+                    check_compensation(ws, peer, report)
             finally:
                 ws.socket.close()
         except Exception:

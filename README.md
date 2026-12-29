@@ -90,9 +90,9 @@ Robot View 的[快速点动](docs/basic-features.md#快速点动)支持基座和
 
 在 Robot View 中，MIT 手动 TCP 和机械臂点动收到 MoveIt 成功回执并连续停稳 200 ms 后，可以从新鲜实测位置再次规划。「运动控制」显示实际偏差，超出参考值时也不会仅因该偏差进入 HOLD。完成不代表末端精确到位。POS_VEL、自动抓取和夹爪仍按原规则验收。此功能需要配套更新桌面端和 Bridge。
 
-**工作台与自动重力辨识。** [配套规划模型](https://phamstered.github.io/rebotarm-ros2-stack/worktable)在 `base_link` 的 z=0 设置固定工作台。Bridge 会核对运行中 MoveIt 的规划模型。自动重力辨识独立核验[全臂 12 段净空](docs/gravity-identification.md#桌面净空)。请停用旧路径，发生接触的整批样本仅用于诊断。
+**[重力与摩擦力辨识](docs/gravity-identification.md)** 使用普通七轴轨迹。重力支持 MIT 或 POS_VEL，默认 12 姿，可选 24 姿。摩擦使用 MIT 单轴往返。在各自面板启动服务、预览路径、确认执行并查看阶段。两个服务可同时就绪，运动互斥。启动服务不会发运动命令，任务结束不自动回零或应用参数。
 
-**辨识入口**在「控制模式 → 模式预设」。选择「重力辨识 · MIT」「重力辨识 · POS_VEL」或「摩擦辨识 · MIT」，支撑机械臂和夹爪后单独确认重建。会话就绪后保持当前位置。再到[辨识页](docs/gravity-identification.md)核对行程并单独启动。重力使用专用控制器和 JTC，默认拟合 J2–J5。MIT 小行程可明确选择 J1、J3 放宽到 0.055 rad。POS_VEL 发送位置和正速度上限，采样使用同帧实测角和反馈力矩。摩擦使用标准 JTC 与重力补偿，已有受管 MIT 轨迹会话也可直接使用。两者均无避障规划，结果都需复核后手动应用。
+[配套规划模型](https://phamstered.github.io/rebotarm-ros2-stack/worktable)在 `base_link` 下设置顶面 z=0 的工作台。两种任务都检查 MoveIt 场景与实时净空。接触或疑似接触时停用整批数据。Jetson 记录同帧实测角与力矩，重力求解 10 个组合参数，摩擦按实测速率与正反向配对拟合。升级见[配套更新](docs/deploy-bridge.md#paired-update)。
 
 Robot View 的 TCP 操作区底部可保存当前实测姿态，姿态库页支持编辑、删除及点击执行：控制模式页的 Trajectory 支持 MIT / POS_VEL：确认现场支撑后切换驱动，MIT 启用重力补偿，POS_VEL 停用 effort 输出；核验实际模式与轨迹控制器后启动 MoveIt。会话安全解锁后，MoveIt2 规划并执行到保存的六关节位置和可选夹爪（joint7）目标；HOME 从当前 SRDF 同步并保持夹爪当前开度，支持取消、停稳确认和实际位置误差诊断。Robot View 的关节调整与 TCP 预览也通过同一运动入口执行；TCP 保留青色球自由拖拽快速定位，使用 XYZ 平移箭头与 RPY 旋转圆环（支持基座/工具坐标）或输入 mm/度微调；松手保留位姿预览，点击确认后以完整 Pose 目标交给 MoveIt 执行。夹爪需要配套控制栈的独立轨迹控制器和标定配置。详见 [已实现功能](docs/basic-features.md)；[设计文档](docs/positions-moveit-design.md) 中的独立窗口等内容仍为后续方案。
 
@@ -109,7 +109,7 @@ npm run tauri dev
 
 ### 一次更新 Mac 和 Jetson
 
-本版要求先安装支持 `managed_gravity.hpp`、`gravity_profiles.hpp`、`gravity_table.hpp`、MoveIt 固定工作台与三档摩擦往返的配套控制栈，更新脚本只替换桌面与 Bridge。已有标准安装时，在 Mac 上用 `./scripts/update-latest.command --host jetson --dry-run` 预览。按[配套更新步骤](docs/deploy-bridge.md#paired-update)先保存样本、确认设备已安全失能、断开所有客户端并退出旧应用，再运行 `./scripts/update-latest.command --host jetson`。启动器在临时工作区提取最新合并版，预装 Robot Console，隔离编译和测试 Bridge，备份切换后验证实际进程和七轴反馈。保留控制栈、JTC 和固件。使用当前干净提交时可执行 `npm run update:all -- --host jetson`。
+本版须先安装带 `Identification.action`、`IdentificationControl.srv`、重力回归与摩擦配对、MoveIt 工作台的配套控制栈。配套脚本只更新桌面和 Bridge。新进程须声明 `identification_action_version=2`。旧接口不能执行新版辨识。
 
 ### 安装到 macOS（`install:mac`）
 

@@ -1,7 +1,6 @@
 import { GeminiCameraCard } from "./GeminiCameraCard";
 import { useControlDiagnostics } from "./controlDiagnosticsLogic";
 import { trajectoryPresetStatus, useStableTrajectoryFeedback } from "./trajectoryDriveDisplayLogic";
-import { identificationNames, isIdentification, identificationIssue, type IdentificationMode } from "./identificationModeLogic";
 import { TrajectoryDriveControl, type TrajectoryDriveRequest } from "./TrajectoryDriveControl";
 import { useTerminalMessage } from "./terminalLogLogic";
 import { useControllerManager } from "./controllerManagerLogic";
@@ -203,7 +202,7 @@ export function StatusPage({
   onCardAction?: (action: StatusCardAction, card: StatusCardModel) => void;
   onSaveTeachingPose?: () => void;
   onIdentify?(): void;
-  onQuickAction?: (id: IdentificationMode | "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop" | "force-exit", drive?: TrajectoryDriveRequest) => void;
+  onQuickAction?: (id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop" | "force-exit", drive?: TrajectoryDriveRequest) => void;
 }) {
   const managedView = controlView && Boolean(renderControl);
   const manager = useControllerManager(profile, stage === "connected" && managedView, managedView && controlActive, false);
@@ -263,16 +262,14 @@ export function StatusPage({
   const activeMode = controlStopped || (managedView && (reconciled.state === "offline" || !reconciled.modeKnown)) ? null : observedMode;
   const presetEnvironment = activeMode === "teaching" ? Boolean(armMode?.teachingRunning) :
     activeMode === "teleop" ? Boolean(armMode?.teleopRunning && armMode.teleopOwnsRos2Control) :
-    isIdentification(activeMode) || activeMode === "trajectory" || activeMode === "vla" ? Boolean(armMode?.trajectoryRunning && armMode.trajectoryOwnsRos2Control) : false;
+    activeMode === "trajectory" || activeMode === "vla" ? Boolean(armMode?.trajectoryRunning && armMode.trajectoryOwnsRos2Control) : false;
   const gravityActive = Boolean(rosControl?.controllers.some(c => c.name === "gravity_compensation_controller" && c.state === "active"));
   const trajectoryStatus = activeMode === "trajectory" && presetEnvironment
     ? trajectoryPresetStatus(trajectoryDrive, gravityActive) : null;
-  const presetProblem = isIdentification(activeMode) ? identificationIssue(activeMode, trajectoryDrive, rosControl) : "";
-  const presetConfirmed = presetEnvironment && (isIdentification(activeMode) ? !presetProblem :
-    activeMode === "trajectory" ? trajectoryStatus === "ready" : gravityActive);
+  const presetConfirmed = presetEnvironment && (activeMode === "trajectory" ? trajectoryStatus === "ready" : gravityActive);
   const awaitingProcesses = !armMode && !controlStopped && controllerStatusFresh(rosControl);
   const customCombination = (!managedView || reconciled.state === "ready") && controllerStatusFresh(rosControl)
-    && !presetConfirmed && !trajectoryStatus && !isIdentification(activeMode) && rosControl.controllers.some(c => c.state === "active") && !controlStopped;
+    && !presetConfirmed && !trajectoryStatus && rosControl.controllers.some(c => c.state === "active") && !controlStopped;
   const modeConfirmed = managedView ? reconciled.modeKnown : controllerStatusFresh(rosControl) || controlStopped;
   type TargetMode = NonNullable<typeof activeMode>;
   const [targetMode, setTargetMode] = useState<TargetMode>("teleop");
@@ -285,12 +282,12 @@ export function StatusPage({
   useEffect(() => {
     if (!userSelected.current && modeConfirmed && activeMode) setTargetMode(activeMode);
   }, [activeMode, modeConfirmed, connection]);
-  const modeNames = { ...identificationNames, teleop: "Teleop", trajectory: "Trajectory", vla: "VLA", teaching: "拖动示教" };
+  const modeNames = { teleop: "Teleop", trajectory: "Trajectory", vla: "VLA", teaching: "拖动示教" };
   const disabledSession = Boolean(activeMode && hardwareStatus?.mode === 3);
   const returningSession = Boolean(activeMode && hardwareStatus?.mode === 2);
   const outputSuffix = disabledSession ? "（DISABLE · 关闭待核验）" : returningSession ? "（回零中）" : "";
-  const trajectoryDetail = isIdentification(activeMode)
-    ? !presetEnvironment ? " · 等待进程核验" : presetProblem ? ` · ${presetProblem}` : ""
+  const trajectoryDetail = trajectoryDrive?.identification_locked ? " · 辨识保护锁定"
+    : trajectoryDrive?.identification_busy ? " · 辨识任务执行中"
     : trajectoryStatus === "mismatch" ? " · 驱动与重力补偿配置不一致"
     : trajectoryStatus === "unverified" && !disabledSession && !returningSession ? " · 驱动待核验"
     : trajectoryStatus === "ready" ? ` · ${trajectoryDrive?.drive_mode}` : "";
@@ -307,15 +304,9 @@ export function StatusPage({
   // Teaching ownership is a process observation, independent of the Controller
   // list used to label the current mode. An expired list cannot authorize a switch.
   const teachingRunning = armMode?.teachingRunning === true;
-  const preset = isIdentification(targetMode) ? targetMode : undefined;
-  const gravityPreset = preset === "gravity-id" || preset === "gravity-pos-vel-id";
-  const presetUnavailable = preset && (!hello?.managedGravitySupported ||
-    (preset === "gravity-pos-vel-id" && !hello.gravityProfilesSupported)) ? "需要配套的 Bridge 和 Jetson 控制栈，请更新后重连" :
-    gravityPreset && !hello?.gravityTableSupported ? "需要桌面净空检查 V2，请更新 Bridge 和控制栈后重连" : "";
-  const exitIdentification = !controlStopped && !preset && targetMode !== "trajectory" &&
-    (isIdentification(activeMode) || trajectoryDrive?.identification === "gravity" || trajectoryDrive?.identification === "gravity_pos_vel" || trajectoryDrive?.identification === "friction");
-  const startReason = modeBlock || targetAction.disabledReason || presetUnavailable ||
-    (exitIdentification ? "请先支撑并退出辨识模式" : "") || (actionBusy ? "切换中" :
+  const identificationBlock = !controlStopped && (trajectoryDrive?.identification_locked || trajectoryDrive?.gravity_table_hold)
+    ? "辨识保护锁定，请支撑后核验失能" : !controlStopped && trajectoryDrive?.identification_busy ? "请等待辨识任务停止" : "";
+  const startReason = modeBlock || identificationBlock || targetAction.disabledReason || (actionBusy ? "切换中" :
     teachingRunning ? "请先支撑并退出示教" : nativeDesktop() && !armMode ? "等待控制进程状态" :
     hardwareStatus?.mode === 2 ? "等待回零完成" : "");
   useEffect(() => {
@@ -377,7 +368,7 @@ export function StatusPage({
         {zones.map((zone) => {
           const isControl = zone.id === "control";
           const zoneCards = isControl
-            ? zone.cards.filter((card) => card.id === (isIdentification(activeMode) ? "trajectory" : activeMode) || card.id === "ros2-control" || card.id === "ros-ready")
+            ? zone.cards.filter((card) => card.id === activeMode || card.id === "ros2-control" || card.id === "ros-ready")
             : zone.cards;
           const body = (
             <>
@@ -391,19 +382,20 @@ export function StatusPage({
                   <div className="status-mode-selection">
                     <span>选择目标模式 · {modeNames[targetMode]}</span>
                     <div className="status-mode-segment" role="group" aria-label="选择目标模式">
-                      {quickActions.filter((action) => isIdentification(action.id) || action.id === "teleop" || action.id === "trajectory" || action.id === "vla" || action.id === "teaching").map((action) => (
+                      {quickActions.filter((action) => action.id === "teleop" || action.id === "trajectory" || action.id === "vla" || action.id === "teaching").map((action) => (
                         <button key={action.id} type="button" className={`status-quick-action${targetMode === action.id ? " active" : ""}`}
                           disabled={action.disabled} aria-pressed={targetMode === action.id}
                           title={action.disabledReason || action.label}
-                          onClick={() => { userSelected.current = true; setTargetMode(action.id as TargetMode); }}>{action.label}{controlView && <small aria-hidden="true">{{teleop:"主臂跟随与重力补偿",trajectory:"轨迹执行与 MoveIt 规划",teaching:"手动拖动、阻尼与重力补偿",vla:"策略推理驱动的关节目标","gravity-id":"全臂换姿 · 静置拟合","gravity-pos-vel-id":"位置环换姿 · 读取反馈力矩","friction-id":"单轴往返 · 多速拟合"}[action.id as TargetMode]}</small>}</button>
+                          onClick={() => { userSelected.current = true; setTargetMode(action.id as TargetMode); }}>{action.label}{controlView && <small aria-hidden="true">{{teleop:"主臂跟随与重力补偿",trajectory:"轨迹执行与 MoveIt 规划",teaching:"手动拖动、阻尼与重力补偿",vla:"策略推理驱动的关节目标"}[action.id as TargetMode]}</small>}</button>
                       ))}
                     </div>
-                    {targetMode === "trajectory" || preset ? <TrajectoryDriveControl key={`${targetMode}:${connection}`} actual={trajectoryDrive}
-                      preset={preset} onIdentify={preset && !presetUnavailable && presetConfirmed && !disabledSession && !returningSession &&
-                        activeMode === preset && !modeConflict && modeConfirmed ? onIdentify : undefined}
+                    {targetMode === "trajectory" ? <TrajectoryDriveControl key={`${targetMode}:${connection}`} actual={trajectoryDrive}
+                      onIdentify={activeMode === "trajectory" && hello?.identificationActionVersion === 2 &&
+                        trajectoryDrive?.identification_action_version === 2 && trajectoryDrive.joint_mask === 127 &&
+                        trajectoryDrive.fresh && !disabledSession && !returningSession && !modeConflict && modeConfirmed ? onIdentify : undefined}
                       disabledReason={startReason} requiresTeleopExit={armMode?.teleopRunning === true && !teachingRunning && !controlStopped}
-                      onApply={request => onQuickAction?.(preset ?? "trajectory", request)} /> : <ActionButton type="button" className="status-quick-action primary" title={startReason || undefined} disabled={Boolean(startReason) || targetAction.disabled || (modeConfirmed && !modeConflict && !disabledSession && presetConfirmed && activeMode === targetMode)}
-                      onClick={() => { if (targetMode === "teaching") { setSupported(false); setConfirmTeaching(true); } else onQuickAction?.(targetMode); }}>{modeBlock ? "等待状态核验" : exitIdentification ? "请先支撑并退出辨识模式" : actionBusy ? "切换中…" : teachingRunning ? "请先支撑并退出示教" : nativeDesktop() && !armMode ? "等待控制进程状态" : hardwareStatus?.mode === 2 ? "等待回零完成" : disabledSession ? "重建控制会话" : presetConfirmed && activeMode === targetMode && modeConfirmed && !modeConflict ? "当前模式已启用" : activeMode ? "切换模式（先回零）" : "启动所选模式"}</ActionButton>}
+                      onApply={request => onQuickAction?.("trajectory", request)} /> : <ActionButton type="button" className="status-quick-action primary" title={startReason || undefined} disabled={Boolean(startReason) || targetAction.disabled || (modeConfirmed && !modeConflict && !disabledSession && presetConfirmed && activeMode === targetMode)}
+                      onClick={() => { if (targetMode === "teaching") { setSupported(false); setConfirmTeaching(true); } else onQuickAction?.(targetMode); }}>{modeBlock ? "等待状态核验" : identificationBlock ? identificationBlock : actionBusy ? "切换中…" : teachingRunning ? "请先支撑并退出示教" : nativeDesktop() && !armMode ? "等待控制进程状态" : hardwareStatus?.mode === 2 ? "等待回零完成" : disabledSession ? "重建控制会话" : presetConfirmed && activeMode === targetMode && modeConfirmed && !modeConflict ? "当前模式已启用" : activeMode ? "切换模式（先回零）" : "启动所选模式"}</ActionButton>}
 
                   </div>
                   <div className="status-mode-stops">

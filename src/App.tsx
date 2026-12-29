@@ -40,7 +40,6 @@ import { AppNav } from "./AppNav";
 import { HandeyeCalibrationPage, useHandeyeSession } from "./HandeyeCalibrationPage";
 import { DataCollectionPage } from "./DataCollectionPage";
 import type { AppPage } from "./AppNav";
-import { identificationControllers, isIdentification, type IdentificationMode } from "./identificationModeLogic";
 import { GravityIdentificationPage } from "./GravityIdentificationPage";
 import { MotorPage } from "./MotorPage";
 import { MonitorPage } from "./MonitorPage";
@@ -920,13 +919,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         setBridgeHello({
           bridgeVersion: message.bridge_version,
           runtimeGateway: message.runtime_gateway,
-          frictionSweepSupported: message.friction_sweep_supported,
-          frictionDirectionSupported: message.friction_direction_supported,
-          frictionTripleSupported: message.friction_triple_supported,
-          wideIdentificationSupported: message.wide_identification_supported,
-          managedGravitySupported: message.managed_gravity_supported,
-          gravityProfilesSupported: message.gravity_profiles_supported,
-          gravityTableSupported: message.gravity_table_supported,
+          identificationActionVersion: message.identification_action_version,
           bridgeBuildId: message.bridge_build_id,
           rosDistro: message.ros_distro,
           topicUnsubscribeSupported: message.topic_unsubscribe_supported,
@@ -1194,7 +1187,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     }
   }
 
-  async function runStatusRestart(actionId: string, mode: IdentificationMode | "teaching" | "teleop" | "trajectory" | "stop" | "agent" | "moveit", trajectoryDrive?: TrajectoryDriveRequest) {
+  async function runStatusRestart(actionId: string, mode: "teaching" | "teleop" | "trajectory" | "stop" | "agent" | "moveit", trajectoryDrive?: TrajectoryDriveRequest) {
     if (controllerAction && mode !== "stop") { setStatusActionNotice("Controller 切换进行中，请等待完成"); return; }
     if (statusActionBusy || statusActionInFlightRef.current) return;
     const actionGeneration = connectionGenerationRef.current;
@@ -1218,8 +1211,8 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
         }
         return;
       }
-      if (isIdentification(mode) || ["teleop", "trajectory", "teaching", "moveit"].includes(mode)) await checkControllerQueryForRestore(actionGeneration);
-      if (isIdentification(mode) || mode === "teleop" || mode === "trajectory" || mode === "teaching") {
+      if (["teleop", "trajectory", "teaching", "moveit"].includes(mode)) await checkControllerQueryForRestore(actionGeneration);
+      if (mode === "teleop" || mode === "trajectory" || mode === "teaching") {
         if (isFault11Latched(hardwareStatus)) {
           throw new Error("需先安全回零/托住，再重启 STM32（无软恢复）");
         }
@@ -1231,13 +1224,11 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       if (actionGeneration !== connectionGenerationRef.current) return;
       setStatusActionNotice(result.ok ? result.message : `${result.message}：${result.detail || result.exitCode}`,!result.ok);
       await refreshUsbAndArm();
-      if (result.ok && (isIdentification(mode) || ["teleop", "trajectory", "teaching", "moveit"].includes(mode))) {
+      if (result.ok && (["teleop", "trajectory", "teaching", "moveit"].includes(mode))) {
         const verified = await fetchRosControllers(true, true);
         if (actionGeneration !== connectionGenerationRef.current) return;
         if (!controllerStatusFresh(verified)) throw new Error(`模式启动后 Controller 状态未确认：${verified.message}`);
-        const confirmed = isIdentification(mode)
-          ? identificationControllers(mode, verified, mode !== "friction-id" || verified.controllers.some(c => c.name === "gripper_trajectory_controller") ? 127 : 63)
-          : mode === "teaching" ? teachingControllersReady(verified)
+        const confirmed = mode === "teaching" ? teachingControllersReady(verified)
           : mode === "teleop" ? isArmTeleopControllerActive(verified) : isArmTrajectoryControllerActive(verified);
         if (!confirmed) throw new Error("模式启动后目标 Controller 未确认 active");
       } else await refreshRosControllers();
@@ -1284,10 +1275,10 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
     }
   }
 
-  function handleStatusQuickAction(id: IdentificationMode | "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop" | "force-exit", trajectoryDrive?: TrajectoryDriveRequest) {
+  function handleStatusQuickAction(id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop" | "force-exit", trajectoryDrive?: TrajectoryDriveRequest) {
     if (id === "teaching") void runStatusRestart("teaching-restart", "teaching");
     else if (id === "teleop") void runStatusRestart("teleop-restart", "teleop");
-    else if (id === "trajectory" || isIdentification(id)) void runStatusRestart("trajectory-restart", id, trajectoryDrive);
+    else if (id === "trajectory") void runStatusRestart("trajectory-restart", id, trajectoryDrive);
     else if (id === "vla") void runVlaStart();
     else void runVlaStop(true, id === "disable-stop" || id === "force-exit", id === "force-exit");
   }
@@ -1369,13 +1360,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       setEffectiveLocalPort(sharedProfile.localPort);
       setSshOk(true); setBridgeUp(true); setError("");
       setBridgeHello({ bridgeVersion: hello.bridge_version, bridgeBuildId: hello.bridge_build_id,
-        runtimeGateway: hello.runtime_gateway, frictionSweepSupported: hello.friction_sweep_supported,
-        frictionDirectionSupported: hello.friction_direction_supported,
-        frictionTripleSupported: hello.friction_triple_supported,
-        wideIdentificationSupported: hello.wide_identification_supported,
-        managedGravitySupported: hello.managed_gravity_supported,
-        gravityProfilesSupported: hello.gravity_profiles_supported,
-        gravityTableSupported: hello.gravity_table_supported,
+        runtimeGateway: hello.runtime_gateway, identificationActionVersion: hello.identification_action_version,
         rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported,
         rgbdSubscriptionIdSupported: hello.rgbd_subscription_id_supported,
@@ -1412,7 +1397,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
   const migrationBusyReason = handeyeBusy ? `标定${handeyeBusy}中，请完成后移动页面` :
     positionsEditor.saving || motionGroups.saving ? "正在保存编辑内容，请稍后移动页面" :
     statusActionBusy ? "控制模式操作中，请完成后移动页面" : controllerAction ? "Controller 切换中，请完成后移动页面" :
-    controlStreaming ? "电机指令发送中，请先停止" : gravitySessionActive ? "重力辨识中，请结束后移动页面" :
+    controlStreaming ? "电机指令发送中，请先停止" : gravitySessionActive ? "辨识任务中，请结束后移动页面" :
     hostedPage === "motion" && positionMotion.busy ? "运动任务尚未结束，请确认停止后移动页面" : pageBusy ? pageBusy : bagBusy ? "录制或回放操作中，请稍后移动页面" : "";
   useEffect(() => {
     if (!hostedPage) return;
@@ -1446,13 +1431,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
       setBridgeUp(true);
       setBridgeHello(current => ({ ...current, bridgeVersion: hello.bridge_version, bridgeBuildId: hello.bridge_build_id,
         rosDistro: hello.ros_distro, controllersInfoSupported: hello.controllers_info_supported,
-        frictionSweepSupported: hello.friction_sweep_supported,
-        frictionDirectionSupported: hello.friction_direction_supported,
-        frictionTripleSupported: hello.friction_triple_supported,
-        wideIdentificationSupported: hello.wide_identification_supported,
-        managedGravitySupported: hello.managed_gravity_supported,
-        gravityProfilesSupported: hello.gravity_profiles_supported,
-        gravityTableSupported: hello.gravity_table_supported,
+        identificationActionVersion: hello.identification_action_version,
         topicUnsubscribeSupported: hello.topic_unsubscribe_supported }));
       const versionCheck = checkBridgeVersion(hello);
       setBridgeVersionCheck(versionCheck);
@@ -2217,14 +2196,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
             clockSync.source_topic !== profile.jointStateTopic ? "关节反馈与时钟诊断来源不一致" :
             !hardwareStatus || hardwareStatus.fault_code !== 0 ? "硬件反馈缺失或有故障" :
             !(performance.now() - messages[profile.statusTopic]?.lastAt < 500) ? "硬件反馈已过期" : ""}
-          sweepSupported={bridgeHello?.frictionSweepSupported === true}
-          sweepModelReady={positionMotion.homePositions.length === 6}
-          directionSupported={bridgeHello?.frictionDirectionSupported === true}
-          tripleSupported={bridgeHello?.frictionTripleSupported === true}
-          wideSupported={bridgeHello?.wideIdentificationSupported === true}
-          managedSupported={bridgeHello?.managedGravitySupported === true}
-          profilesSupported={bridgeHello?.gravityProfilesSupported === true}
-          tableSupported={bridgeHello?.gravityTableSupported === true}
+          actionVersion={bridgeHello?.identificationActionVersion}
           trajectoryDrive={positionMotion.trajectoryDrive}
           controllers={rosControl}
           hardwareMode={hardwareStatus?.mode}
@@ -2279,7 +2251,7 @@ export default function App({ hostedPage }: { hostedPage?: AppPage } = {}) {
           statusTopic={profile.statusTopic}
           onStreamingChange={setControlStreaming}
           controlLocked={Boolean(armMode?.teachingRunning) || gravitySessionActive || Boolean(controllerAction)}
-          controlLockedReason={armMode?.teachingRunning ? "拖动示教运行中：禁止直接电机命令，请使用示教夹爪入口" : controllerAction ? "Controller 切换进行中，请等待完成" : gravitySessionActive ? "重力辨识运行中：禁用 Motor 滑块下发（Abort 重力辨识后恢复）" : ""}
+          controlLockedReason={armMode?.teachingRunning ? "拖动示教运行中：禁止直接电机命令，请使用示教夹爪入口" : controllerAction ? "Controller 切换进行中，请等待完成" : gravitySessionActive ? "辨识任务占用中，核验停止后才能使用 Motor 滑块" : ""}
        />
       ) : null}
       {appPage === "dashboard" && <header className="app-toolbar native-window-header" role="toolbar" aria-label="应用工具栏">{workspaceTools}<NativePageActions /></header>}

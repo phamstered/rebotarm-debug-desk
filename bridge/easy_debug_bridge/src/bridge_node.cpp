@@ -1,4 +1,4 @@
-#include "easy_debug_bridge/friction_identification.hpp"
+#include "easy_debug_bridge/identification_protocol.hpp"
 #include "easy_debug_bridge/session_outbox.hpp"
 #include "easy_debug_bridge/preview_writer.hpp"
 #include "easy_debug_bridge/quic_preview.hpp"
@@ -28,11 +28,13 @@
 #define EASY_DEBUG_HAS_MASKED_MIT 1
 #include <microros_stm32h723_bridge/msg/joint_command_masked.hpp>
 #endif
-#if __has_include(<microros_stm32h723_bridge/action/gravity_identification.hpp>)
-#define EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID 1
+#if __has_include(<microros_stm32h723_bridge/action/identification.hpp>) && \
+    __has_include(<microros_stm32h723_bridge/srv/identification_control.hpp>)
+#define EASY_DEBUG_BRIDGE_HAS_IDENTIFICATION 1
 #include <action_msgs/msg/goal_info.hpp>
 #include <rclcpp_action/rclcpp_action.hpp>
-#include <microros_stm32h723_bridge/action/gravity_identification.hpp>
+#include <microros_stm32h723_bridge/action/identification.hpp>
+#include <microros_stm32h723_bridge/srv/identification_control.hpp>
 #endif
 #include <rclcpp/rclcpp.hpp>
 #include <rclcpp/serialization.hpp>
@@ -65,7 +67,7 @@
 #include "easy_debug_bridge/bridge_build_id.hpp"
 #include "easy_debug_bridge/bridge_core.hpp"
 #include "easy_debug_bridge/position_motion.hpp"
-#include "easy_debug_bridge/gravity_task_core.hpp"
+#include "easy_debug_bridge/identification_task_core.hpp"
 #include "easy_debug_bridge/joint4_calibration.hpp"
 #include "easy_debug_bridge/clock_sync_core.hpp"
 #include "easy_debug_bridge/topic_json.hpp"
@@ -728,9 +730,9 @@ class BridgeNode : public rclcpp::Node {
           if (firmware_clock_.observe(message->data, std::chrono::steady_clock::now()))
             clock_monitor_.new_epoch();
         }, safety_options);
-#if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
-    ensure_gravity_id_client();
-    gravity_id_timer_ = create_wall_timer(std::chrono::milliseconds(50), [this] { gravity_id_tick(); });
+#if defined(EASY_DEBUG_BRIDGE_HAS_IDENTIFICATION) && EASY_DEBUG_BRIDGE_HAS_IDENTIFICATION
+    setup_identification();
+    identification_timer_ = create_wall_timer(std::chrono::milliseconds(50), [this] { identification_tick(); });
 #endif
     motor_control_ = std::make_unique<easy_debug_bridge::MotorControl>(*this, command_topic_,
       [this] { return publish_task_disable(); },
@@ -875,7 +877,7 @@ class BridgeNode : public rclcpp::Node {
     if (runtime_) runtime_->disconnected(client);
 #endif
     motor_control_->disconnected(client);
-    gravity_id_disconnect(client);
+    identification_disconnect(client);
     if(joint4_calibration_)joint4_calibration_->disconnected(client);
     if(visual_pick_)visual_pick_->cancel(client);
     controller_registry_->disconnected(client);
@@ -961,12 +963,12 @@ class BridgeNode : public rclcpp::Node {
       }
       const bool motor_v2=op=="motor_recover_fault" || op=="motor_set_control_mode" || op=="motor_control_lease" || op=="motor_command_v2";
       const bool starts=motor_v2 || op=="position_move" || op=="position_group_start" || op=="position_group_resume" ||
-        op=="visual_pick_start" || op=="trajectory_command" || op=="gravity_id_send_goal" || op=="joint4_start" || op=="joint4_capture" ||
+        op=="visual_pick_start" || op=="trajectory_command" || op=="identification_send_goal" || op=="joint4_start" || op=="joint4_capture" ||
         (op=="joint_command" && request.get<int>("mode",-1)!=3);
       // Serialize admission across socket clients. DISABLE bypasses this lock.
       std::unique_lock<std::mutex> ingress(actuation_ingress_mutex_,std::defer_lock);
       if (starts) ingress.lock();
-      if (runtime_mode_ && (starts || op == "visual_pick_preview" || op == "visual_target_release"))
+      if (runtime_mode_ && (starts || op == "identification_server" || op == "visual_pick_preview" || op == "visual_target_release"))
         throw std::runtime_error("Robot Runtime 独占运动控制，请通过 Runtime 提交任务");
 #ifdef REBOTARM_RUNTIME
       if (starts && legacy_ && legacy_->unresolved())
@@ -976,19 +978,17 @@ class BridgeNode : public rclcpp::Node {
       const bool trajectory_start = op=="position_move" || op=="position_group_start" || op=="position_group_resume" ||
           op=="visual_pick_start" || op=="trajectory_command";
       // Trajectory admission runs on the motion executor with the actual joint
-      // set. Gravity dispatch validates the decoded drive profile before
+      // set. Identification validates the ordinary drive before
       // acquiring its task lock. All other legacy operations remain MIT-only.
-      if (starts && !motor_v2 && !trajectory_start && op!="gravity_id_send_goal")
+      if (starts && !motor_v2 && !trajectory_start && op!="identification_send_goal")
         motor_control_->require_mit();
-      if (motor_v2 && (position_motion_->busy() || visual_pick_->busy() || gravity_id_busy()))
+      if (motor_v2 && (position_motion_->busy() || visual_pick_->busy() || identification_busy()))
         admission_error="已有运动任务，需等待停止确认后操作 Motor";
       if (joint4_calibration_->busy() && starts && op!="joint4_start" && op!="joint4_capture")
         admission_error="Joint4 标定持有任务锁，需等待释放确认";
-      if (gravity_id_busy() && (op=="position_move" || op=="position_group_start" || op=="position_group_resume" || op=="visual_pick_start" || op=="trajectory_command" || (op=="joint_command" && request.get<int>("mode",-1)!=3)))
-        admission_error="重力辨识持有运动锁，需等待停止确认";
-      if (op=="trajectory_command" && (request.count("range_confirmation") || request.count("range_preview")) &&
-          !wide_identification_supported())
-        admission_error="当前 Bridge 或控制栈不支持大行程辨识，请先更新";
+      if (starts && op!="identification_send_goal" && (identification_busy() ||
+          trajectory_drive_->snapshot().drive.runtime.identification_busy))
+        admission_error="辨识持有运动锁，需等待停止确认";
       if (op=="trajectory_command" && visual_pick_->busy())
         admission_error="视觉抓取持有运动锁";
       if(!admission_error.empty()) {
@@ -1007,22 +1007,14 @@ class BridgeNode : public rclcpp::Node {
             ? ",\"resource_key\":" + json_quote(session->enable_resource_channel()) : "";
         const std::string preview = request.get<bool>("split_preview", false)
             ? ",\"preview_key\":" + json_quote(session->enable_preview_channel()) : "";
-        const bool friction = !runtime_mode_ && position_motion_->trajectory_supported() &&
-                              easy_debug_bridge::has_friction_sweep;
         session->send(std::string("{\"op\":\"hello\",\"bridge_version\":\"") +
                      EASY_DEBUG_BRIDGE_VERSION + "\"" + preview + resources +
                      (runtime_mode_ ? ",\"runtime_gateway\":true" : "") + ",\"bridge_build_id\":\"" +
-                     EASY_DEBUG_BRIDGE_BUILD_ID + "\",\"ros_distro\":\"humble\",\"delivery_stats_supported\":true,\"motion_observation_supported\":true,\"gravity_task_supported\":true,\"rgbd_subscription_id_supported\":true,\"controllers_info_supported\":" +
+                     EASY_DEBUG_BRIDGE_BUILD_ID + "\",\"ros_distro\":\"humble\",\"delivery_stats_supported\":true,\"motion_observation_supported\":true,\"rgbd_subscription_id_supported\":true,\"controllers_info_supported\":" +
                      (controller_registry_->supported() ? "true" : "false") +
                      ",\"topic_unsubscribe_supported\":true,\"motor_control_supported\":" + (motor_control_->supported() ? "true" : "false") +
                      ",\"joint4_task_supported\":" + (joint4_calibration_->supported() ? "true" : "false") +
-                     ",\"friction_sweep_supported\":" + (friction ? "true" : "false") +
-                     ",\"friction_direction_supported\":" + (friction && easy_debug_bridge::has_directional_friction ? "true" : "false") +
-                     ",\"friction_triple_supported\":" + (friction && easy_debug_bridge::has_triple_friction ? "true" : "false") +
-                     ",\"managed_gravity_supported\":" + (managed_gravity_supported() ? "true" : "false") +
-                     ",\"gravity_table_supported\":" + (gravity_table_supported() ? "true" : "false") +
-                     ",\"gravity_profiles_supported\":" + (gravity_profiles_supported() ? "true" : "false") +
-                     ",\"wide_identification_supported\":" + (wide_identification_supported() ? "true" : "false") +
+                     ",\"identification_action_version\":" + (identification_supported() ? "2" : "0") +
                      ",\"trajectory_task_supported\":" + (position_motion_->trajectory_supported() ? "true" : "false") +
                      ",\"trajectory_action_supported\":" + (!runtime_mode_ && position_motion_->trajectory_supported() ? "true" : "false") +
                      ",\"rgb_target_tracking_supported\":" + (!runtime_mode_ && easy_debug_bridge::rgb_target_supported() ? "true" : "false") +
@@ -1073,7 +1065,7 @@ class BridgeNode : public rclcpp::Node {
         });
       } else if (op == "joint4_start" || op == "joint4_capture" || op == "joint4_cancel" || op == "joint4_heartbeat" || op == "joint4_task_status") {
         const std::weak_ptr<WebSocketSession> weak=session;
-        const bool conflict=position_motion_->busy()||visual_pick_->busy()||gravity_id_busy();
+        const bool conflict=position_motion_->busy()||visual_pick_->busy()||identification_busy();
         joint4_calibration_->request(session->id(),request,[weak](const std::string &reply) {
           if(const auto target=weak.lock())target->send(reply);
         },conflict);
@@ -1103,12 +1095,14 @@ class BridgeNode : public rclcpp::Node {
       } else if (op == "trajectory_command" || op == "trajectory_heartbeat" || op == "trajectory_cancel" || op == "trajectory_task_status") {
         const std::weak_ptr<WebSocketSession> weak=session;
         position_motion_->request(session->id(),request,[weak](const std::string &reply){if(auto target=weak.lock())target->send(reply);});
-      } else if (op == "gravity_id_send_goal") {
-        gravity_id_send_goal(session, request, request_id);
-      } else if (op == "gravity_id_cancel") {
-        gravity_id_cancel(session, request, request_id);
-      } else if (op == "gravity_id_status" || op == "gravity_id_task_status" || op == "gravity_id_heartbeat") {
-        gravity_id_send_status(session, request, request_id);
+      } else if (op == "identification_server") {
+        identification_control(session, request, request_id);
+      } else if (op == "identification_send_goal") {
+        identification_send_goal(session, request, request_id);
+      } else if (op == "identification_cancel") {
+        identification_cancel(session, request, request_id);
+      } else if (op == "identification_status" || op == "identification_task_status" || op == "identification_heartbeat") {
+        identification_send_status(session, request, request_id);
       } else {
         session->send(error_message(request_id, "未知操作：" + op));
       }
@@ -1548,7 +1542,7 @@ class BridgeNode : public rclcpp::Node {
     const double effort = stopping ? 0.0 : request.get<double>("effort", 0.0);
     const bool disable = mode_value == microros_stm32h723_bridge::msg::JointCommand::MODE_DISABLE;
     if ((position_motion_->busy() || visual_pick_->busy()) && !disable) { session->send(error_message(request_id, "MoveIt 点位运动正在执行，请先取消")); return; }
-    if (disable) { motor_control_->stopping(); joint4_calibration_->disable(); gravity_id_disable(); visual_pick_->cancel(); position_motion_->disconnected(0); }
+    if (disable) { motor_control_->stopping(); joint4_calibration_->disable(); identification_disable(); visual_pick_->cancel(); position_motion_->disconnected(0); }
 
     easy_debug_bridge::CommandFields fields;
     fields.mode = mode_value;
@@ -1719,126 +1713,154 @@ class BridgeNode : public rclcpp::Node {
     return sequences.back();
   }
 
-  static std::string float_array_json(const std::vector<float> &values) {
-    std::ostringstream out;
-    out << '[';
-    for (size_t i = 0; i < values.size(); ++i) {
-      if (i) out << ',';
-      if (std::isfinite(values[i])) out << values[i];
-      else out << "null";
+#ifdef EASY_DEBUG_BRIDGE_HAS_IDENTIFICATION
+  using IdAction = microros_stm32h723_bridge::action::Identification;
+  using IdControl = microros_stm32h723_bridge::srv::IdentificationControl;
+  using IdHandle = rclcpp_action::ClientGoalHandle<IdAction>;
+
+  void setup_identification() {
+    for (const std::string name:{"start_server","stop_server","get_status","preview"})
+      identification_services_[name]=create_client<IdControl>("/identification/"+name);
+    identification_clients_[0]=rclcpp_action::create_client<IdAction>(this,"/identification/gravity/identify");
+    identification_clients_[1]=rclcpp_action::create_client<IdAction>(this,"/identification/friction/identify");
+    identification_lease_=create_publisher<action_msgs::msg::GoalInfo>("/identification/lease",rclcpp::QoS(1));
+  }
+
+  auto identification_admission(const std::string &kind) {
+    const auto drive=trajectory_drive_->snapshot();
+    const bool pos_vel=drive.drive.runtime.mode==easy_debug_bridge::motor_v2::pos_vel;
+    if (!identification_supported() || (pos_vel && kind=="friction") ||
+        !drive.drive.verified_identification(drive.firmware,drive.at,drive.controllers_fresh,
+                                             drive.effort_active,pos_vel) ||
+        !easy_debug_bridge::identification_group(controller_registry_->snapshot(),pos_vel) ||
+        !count_subscribers(command_topic_+(pos_vel?"_v2":"_masked")) ||
+        !command_publisher_->get_subscription_count())
+      throw std::runtime_error("请核对普通七轴轨迹、驱动回执、控制器及命令订阅。摩擦辨识仅支持 MIT");
+    if (position_motion_->busy() || visual_pick_->busy() || joint4_calibration_->busy() || identification_busy())
+      throw std::runtime_error("已有任务占用运动控制，请等待停止确认");
+    if (!pos_vel) motor_control_->require_mit();
+    return drive;
+  }
+#endif
+
+  bool identification_supported() const {
+#ifdef EASY_DEBUG_BRIDGE_HAS_IDENTIFICATION
+    return !runtime_mode_ && position_motion_->trajectory_supported() && controller_registry_->supported() &&
+      command_topic_=="/stm32/joint_commands" && status_topic_=="/stm32/status" &&
+      joint_state_topic_=="/stm32/joint_states";
+#else
+    return false;
+#endif
+  }
+
+  void identification_control(const std::shared_ptr<WebSocketSession> &session,
+                              const boost::property_tree::ptree &request,
+                              const std::string &request_id) {
+    if (!identification_supported()) throw std::runtime_error("当前 Bridge 不支持辨识服务 v2");
+#ifdef EASY_DEBUG_BRIDGE_HAS_IDENTIFICATION
+    namespace wire = easy_debug_bridge::id_wire;
+    auto req=std::make_shared<IdControl::Request>();
+    req->settings_json=wire::control(request);
+    req->kind=wire::kind(request);
+    const auto op=request.get<std::string>("operation");
+    const auto client=identification_services_.at(op);
+    if (!client->service_is_ready()) throw std::runtime_error("辨识管理服务不可用，请先启动普通七轴轨迹并检查控制栈版本");
+    const size_t index=req->kind=="gravity"?0:1;
+    std::string drive;
+    if (op=="preview") {
+      const auto current=identification_admission(req->kind);
+      if ((current.drive.runtime.mode==easy_debug_bridge::motor_v2::pos_vel) !=
+          (request.get<std::string>("settings.drive")=="POS_VEL"))
+        throw std::runtime_error("预览控制方式与当前轨迹驱动不符");
+      drive=current.identity();
     }
-    out << ']';
-    return out.str();
-  }
-
-  static std::string string_array_json(const std::vector<std::string> &values) {
-    std::ostringstream out;
-    out << '[';
-    for (size_t i = 0; i < values.size(); ++i) {
-      if (i) out << ',';
-      out << json_quote(values[i]);
+    uint64_t generation=0;
+    if (op=="preview" || op=="stop_server") {
+      std::lock_guard<std::mutex> lock(identification_mutex_);
+      auto &preview=id_previews_[index];
+      preview.token.clear();
+      generation=++preview.generation;
     }
-    out << ']';
-    return out.str();
-  }
-
-#if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
-  using GravityIdentification = microros_stm32h723_bridge::action::GravityIdentification;
-  using GoalHandleGravityId = rclcpp_action::ClientGoalHandle<GravityIdentification>;
-
-  void ensure_gravity_id_client() {
-    if (!gravity_id_client_) {
-      gravity_id_client_ = rclcpp_action::create_client<GravityIdentification>(
-          this, "/StartGravityID");
-      managed_gravity_client_ = rclcpp_action::create_client<GravityIdentification>(
-          this, "/gravity_identification_controller/identify");
-      managed_gravity_lease_ = create_publisher<action_msgs::msg::GoalInfo>(
-          "/gravity_identification_controller/lease", rclcpp::QoS(1));
-    }
-  }
-#endif
-
-  bool managed_gravity_supported() const {
-#if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && __has_include(<microros_stm32h723_bridge/managed_gravity.hpp>)
-    return wide_identification_supported() && controller_registry_->supported() &&
-      command_topic_ == "/stm32/joint_commands" && status_topic_ == "/stm32/status" &&
-      joint_state_topic_ == "/stm32/joint_states";
-#else
-    return false;
+    std::weak_ptr<WebSocketSession> weak(session);
+    client->async_send_request(req,
+      [this,weak,op,request_id,index,drive,generation,kind=req->kind](rclcpp::Client<IdControl>::SharedFuture future) {
+        auto target=weak.lock();
+        if (!target) return;
+        try {
+          const auto reply=future.get();
+          if (!reply->success) throw std::runtime_error(reply->message);
+          const auto state=wire::object(reply->state_json);
+          if (op=="preview") {
+            const auto token=state.get<std::string>("preview_id","");
+            if (!wire::token(token) || state.get<std::string>("kind","")!=kind ||
+                drive!=trajectory_drive_->snapshot().identity()) throw std::runtime_error("预览身份或驱动已变化");
+            std::lock_guard<std::mutex> lock(identification_mutex_);
+            auto &preview=id_previews_[index];
+            if (preview.generation!=generation) throw std::runtime_error("预览已被替换，请重新预览");
+            preview={generation,target->id(),drive,token,std::chrono::steady_clock::now()+std::chrono::seconds(120)};
+          } else if (state.get<int>("version",0)!=2) throw std::runtime_error("辨识服务版本不符");
+          target->send("{\"op\":\"identification_server\",\"request_id\":"+json_quote(request_id)+
+            ",\"kind\":"+json_quote(kind)+",\"operation\":"+json_quote(op)+
+            ",\"bridge_busy\":"+(identification_busy()?"true":"false")+",\"state\":"+reply->state_json+"}");
+        } catch (const std::exception &e) {target->send(error_message(request_id,e.what()));}
+      });
 #endif
   }
 
-  bool gravity_table_supported() const {
-#if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && __has_include(<microros_stm32h723_bridge/gravity_table.hpp>)
-    return !runtime_mode_;
-#else
-    return false;
-#endif
+  // Only an explicit server rejection can retire without motion proof.
+  // All other payloads stay private in the task until observe_stop succeeds.
+  static std::string identification_error_json(const std::string &id, const std::string &message, bool rejected) {
+    return "{\"op\":\"identification_result\",\"command_id\":"+json_quote(id)+
+      ",\"terminal\":true,\"task_phase\":\"failed\",\"success\":false,\"stop_verified\":false,"+
+      (rejected ? "\"rejected\":true" : "\"bridge_stop_verified\":true")+
+      ",\"message\":"+json_quote(message)+"}";
   }
-
-  bool gravity_profiles_supported() const {
-#if __has_include(<microros_stm32h723_bridge/gravity_profiles.hpp>)
-    return managed_gravity_supported();
-#else
-    return false;
-#endif
+  bool identification_busy() {
+    std::lock_guard<std::mutex> lock(identification_mutex_); return identification_task_.busy();
   }
-
-  bool wide_identification_supported() const {
-#ifdef EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
-    return !runtime_mode_ && position_motion_->trajectory_supported() &&
-           easy_debug_bridge::has_wide_identification;
-#else
-    return false;
-#endif
+  void identification_disable() {
+    std::lock_guard<std::mutex> lock(identification_mutex_); identification_task_.disable();
   }
-
-  static std::string gravity_rejected_json(const std::string &id, const std::string &message) {
-    return "{\"op\":\"gravity_id_result\",\"command_id\":"+json_quote(id)+",\"terminal\":true,\"task_phase\":\"failed\",\"success\":false,\"message\":"+json_quote(message)+"}";
+  void identification_disconnect(uint64_t owner) {
+    std::lock_guard<std::mutex> lock(identification_mutex_); identification_task_.lost(owner);
   }
-  bool gravity_id_busy() {
-    std::lock_guard<std::mutex> lock(gravity_id_mutex_); return gravity_task_.busy();
-  }
-  void gravity_id_disable() {
-    std::lock_guard<std::mutex> lock(gravity_id_mutex_); gravity_task_.disable();
-  }
-  void gravity_id_disconnect(uint64_t owner) {
-    std::lock_guard<std::mutex> lock(gravity_id_mutex_); gravity_task_.lost(owner);
-  }
-  void gravity_id_send_status(const std::shared_ptr<WebSocketSession> &session,
+  void identification_send_status(const std::shared_ptr<WebSocketSession> &session,
                               const boost::property_tree::ptree &request,
                               const std::string &request_id) {
     const auto op=request.get<std::string>("op","");
     const auto id=request.get<std::string>("command_id","");
-    if (op!="gravity_id_status" && !easy_debug_bridge::valid_motion_command_id(id))
-      throw std::runtime_error("重力辨识 command_id 无效");
-    std::lock_guard<std::mutex> lock(gravity_id_mutex_);
-    if (op=="gravity_id_heartbeat") {
-      const bool renewed=gravity_task_.renew(session->id(),id,std::chrono::steady_clock::now());
-      session->send("{\"op\":\"gravity_id_heartbeat_ack\",\"request_id\":"+json_quote(request_id)+",\"command_id\":"+json_quote(id)+",\"renewed\":"+(renewed?"true":"false")+"}");
+    if (op!="identification_status" && !easy_debug_bridge::valid_motion_command_id(id))
+      throw std::runtime_error("辨识 command_id 无效");
+    std::lock_guard<std::mutex> lock(identification_mutex_);
+    if (op=="identification_heartbeat") {
+      const bool renewed=identification_task_.renew(session->id(),id,std::chrono::steady_clock::now());
+      session->send("{\"op\":\"identification_heartbeat_ack\",\"request_id\":"+json_quote(request_id)+",\"command_id\":"+json_quote(id)+",\"renewed\":"+(renewed?"true":"false")+"}");
       return;
     }
-    const auto &active=gravity_task_.active();
+    const auto &active=identification_task_.active();
     const bool current=active && (id.empty() || active->id==id);
-    const auto phase=gravity_task_.terminal(id);
+    const auto phase=identification_task_.terminal(id);
     const std::string selected=current?active->id:id;
     session->send("{\"op\":"+json_quote(op)+",\"request_id\":"+json_quote(request_id)+",\"command_id\":"+json_quote(selected)+
       ",\"known\":"+(current || phase?"true":"false")+",\"terminal\":"+(phase?"true":"false")+
       ",\"busy\":"+(current?"true":"false")+",\"status\":"+json_quote(current?active->phase:phase.value_or("unknown"))+
-      ",\"result\":"+(phase?gravity_task_.retained(id):"null")+"}");
+      ",\"result\":"+(phase?identification_task_.retained(id):"null")+"}");
   }
-  void gravity_id_cancel(const std::shared_ptr<WebSocketSession> &session,
+  void identification_cancel(const std::shared_ptr<WebSocketSession> &session,
                          const boost::property_tree::ptree &request,
                          const std::string &request_id) {
     const auto id=request.get<std::string>("command_id","");
-    if (!easy_debug_bridge::valid_motion_command_id(id)) throw std::runtime_error("取消重力辨识需指定 command_id");
-    std::lock_guard<std::mutex> lock(gravity_id_mutex_);
-    const bool accepted=gravity_task_.cancel(id);
-    session->send("{\"op\":\"gravity_id_cancel_ack\",\"request_id\":"+json_quote(request_id)+",\"command_id\":"+json_quote(id)+",\"accepted\":"+(accepted?"true":"false")+"}");
+    if (!easy_debug_bridge::valid_motion_command_id(id)) throw std::runtime_error("取消辨识需指定 command_id");
+    std::lock_guard<std::mutex> lock(identification_mutex_);
+    const bool accepted=identification_task_.cancel(id);
+    session->send("{\"op\":\"identification_cancel_ack\",\"request_id\":"+json_quote(request_id)+",\"command_id\":"+json_quote(id)+",\"accepted\":"+(accepted?"true":"false")+"}");
   }
-#if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
-  void gravity_id_tick() {
-    if (!gravity_id_busy()) return;
+#if defined(EASY_DEBUG_BRIDGE_HAS_IDENTIFICATION) && EASY_DEBUG_BRIDGE_HAS_IDENTIFICATION
+  void identification_tick() {
+    for (const auto &item : identification_services_) {
+      item.second->prune_requests_older_than(std::chrono::system_clock::now()-std::chrono::seconds(30));
+    }
+    if (!identification_busy()) return;
     using Clock=std::chrono::steady_clock;
     const auto at=Clock::now();
     int64_t status_stamp=0,joint_stamp=0;
@@ -1868,172 +1890,127 @@ class BridgeNode : public rclcpp::Node {
     }
     const auto drive = trajectory_drive_->snapshot();
     const auto controllers = controller_registry_->snapshot();
-    std::shared_ptr<GoalHandleGravityId> handle;
-    auto client=gravity_id_client_;
-    std::optional<easy_debug_bridge::GravityTaskCore::Task> done;
+    std::shared_ptr<IdHandle> handle;
+    auto client=identification_clients_[0];
+    std::optional<easy_debug_bridge::IdentificationTaskCore::Task> done;
     {
-      std::lock_guard<std::mutex> lock(gravity_id_mutex_);
-      const auto &task=gravity_task_.active();
-      if (task && task->managed) client=managed_gravity_client_;
-      const bool same_drive = task && task->managed && drive.identity()==task->drive_identity &&
-        drive.drive.verified_gravity(drive.firmware, drive.at, drive.controllers_fresh,
-                                    drive.effort_active, task->profile) &&
-        easy_debug_bridge::gravity_id_group(controllers, task->profile==7 || task->profile==8);
+      std::lock_guard<std::mutex> lock(identification_mutex_);
+      const auto &task=identification_task_.active();
+      if (task && task->kind=="friction") client=identification_clients_[1];
+      const bool same_drive = task && drive.identity()==task->drive_identity &&
+        drive.drive.verified_identification(drive.firmware,drive.at,drive.controllers_fresh,
+                                            drive.effort_active,task->pos_vel,true) &&
+        easy_debug_bridge::identification_group(controllers,task->pos_vel);
       if (healthy_track) {
-        const bool frozen = task && task->managed && drive.identity() == task->drive_identity &&
-          drive.drive.verified_gravity_table_hold(drive.firmware, drive.at, drive.controllers_fresh,
-                                                 drive.effort_active, task->profile) &&
-          easy_debug_bridge::gravity_id_group(controllers, true);
+        const bool frozen = task && task->pos_vel && drive.identity()==task->drive_identity &&
+          drive.drive.verified_identification_hold(drive.firmware,drive.at,drive.controllers_fresh,
+                                                   drive.effort_active) &&
+          easy_debug_bridge::identification_group(controllers,true);
         stopped = stopped && (same_drive || frozen);
       }
-      done=gravity_task_.observe_stop(at,status_stamp,joint_stamp,stopped,mode,sequence);
+      done=identification_task_.observe_stop(at,status_stamp,joint_stamp,stopped,mode,sequence);
       // A canceled orchestrator briefly publishes HOLD after its Action result.
       // Reassert an explicitly requested DISABLE after that interval, then
       // require firmware confirmation of the newly allocated sequence.
-      if (gravity_task_.disable_due(at) && command_publisher_->get_subscription_count()>0) {
+      if (identification_task_.disable_due(at) && command_publisher_->get_subscription_count()>0) {
         microros_stm32h723_bridge::msg::JointCommand command;
         command.mode=3;command.position.fill(0);command.velocity.fill(0);
         command.kp.fill(0);command.kd.fill(0);command.effort.fill(0);
         std::vector<uint32_t> sequences;
         {std::lock_guard<std::mutex> control(control_mutex_);sequences=easy_debug_bridge::allocate_sequences(sequence_,3);}
         for (auto value:sequences) {command.sequence=value;command.header.stamp=now();command_publisher_->publish(command);}
-        gravity_task_.disabled_sent(sequences.back(),at);
+        identification_task_.disabled_sent(sequences.back(),at);
       }
-      if (gravity_task_.cancel_due(at)) handle=gravity_id_goal_handle_;
+      if (identification_task_.cancel_due(at)) handle=identification_goal_handle_;
       // Losing the confirmed controller, mode, boot or lease cannot authorize
       // another segment. The Action also expires its lease independently.
-      if (same_drive && gravity_task_.send_managed_lease(at) && gravity_id_goal_handle_) {
+      if (same_drive && identification_task_.send_managed_lease(at) && identification_goal_handle_) {
         action_msgs::msg::GoalInfo lease;
-        lease.goal_id.uuid=gravity_id_goal_handle_->get_goal_id();
+        lease.goal_id.uuid=identification_goal_handle_->get_goal_id();
         lease.stamp=now();
-        managed_gravity_lease_->publish(lease);
+        identification_lease_->publish(lease);
       }
     }
     if (done) broadcast(done->result_json);
     if (handle) {
       try { client->async_cancel_goal(handle); }
-      catch (const std::exception &error) {RCLCPP_WARN(get_logger(),"Gravity cancel pending: %s",error.what());}
+      catch (const std::exception &error) {RCLCPP_WARN(get_logger(),"Identification cancel pending: %s",error.what());}
     }
   }
 #endif
 
-  void gravity_id_send_goal(const std::shared_ptr<WebSocketSession> &session,
+  void identification_send_goal(const std::shared_ptr<WebSocketSession> &session,
                             const boost::property_tree::ptree &request,
                             const std::string &request_id) {
-    const auto drive = trajectory_drive_->snapshot();
-    if (!gravity_table_supported())
-      throw std::runtime_error("未核验桌面净空检查 V2，禁止自动重力辨识，请更新控制栈和 Bridge");
-    const auto fields = easy_debug_bridge::parse_gravity_id_goal(
-      request, wide_identification_supported(), managed_gravity_supported(), gravity_profiles_supported(),
-      drive.drive.have ? drive.drive.runtime.gravity_identity() : "");
-    if (position_motion_->busy() || visual_pick_->busy()) { session->send(error_message(request_id, "MoveIt 点位运动正在执行，请先取消")); return; }
-#if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
-    const auto id=request.get<std::string>("command_id","");
-    const bool managed = fields.mode>=4 && fields.mode<=8;
-    const bool pos_vel = fields.mode==7 || fields.mode==8;
-    const auto controllers = controller_registry_->snapshot();
-    if (managed) {
-      if (!drive.drive.verified_gravity(drive.firmware, drive.at, drive.controllers_fresh,
-                                       drive.effort_active, fields.mode) ||
-          !easy_debug_bridge::gravity_id_group(controllers, pos_vel) ||
-          !count_subscribers(command_topic_ + (pos_vel ? "_v2" : "_masked")) ||
-          !command_publisher_->get_subscription_count()) {
-        throw std::runtime_error(std::string("请先在控制模式启动重力辨识 · ") +
-          (pos_vel ? "POS_VEL" : "MIT") + "，并核验七轴、驱动身份、专用控制器和命令订阅");
-      }
-      if (pos_vel && fields.max_velocity_rad_s > drive.drive.runtime.speed)
-        throw std::runtime_error("换姿速度超过当前 POS_VEL 电机速度上限，请降低换姿速度");
-    } else if (easy_debug_bridge::gravity_id_group(controllers) ||
-               easy_debug_bridge::gravity_id_group(controllers, true) ||
-               (drive.drive.have && drive.drive.runtime.managed && drive.drive.runtime.active)) {
-      throw std::runtime_error("受管会话禁止调用旧的 /StartGravityID，请使用当前重力辨识模式");
-    }
-    // POS_VEL admission above uses MotorControl::snapshot(), which also
-    // invalidates pending operations, manual streams and the stop barrier.
-    if (!pos_vel) motor_control_->require_mit();
-    const auto client=managed ? managed_gravity_client_ : gravity_id_client_;
+    if (!identification_supported()) throw std::runtime_error("请更新控制栈和 Bridge 以使用辨识服务 v2");
+#ifdef EASY_DEBUG_BRIDGE_HAS_IDENTIFICATION
+    namespace wire = easy_debug_bridge::id_wire;
+    wire::verify_goal(request);
+    const auto kind=wire::kind(request);
+    const auto id=request.get<std::string>("command_id");
+    const auto token=request.get<std::string>("preview_id");
+    const auto drive=identification_admission(kind);
+    const size_t index=kind=="gravity"?0:1;
+    const auto client=identification_clients_[index];
+    if (!client->action_server_is_ready() || count_publishers("/identification/"+kind+"/identify/_action/status")!=1)
+      throw std::runtime_error("辨识 ActionServer 尚未就绪或存在多个实例");
     {
-      std::lock_guard<std::mutex> lock(gravity_id_mutex_);
-      gravity_task_.start(session->id(),id,std::chrono::steady_clock::now(),
-                          managed ? drive.identity() : "", fields.mode);
+      std::lock_guard<std::mutex> lock(identification_mutex_);
+      auto &preview=id_previews_[index];
+      const auto at=std::chrono::steady_clock::now();
+      if (preview.owner!=session->id() || preview.token!=token || preview.drive!=drive.identity() ||
+          at>=preview.expires) throw std::runtime_error("预览已失效或来自其他连接，请重新预览");
+      identification_task_.start(session->id(),id,at,drive.identity(),
+        drive.drive.runtime.mode==easy_debug_bridge::motor_v2::pos_vel,kind);
+      for (auto &item:id_previews_) {item.token.clear();++item.generation;}
     }
-    if (!client->wait_for_action_server(std::chrono::milliseconds(500))) {
-      {std::lock_guard<std::mutex> lock(gravity_id_mutex_);gravity_task_.rejected(id,gravity_rejected_json(id,"Action server unavailable"));}
-      session->send(error_message(request_id, managed ?
-        "重力辨识 Controller 的 Action 不可用，请核验控制模式" : "GravityIdentification action 服务器 /StartGravityID 不可用"));
-      return;
-    }
-    using GravityIdentification = microros_stm32h723_bridge::action::GravityIdentification;
-    auto goal = GravityIdentification::Goal();
-    goal.joint_mask = easy_debug_bridge::gravity_id_effective_mask(fields.joint_mask);
-    // Old standalone nodes ignore arbitrary selectors in mode 0. Use an
-    // unknown wire mode so they reject even the ordinary small-range task.
-    goal.mode = managed ? fields.mode : 9;
-    goal.pose_set_id = fields.pose_set_id;
-    if (!managed) {
-      goal.pose_set_id.insert(goal.pose_set_id.begin(), {"TABLE_Z0_V2", std::to_string(fields.mode)});
-    }
-    goal.settle_time_s = static_cast<float>(fields.settle_time_s);
-    goal.capture_window_s = static_cast<float>(fields.capture_window_s);
-    goal.write_yaml = fields.write_yaml;
-    goal.hot_reload = fields.hot_reload;
-    goal.output_yaml_path = fields.output_yaml_path;
-    goal.max_effort_nm = static_cast<float>(fields.max_effort_nm);
-    goal.max_velocity_rad_s = static_cast<float>(fields.max_velocity_rad_s);
-    goal.command_timeout_ms = static_cast<float>(fields.command_timeout_ms);
-    goal.lock_gripper = fields.lock_gripper;
-
-    auto options = rclcpp_action::Client<GravityIdentification>::SendGoalOptions();
+    IdAction::Goal goal;
+    goal.kind=kind;
+    goal.command_id=id;
+    goal.preview_id=token;
+    auto options=rclcpp_action::Client<IdAction>::SendGoalOptions();
     options.goal_response_callback =
-        [this, session, request_id, id, managed](std::shared_ptr<GoalHandleGravityId> handle) {
+        [this, session, request_id, id, client](std::shared_ptr<IdHandle> handle) {
           if (!handle) {
-            const auto event=gravity_rejected_json(id,"GravityIdentification goal 被拒绝");
-            {std::lock_guard<std::mutex> lock(gravity_id_mutex_);gravity_task_.rejected(id,event);}
-            session->send(error_message(request_id,"GravityIdentification goal 被拒绝"));broadcast(event);return;
+            const auto event=identification_error_json(id,"目标被拒绝。请核对停稳状态并重新预览",true);
+            {std::lock_guard<std::mutex> lock(identification_mutex_);identification_task_.rejected(id,event);}
+            session->send(error_message(request_id,"目标被拒绝，请重新预览"));broadcast(event);return;
           }
           {
-            std::lock_guard<std::mutex> lock(gravity_id_mutex_);
-            if (!gravity_task_.matches(id)) {
-              (managed ? managed_gravity_client_ : gravity_id_client_)->async_cancel_goal(handle);
+            std::lock_guard<std::mutex> lock(identification_mutex_);
+            if (!identification_task_.matches(id)) {
+              client->async_cancel_goal(handle);
               return;
             }
-            gravity_id_goal_handle_=handle;gravity_task_.accepted(id);
-            gravity_id_last_feedback_at_={};
+            identification_goal_handle_=handle;
+            identification_task_.accepted(id);
           }
-          session->send("{\"op\":\"gravity_id_send_goal_ack\",\"request_id\":"+json_quote(request_id)+",\"command_id\":"+json_quote(id)+",\"accepted\":true}");
+          session->send("{\"op\":\"identification_send_goal_ack\",\"request_id\":"+json_quote(request_id)+",\"command_id\":"+json_quote(id)+",\"accepted\":true}");
         };
     options.feedback_callback =
-        [this, id](GoalHandleGravityId::SharedPtr,
-               const std::shared_ptr<const GravityIdentification::Feedback> feedback) {
-          const auto now = std::chrono::steady_clock::now();
+        [this,id,kind](IdHandle::SharedPtr handle,const std::shared_ptr<const IdAction::Feedback> feedback) {
           {
-            std::lock_guard<std::mutex> lock(gravity_id_mutex_);
-            if (!gravity_task_.matches(id) || gravity_task_.active()->result_received) return;
-            if (gravity_id_last_feedback_at_.time_since_epoch().count() != 0) {
-              const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
-                  now - gravity_id_last_feedback_at_).count();
-              if (elapsed < 100) return;  // throttle ≤10 Hz
-            }
-            gravity_id_last_feedback_at_ = now;
+            std::lock_guard<std::mutex> lock(identification_mutex_);
+            if (!identification_task_.matches(id) || identification_task_.active()->result_received) return;
           }
-          std::ostringstream out;
-          out << "{\"op\":\"gravity_id_feedback\",\"command_id\":" << json_quote(id)
-              << ",\"phase\":" << static_cast<int>(feedback->phase)
-              << ",\"pose_index\":" << feedback->pose_index
-              << ",\"pose_count\":" << feedback->pose_count
-              << ",\"active_joint_mask\":" << feedback->active_joint_mask
-              << ",\"residual_nm\":" << float_array_json(feedback->residual_nm)
-              << ",\"measured_effort_nm\":" << float_array_json(feedback->measured_effort_nm)
-              << ",\"model_effort_nm\":" << float_array_json(feedback->model_effort_nm)
-              << ",\"rmse_running\":" << feedback->rmse_running
-              << ",\"fault_code\":" << feedback->fault_code
-              << ",\"message\":" << json_quote(feedback->message) << '}';
-          broadcast(out.str());
+          try {
+            const auto state=wire::object(feedback->state_json);
+            if (!handle || state.get<std::string>("goal_uuid")!=wire::trace_id(handle->get_goal_id()) ||
+                !state.get<uint64_t>("sequence") || state.get<std::string>("command_id")!=id ||
+                state.get<std::string>("kind")!=kind)
+              throw std::runtime_error("反馈与任务不匹配");
+            broadcast("{\"op\":\"identification_feedback\",\"command_id\":"+json_quote(id)+
+              ",\"kind\":"+json_quote(kind)+",\"state\":"+feedback->state_json+"}");
+          } catch (const std::exception &) {
+            std::lock_guard<std::mutex> lock(identification_mutex_);
+            identification_task_.cancel(id);
+          }
         };
     options.result_callback =
-        [this, id, profile=fields.mode](const GoalHandleGravityId::WrappedResult &result) {
-          if (result.code!=rclcpp_action::ResultCode::SUCCEEDED && result.code!=rclcpp_action::ResultCode::ABORTED && result.code!=rclcpp_action::ResultCode::CANCELED) {
-            std::lock_guard<std::mutex> lock(gravity_id_mutex_);gravity_task_.cancel(id);return;
+        [this,id,kind](const IdHandle::WrappedResult &result) {
+          using Code=rclcpp_action::ResultCode;
+          if (result.code!=Code::SUCCEEDED && result.code!=Code::ABORTED && result.code!=Code::CANCELED) {
+            std::lock_guard<std::mutex> lock(identification_mutex_);identification_task_.cancel(id);return;
           }
           int64_t status_stamp=0,joint_stamp=0;
           {
@@ -2041,55 +2018,37 @@ class BridgeNode : public rclcpp::Node {
             status_stamp=static_cast<int64_t>(latest_status_.header.stamp.sec)*1000000000LL+latest_status_.header.stamp.nanosec;
             joint_stamp=static_cast<int64_t>(latest_joint_state_.header.stamp.sec)*1000000000LL+latest_joint_state_.header.stamp.nanosec;
           }
-          const bool success = result.code == rclcpp_action::ResultCode::SUCCEEDED &&
-                               result.result && result.result->success;
-          std::ostringstream out;
-          const std::string phase=success?"succeeded":result.code==rclcpp_action::ResultCode::CANCELED?"canceled":"failed";
-          out << "{\"op\":\"gravity_id_result\",\"terminal\":true,\"command_id\":" << json_quote(id)
-              << ",\"gravity_profile\":" << unsigned(profile)
-              << ",\"task_phase\":" << json_quote(phase)
-              << ",\"success\":" << (success ? "true" : "false")
-              << ",\"code\":" << static_cast<int>(result.code);
-          if (result.result) {
-            out << ",\"fault_code\":" << result.result->fault_code
-                << ",\"gravity_scales\":" << float_array_json(result.result->gravity_scales)
-                << ",\"torque_biases_nm\":" << float_array_json(result.result->torque_biases_nm)
-                << ",\"rmse_per_joint\":" << float_array_json(result.result->rmse_per_joint)
-                << ",\"rmse_total\":" << result.result->rmse_total
-                << ",\"yaml_path\":" << json_quote(result.result->yaml_path)
-                << ",\"message\":" << json_quote(result.result->message);
-          } else {
-            out << ",\"fault_code\":0,\"gravity_scales\":[],\"torque_biases_nm\":[],"
-                   "\"rmse_per_joint\":[],\"rmse_total\":0,\"yaml_path\":\"\","
-                   "\"message\":" << json_quote("GravityIdentification 无 result 载荷");
-          }
-          out << '}';
+          std::string payload, phase="failed";
+          try {
+            if (!result.result) throw std::runtime_error("缺少辨识结果");
+            const auto &r=*result.result;
+            const bool success=result.code==Code::SUCCEEDED && r.success && r.stop_verified;
+            const auto report=wire::object(r.report_json);
+            phase=wire::outcome(report,id,kind,wire::trace_id(result.goal_id),success,r.stop_verified,r.fault_code);
+            std::ostringstream out;
+            out << "{\"op\":\"identification_result\",\"terminal\":true,\"command_id\":" << json_quote(id)
+                << ",\"kind\":" << json_quote(kind) << ",\"task_phase\":" << json_quote(phase)
+                << ",\"success\":" << (success ? "true" : "false")
+                << ",\"bridge_stop_verified\":true,\"stop_verified\":" << (r.stop_verified?"true":"false")
+                << ",\"fault_code\":" << r.fault_code << ",\"report\":" << r.report_json
+                << ",\"message\":" << json_quote(r.message.substr(0,4096)) << '}';
+            payload=out.str();
+          } catch (const std::exception &e) {phase="failed";payload=identification_error_json(id,e.what(),false);}
           {
-            std::lock_guard<std::mutex> lock(gravity_id_mutex_);
-            if (!gravity_task_.matches(id)) return;
-            gravity_id_goal_handle_.reset();
-            const auto payload=out.str();
-            gravity_task_.result(id,payload.size()>256*1024?"failed":phase,
-              payload.size()>256*1024?gravity_rejected_json(id,"Action 结果过大；仅保留停止确认"):payload,
-              std::chrono::steady_clock::now(),status_stamp,joint_stamp);
+            std::lock_guard<std::mutex> lock(identification_mutex_);
+            if (!identification_task_.matches(id)) return;
+            identification_goal_handle_.reset();
+            identification_task_.result(id,phase,payload,std::chrono::steady_clock::now(),status_stamp,joint_stamp);
           }
-          broadcast("{\"op\":\"gravity_id_status\",\"command_id\":"+json_quote(id)+",\"status\":\"awaiting_stop\",\"terminal\":false,\"busy\":true}");
+          broadcast("{\"op\":\"identification_status\",\"command_id\":"+json_quote(id)+",\"status\":\"awaiting_stop\",\"terminal\":false,\"busy\":true}");
         };
     try {client->async_send_goal(goal, options);}
     catch (const std::exception &error) {
-      {std::lock_guard<std::mutex> lock(gravity_id_mutex_);gravity_task_.cancel(id);}
-      // An async send exception is not proof that the ROS goal was rejected.
-      session->send("{\"op\":\"gravity_id_pending\",\"request_id\":"+json_quote(request_id)+",\"command_id\":"+json_quote(id)+",\"message\":"+json_quote(std::string("Goal 发布结果未知，保持占用并请求取消：")+error.what())+"}");
+      {std::lock_guard<std::mutex> lock(identification_mutex_);identification_task_.cancel(id);}
+      session->send("{\"op\":\"identification_pending\",\"request_id\":"+json_quote(request_id)+",\"command_id\":"+json_quote(id)+",\"message\":"+json_quote(std::string("目标发布结果未知，保持占用并请求取消。")+error.what())+"}");
     }
-
-#else
-    session->send(error_message(
-        request_id,
-        "GravityIdentification action 未编译进 Bridge（Jetson 需 stack PR #23 的 "
-        "microros_stm32h723_bridge，并重新 colcon build easy_debug_bridge）"));
 #endif
   }
-
 
   struct RgbdSource;
   struct RgbdSession {
@@ -3197,17 +3156,21 @@ class BridgeNode : public rclcpp::Node {
   std::atomic<uint64_t> motor_stop_generation_{0};
   std::chrono::steady_clock::time_point status_received_at_{};
   std::chrono::steady_clock::time_point joint_received_at_{};
-#if defined(EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID) && EASY_DEBUG_BRIDGE_HAS_GRAVITY_ID
-  rclcpp_action::Client<microros_stm32h723_bridge::action::GravityIdentification>::SharedPtr
-      gravity_id_client_, managed_gravity_client_;
-  rclcpp::Publisher<action_msgs::msg::GoalInfo>::SharedPtr managed_gravity_lease_;
-  std::shared_ptr<rclcpp_action::ClientGoalHandle<
-      microros_stm32h723_bridge::action::GravityIdentification>> gravity_id_goal_handle_;
+#if defined(EASY_DEBUG_BRIDGE_HAS_IDENTIFICATION) && EASY_DEBUG_BRIDGE_HAS_IDENTIFICATION
+  std::array<rclcpp_action::Client<IdAction>::SharedPtr,2> identification_clients_;
+  std::map<std::string,rclcpp::Client<IdControl>::SharedPtr> identification_services_;
+  rclcpp::Publisher<action_msgs::msg::GoalInfo>::SharedPtr identification_lease_;
+  std::shared_ptr<IdHandle> identification_goal_handle_;
+  struct IdPreview {
+    uint64_t generation{}, owner{};
+    std::string drive, token;
+    std::chrono::steady_clock::time_point expires{};
+  };
+  std::array<IdPreview,2> id_previews_;
 #endif
-  std::mutex gravity_id_mutex_;
-  easy_debug_bridge::GravityTaskCore gravity_task_;
-  rclcpp::TimerBase::SharedPtr gravity_id_timer_;
-  std::chrono::steady_clock::time_point gravity_id_last_feedback_at_{};
+  std::mutex identification_mutex_;
+  easy_debug_bridge::IdentificationTaskCore identification_task_;
+  rclcpp::TimerBase::SharedPtr identification_timer_;
 };
 
 void WebSocketSession::run() {

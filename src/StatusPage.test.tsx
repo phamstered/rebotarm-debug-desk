@@ -60,60 +60,38 @@ const baseProps = {
 };
 
 describe("StatusPage", () => {
-  it.each([["重力辨识 · MIT","gravity-id"],["重力辨识 · POS_VEL","gravity-pos-vel-id"],["摩擦辨识 · MIT","friction-id"]])("selecting %s cannot dispatch until support is confirmed", async (label, mode) => {
-    const user = userEvent.setup();
-    const action = vi.fn();
-    const props = {...baseProps, controlView:true, onQuickAction:action,
-      hello:{...baseProps.hello,gravityTableSupported:true,managedGravitySupported:true,gravityProfilesSupported:true}};
-    const view = render(<StatusPage {...props}/>);
-    await user.click(screen.getByRole("button", {name:label}));
-    expect(screen.queryByRole("combobox", { name: "Trajectory 驱动模式" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button",{name:`启动${label}…`}));
-    const confirm = screen.getByRole("button",{name:"确认切换驱动"});
-    expect(confirm).toBeDisabled();
-    expect(action).not.toHaveBeenCalled();
-    await user.click(screen.getByRole("checkbox",{name:/已支撑机械臂和夹爪/}));
-    await user.click(confirm);
-    expect(action).toHaveBeenCalledExactlyOnceWith(mode,{mode:mode === "gravity-pos-vel-id" ? "POS_VEL" : "MIT",speedLimit:.2});
-    if (mode === "gravity-pos-vel-id") {
-      view.rerender(<StatusPage {...props} hello={{...props.hello,gravityProfilesSupported:false}}/>);
-      expect(screen.getByRole("button",{name:`启动${label}…`})).toBeDisabled();
-    }
-    view.rerender(<StatusPage {...props} hello={baseProps.hello}/>);
-    expect(screen.getByRole("button",{name:`启动${label}…`})).toBeDisabled();
-    expect(screen.getByText(/需要配套的 Bridge/)).toBeVisible();
-  });
-
-  it("reports the dedicated mode from live controller ownership and opens the task without dispatch", async () => {
-    const user = userEvent.setup();
-    const action = vi.fn(), open = vi.fn();
+  it.each(["MIT", "POS_VEL"] as const)("uses the standard %s trajectory and opens identification without dispatch", async (mode) => {
+    const user = userEvent.setup(), action = vi.fn(), open = vi.fn();
     const props = {...baseProps, controlView:true, onQuickAction:action, onIdentify:open,
-      hello:{...baseProps.hello,gravityTableSupported:true,managedGravitySupported:true},
+      hello:{...baseProps.hello,identificationActionVersion:2},
       armMode:{...baseProps.armMode,trajectoryRunning:true,trajectoryOwnsRos2Control:true},
-      trajectoryDrive:{...drive,identification:"gravity" as const,joint_mask:127},
+      trajectoryDrive:{...drive,drive_mode:mode,identification_action_version:2,joint_mask:127},
       rosControl:{...baseProps.rosControl, controllers:[
         {name:"joint_state_broadcaster",typeName:"joint_state_broadcaster/JointStateBroadcaster"},
-        {name:"gravity_id_arm_controller",typeName:"joint_trajectory_controller/JointTrajectoryController"},
-        {name:"gravity_id_gripper_controller",typeName:"joint_trajectory_controller/JointTrajectoryController"},
-        {name:"gravity_identification_controller",typeName:"microros_stm32h723_bridge/GravityIdentificationController"}
+        {name:"arm_trajectory_controller",typeName:"joint_trajectory_controller/JointTrajectoryController"},
+        {name:"gripper_trajectory_controller",typeName:"joint_trajectory_controller/JointTrajectoryController"},
+        ...(mode === "MIT" ? [{name:"gravity_compensation_controller",typeName:"microros_stm32h723_bridge/GravityCompensationController"}] : [])
       ].map(c=>({...c,state:"active"}))}};
     const view = render(<StatusPage {...props}/>);
-    expect(screen.getByTestId("current-control-mode")).toHaveTextContent("重力辨识 · MIT");
-    view.rerender(<StatusPage {...props} controlView={false}/>);
-    expect(screen.getByText("专用 JTC + MIT + 重力辨识")).toBeInTheDocument();
-    expect(screen.getByText("gravity_identification_controller")).toBeInTheDocument();
-    view.rerender(<StatusPage {...props}/>);
-    await user.click(screen.getByRole("button",{name:"打开自动重力任务"}));
+    expect(screen.getByTestId("current-control-mode")).toHaveTextContent("Trajectory");
+    for (const name of ["重力辨识 · MIT","重力辨识 · POS_VEL","摩擦辨识 · MIT"]) {
+      expect(screen.queryByRole("button",{name})).toBeNull();
+    }
+    await user.click(screen.getByRole("button",{name:"打开辨识面板"}));
     expect(open).toHaveBeenCalledOnce();
     expect(action).not.toHaveBeenCalled();
-    for (const name of ["Teleop", "VLA", "拖动示教"]) {
-      await user.click(screen.getByRole("button", {name}));
-      expect(screen.getByRole("button", {name:"请先支撑并退出辨识模式"})).toBeDisabled();
-    }
-    await user.click(screen.getByRole("button", {name:"重力辨识 · MIT"}));
-    view.rerender(<StatusPage {...props} trajectoryDrive={{...props.trajectoryDrive,fresh:false}}/>);
-    expect(screen.queryByRole("button",{name:"打开自动重力任务"})).not.toBeInTheDocument();
-    expect(screen.getByTestId("current-control-mode")).toHaveTextContent("核验");
+    await user.click(screen.getByRole("button",{name:"启动 / 重建 Trajectory…"}));
+    const confirm = screen.getByRole("button",{name:"确认切换驱动"});
+    expect(confirm).toBeDisabled();
+    await user.click(screen.getByRole("checkbox",{name:/已支撑机械臂和夹爪/}));
+    await user.click(confirm);
+    expect(action).toHaveBeenCalledExactlyOnceWith("trajectory",{mode,speedLimit:.2});
+    view.rerender(<StatusPage {...props} trajectoryDrive={{...props.trajectoryDrive, identification_busy:true}}/>);
+    expect(screen.getByRole("button",{name:"启动 / 重建 Trajectory…"})).toBeDisabled();
+    view.rerender(<StatusPage {...props} trajectoryDrive={{...props.trajectoryDrive, fresh:false}}/>);
+    expect(screen.queryByRole("button",{name:"打开辨识面板"})).toBeNull();
+    view.rerender(<StatusPage {...props} hello={baseProps.hello}/>);
+    expect(screen.queryByRole("button",{name:"打开辨识面板"})).toBeNull();
   });
 
   it("keeps Status as an overview and routes management to the dedicated page", async () => {

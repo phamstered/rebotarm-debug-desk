@@ -67,7 +67,7 @@ function tripleRoute(direction: SweepPlan["direction"], start: number, min: numb
   return start - .04 >= min ? "triple_positive_offset" : "triple_positive";
 }
 
-// Mirror friction_direction in the stack. Only the Bridge generates trajectory knots.
+// Mirror friction_direction in the stack. Only the Jetson ActionServer generates trajectory knots.
 export function smallSweep(limits: ReturnType<typeof armLimits>, axis: number, positions?: readonly number[], triple = false): SmallSweep {
   const joint = limits.ranges[axis];
   if (!joint) return { error: limits.error || "测试轴无效" };
@@ -147,10 +147,40 @@ const poseSigns = [
   [0, 1, 0, 1, -1, 0], [0, -1, 0, -1, 1, 0],
 ];
 
-export function gravityStandardPoses() {
+// Independent endpoint check, never submitted as an executable path.
+const extraSmall = [
+    [0, 1, -1, -1, -1, -1],
+    [0, 1, -1, -1, 1, -1],
+    [0, 1, -1, -1, -1, 1],
+    [0, 1, -1, 0, 1, 1],
+    [0, 1, -1, -1, 0, -1],
+    [0, 1, -1, 0, -1, -1],
+    [0, 1, -1, 0, -1, 1],
+    [0, -1, 0, 1, 1, -1],
+    [0, 1, -1, -1, 0, 1],
+    [0, -1, 0, 1, -1, -1],
+    [0, -1, 0, 1, 1, 1],
+    [0, 1, -1, 0, 1, -1],
+];
+const extraWide = [
+    [0, 0.8, -0.8, 0, 0.8, -0.8],
+    [0, -0.8, 0, 0.8, 0.8, 0.8],
+    [0, 0.8, 0, -0.8, -0.8, 0],
+    [0, 0.8, -0.8, 0, -0.8, -0.8],
+    [0, 0.8, 0, -0.8, -0.8, -0.8],
+    [0, 0.8, -0.8, 0.8, 0.8, -0.8],
+    [0, -0.8, -0.8, 0.8, -0.8, 0.8],
+    [0, 0.8, -0.8, 0.8, -0.8, 0.8],
+    [0, 0, 0, 0.8, -0.8, 0.8],
+    [0, 0.8, -0.8, 0, -0.8, 0.8],
+    [0, 0.8, 0.8, -0.8, -0.8, 0.8],
+    [0, 0, 0.8, -0.8, -0.8, 0.8],
+];
+
+export function gravityStandardPoses(count: 12 | 24 = 12) {
   const centers = [0, -.7, -.8, 0, 0, 0];
   const amplitudes = [.45, .4, .45, .3, .25, .35];
-  return poseSigns.map(signs => signs.map((sign, j) =>
+  return (count === 24 ? [...poseSigns, ...extraSmall] : poseSigns).map(signs => signs.map((sign, j) =>
     microrad(centers[j] + amplitudes[j] * sign) / 1e6));
 }
 
@@ -176,15 +206,16 @@ function inward(x: number, upper: boolean) {
   return rounded[0];
 }
 
-export function gravityWidePoses(ranges: Interval[], wire = false) {
+export function gravityWidePoses(ranges: Interval[], wire = false, count: 12 | 24 = 12) {
   const wide = poseSigns.map(row => row.slice());
   wide[0][2] = 0;
   wide[2] = [1, 0, -1, -1, -1, 1];
   wide[4][1] = wide[5][1] = -1;
-  return wide.map(signs => ranges.map(({ axis, lower, upper }) => {
+  return (count === 24 ? [...wide, ...extraWide] : wide).map(signs => ranges.map(({ axis, lower, upper }) => {
     const lo = wire ? inward(lower, false) : lower;
     const hi = wire ? inward(upper, true) : upper;
-    return signs[axis] === 0 ? (lo + hi) / 2 : signs[axis] < 0 ? lo : hi;
+    return signs[axis] === 1 ? hi : signs[axis] === -1 ? lo :
+      (lo + hi) / 2 + signs[axis] * ((hi - lo) / 2);
   }));
 }
 

@@ -1,0 +1,298 @@
+import { describe, expect, it } from "vitest";
+import {
+  readFeedback,
+  readPlan,
+  readReport,
+  readServer,
+  readTerminal,
+  settingsIssue,
+  defaults,
+  stages,
+  stageGroups,
+  driveIssue,
+  checkLocalPath,
+  driveKey,
+  matchesStart,
+  type IdentificationSettings,
+  type GravitySettings,
+} from "./identificationActionLogic";
+import { environment, examplePlan, feedback, server, start, terminal, xml } from "./test/identificationPeer";
+
+const mit = environment();
+const gravity = defaults("gravity", "MIT") as GravitySettings;
+describe("identification actions v2", () => {
+  it.each(["MIT", "POS_VEL"] as const)(
+    "requires current controller claims and exact boot, epoch, lease for %s",
+    (mode) => {
+      const { trajectoryDrive: d, controllers: c, hardwareMode: h } = environment(mode);
+      expect(driveIssue("gravity", d, c, h)).toBe("");
+      expect(driveIssue("friction", d, c, h) === "").toBe(mode === "MIT");
+      expect(driveKey(d)).toContain("12345678901234567890");
+      for (const change of [
+        { managed: false },
+        { discovered: false },
+        { fresh: false },
+        { ready: false },
+        { active: false },
+        { joint_mask: 63 },
+        { hold_for_switch: true },
+        { motion_inhibited: true },
+        { identification_locked: true },
+        { identification_busy: true },
+        { gravity_table_hold: true },
+        { gravity_table_version: 1 },
+        { identification_action_version: 1 },
+        { boot_id: "18446744073709551616" },
+        { control_epoch: 0 },
+        { source_id: "" },
+        { lease_id: mode === "MIT" ? 2 : 0 },
+      ])
+        expect(driveIssue("gravity", { ...d, ...change }, c, h)).not.toBe("");
+      for (const invalid of [
+        { ...c, fresh: false },
+        { ...c, controllers: c.controllers.slice(1) },
+        { ...c, controllers: [...c.controllers, c.controllers[0]] },
+        { ...c, controllers: c.controllers.map((v, i) => (i === 1 ? { ...v, claimedInterfaces: [] } : v)) },
+        { ...c, controllers: c.controllers.map((v, i) => (i === 2 ? { ...v, typeName: "unknown" } : v)) },
+        { ...c, controllers: c.controllers.map((v, i) => (i === 1 ? { ...v, state: "inactive" } : v)) },
+      ])
+        expect(driveIssue("gravity", d, invalid, h)).not.toBe("");
+      expect(driveIssue("gravity", d, c, 3)).not.toBe("");
+      if (mode === "POS_VEL") {
+        expect(driveIssue("gravity", d, mit.controllers, h)).not.toBe("");
+        expect(driveIssue("gravity", d, c, 0)).not.toBe("");
+      }
+    },
+  );
+
+  it("validates every limit, profile, observable joint and feedback threshold", () => {
+    expect(gravity).toMatchObject({ speed: 0.15, joint_mask: 30, pose_count: 12, relax_j13: false, max_effort_nm: 10 });
+    const check = (patch: Partial<GravitySettings>) => settingsIssue({ ...gravity, ...patch }, mit.trajectoryDrive);
+    for (const key of ["speed", "window_s", "settle_s", "max_effort_nm", "timeout_ms", "joint_mask", "pose_count"]) {
+      for (const n of [0, -1, Infinity, NaN, 1e60]) expect(check({ [key]: n })).not.toBe("");
+    }
+    for (let mask = 0; mask <= 127; mask++)
+      expect(check({ joint_mask: mask }) === "").toBe(mask > 0 && (mask & ~62) === 0);
+    expect(check({ profile: "wide", relax_j13: true })).not.toBe("");
+    expect(check({ relax_j13: true, pose_count: 24, max_effort_nm: 28 })).toBe("");
+    expect(check({ speed: 0.15001 })).not.toBe("");
+    expect(check({ timeout_ms: 251 })).not.toBe("");
+    const pos = environment("POS_VEL");
+    const settings = defaults("gravity", "POS_VEL", 0.08) as GravitySettings;
+    expect(settings.speed).toBe(0.08);
+    expect(settingsIssue({ ...settings, relax_j13: true }, pos.trajectoryDrive)).not.toBe("");
+    expect(settingsIssue(settings, { ...pos.trajectoryDrive, motor_speed_limit: 0.06 })).not.toBe("");
+  });
+
+  it("pins the gravity model used for friction and excludes it during gravity sampling", () => {
+    const cfg = defaults("friction", "MIT");
+    const p = { ...examplePlan(cfg), gravity_source: "regressor" as const, gravity_beta: Array(10).fill(0.12) };
+    expect(readPlan(p, "friction", cfg)).toEqual(p);
+    for (const beta of [undefined, [0.1], Array(10).fill(0), Array(10).fill(Infinity)])
+      expect(() => readPlan({ ...p, gravity_beta: beta }, "friction", cfg)).toThrow();
+    expect(() =>
+      readPlan(
+        { ...examplePlan(gravity), gravity_source: "regressor", gravity_beta: p.gravity_beta },
+        "gravity",
+        gravity,
+      ),
+    ).toThrow();
+    const result = terminal("sweep", p);
+    expect(readReport(result.report, "friction", "sweep", p).preview.gravity_beta).toEqual(p.gravity_beta);
+    expect(() =>
+      readReport(result.report, "friction", "sweep", { ...p, gravity_beta: Array(10).fill(0.15) }),
+    ).toThrow();
+  });
+
+  it.each([12, 24] as const)("validates every target and bound across all %i poses", (n) => {
+    for (const profile of ["standard", "wide"] as const) {
+      const cfg = { ...gravity, pose_count: n, profile };
+      const p = examplePlan(cfg);
+      expect(readPlan(p, "gravity", cfg).segments).toHaveLength(n);
+      const check = checkLocalPath(xml, cfg);
+      expect(check(p.start, p)).toBe("");
+      expect(readReport(terminal("sim", p).report, "gravity", "sim", p).preview.preview_id).toBe(p.preview_id);
+      const wrong = structuredClone(p);
+      wrong.segments[n - 1].target[1] += 0.001;
+      expect(check(p.start, wrong)).not.toBe("");
+      const low = structuredClone(p);
+      low.segments[2].target = [0.45, -1.1, -0.35, 0.3, -0.25, 0.35];
+      expect(() => readPlan(low, "gravity", cfg)).toThrow(/净空/);
+      for (const invalid of [
+        { segments: p.segments.slice(1) },
+        { rank: 9 },
+        { condition: 101 },
+        { worst_fold_condition: 101 },
+        { clearance_mm: 79.9 },
+        { model_id: "a" },
+        { preview_id: "x" },
+        { valid_for_s: 121 },
+        { scene: "unknown" },
+        { settings: { ...cfg, joint_mask: 62 } },
+        { segments: p.segments.map((x) => ({ ...x, target: p.segments[0].target })) },
+      ])
+        expect(() => readPlan({ ...p, ...invalid }, "gravity", cfg)).toThrow();
+    }
+  });
+  it.each(["standard", "wide", "triple"] as const)(
+    "preserves the %s sweep, checks the source URDF and axis",
+    (profile) => {
+      const cfg: IdentificationSettings = { drive: "MIT", axis: 2, profile, timeout_ms: 250, max_effort_nm: 10 };
+      const p = examplePlan(cfg);
+      const verify = checkLocalPath(xml, cfg);
+      expect(readPlan(p, "friction", cfg)).toEqual(p);
+      expect(verify(p.start, p)).toBe("");
+      expect(readReport(terminal("f", p).report, "friction", "f", p).kind).toBe("friction");
+      p.segments[0].limits![1] += 0.01;
+      expect(verify(p.start, p)).not.toBe("");
+      expect(verify([0, 0.5, 0, 0, 0, 0], p)).not.toBe("");
+      p.segments[0].speeds = [];
+      expect(() => readPlan(p, "friction", cfg)).toThrow();
+    },
+  );
+  it.each([
+    [-0.02, [0.06, 0.11, 0.16]],
+    [-0.07, [0.06, 0.09, 0.16]],
+    [-0.7, [0.08, 0.14, 0.2]],
+  ] as const)("binds the triple schedule to the confirmed endpoints at %f rad", (q, speeds) => {
+    for (const startAngle of [q, -3.14 - q]) {
+      const cfg: IdentificationSettings = {
+        drive: "MIT",
+        axis: 2,
+        profile: "triple",
+        timeout_ms: 250,
+        max_effort_nm: 10,
+      };
+      const plan = examplePlan(cfg, [0, startAngle, -0.8, 0, 0, 0]);
+      expect(plan.segments[0].speeds).toEqual(speeds);
+      expect(checkLocalPath(xml, cfg)(plan.start, plan)).toBe("");
+      expect(readReport(terminal("side", plan).report, "friction", "side", plan).applicable).toBe(true);
+      plan.segments[0].speeds = [0.06, 0.15, 0.16];
+      expect(() => readPlan(plan, "friction", cfg)).toThrow();
+    }
+  });
+  it("keeps the 3 mrad start gate and HOME check independent of sampling tolerance", () => {
+    expect(matchesStart(start, start)).toBe(true);
+    expect(matchesStart([0, -0.7, -0.8, 0, 0, 0], start)).toBe(false);
+    expect(matchesStart([-0.2, -0.7, -0.8, 0.003, 0, 0], start)).toBe(true);
+    expect(matchesStart([-0.2, -0.7, -0.8, 0.003001, 0, 0], start)).toBe(false);
+    expect(matchesStart([NaN, ...start.slice(1)], start)).toBe(false);
+    const check = checkLocalPath(xml, { ...gravity, profile: "wide" });
+    expect(check([0, -0.01, -0.01, 0, 0, 0])).toBe("");
+    expect(check([0.101, -0.01, -0.01, 0, 0, 0])).toContain("HOME");
+  });
+  it("validates feedback identity, shape and stage, keeping all execution stages visible", () => {
+    const row = feedback("job");
+    expect(readFeedback(row, "gravity", "job")).toBe(row);
+    for (const bad of [
+      { command_id: "old" },
+      { stage: "DONE" },
+      { kind: "friction" },
+      { position: [0] },
+      { residual_nm: [0, 0, 0, 0, 0, Infinity] },
+      { terminal: true },
+      { goal_uuid: "" },
+      { pose_index: 12 },
+      { message: {} },
+    ])
+      expect(readFeedback({ ...row, ...bad }, "gravity", "job")).toBeUndefined();
+    const all = [...stageGroups("gravity"), ...stageGroups("friction")].flatMap((s) => s.stages);
+    for (const s of [
+      "WAIT_ARRIVAL",
+      "SETTLING",
+      "CAPTURING",
+      "FORWARD",
+      "REVERSE",
+      "PAIRING",
+      "VALIDATING",
+      "VERIFY_STOP",
+    ])
+      expect(all).toContain(s);
+    expect(stages.LOCKED).toContain("锁定");
+  });
+  it("separates manager availability and motion ownership", () => {
+    const reply = {
+      op: "identification_server",
+      kind: "gravity" as const,
+      operation: "get_status" as const,
+      bridge_busy: false,
+      state: server(),
+    };
+    expect(readServer(reply, "gravity", "get_status").gravity).toBe("ready");
+    expect(() => readServer(reply, "friction", "get_status")).toThrow();
+    for (const invalid of [{ version: 1 }, { owner: "gravity" }, { locked: 0 }, { manager_pid: 0 }, { gravity: "up" }])
+      expect(() => readServer({ ...reply, state: { ...reply.state, ...invalid } }, "gravity", "get_status")).toThrow();
+  });
+  it("rejects conflicting windows, inconsistent counts and unverified quality without dropping diagnostics", () => {
+    const plan = examplePlan();
+    const r = readReport(terminal("demo", plan).report, "gravity", "demo", plan);
+    if (r.kind !== "gravity") throw Error("fixture");
+    for (const change of [
+      { selected_frames: 1 },
+      { rejected_frames: 0 },
+      { outcome: "canceled" },
+      { stop_verified: false },
+      { beta: Array(10).fill(0) },
+      { peak_held_out: 1.001 },
+      { worst_fold_condition: 101 },
+      { validation_error: r.baseline_error },
+      { review_poses: [1] },
+      { windows: r.windows.map((w) => ({ ...w, first_ns: "1" })) },
+      { windows: r.windows.map((w) => ({ ...w, review_mask: 2 })) },
+      { preview: { ...plan, session: { ...plan.session, control_epoch: 2 } } },
+    ])
+      expect(() => readReport({ ...r, ...change }, "gravity", "demo", plan)).toThrow();
+    expect(readReport({ ...r, applicable: false, peak_held_out: 1.1 }, "gravity", "demo", plan).applicable).toBe(false);
+    const p = examplePlan(defaults("friction", "MIT"));
+    const fr = readReport(terminal("fr", p).report, "friction", "fr", p);
+    if (fr.kind !== "friction") throw Error("fixture");
+    for (const invalid of [
+      { matched: 1 },
+      { edge: -1 },
+      { count: 900 },
+      { target: 0.05 },
+      { speed: 0 },
+      { forward: 0 },
+      { candidates: 0 },
+    ]) {
+      const bad = structuredClone(fr);
+      Object.assign(bad.bands[0], invalid);
+      expect(() => readReport(bad, "friction", "fr", p)).toThrow();
+    }
+    fr.joints[fr.axis - 1].rmse_nm = 0.1;
+    expect(() => readReport(fr, "friction", "fr", p)).toThrow();
+    expect(readReport({ ...fr, applicable: false }, "friction", "fr", p).applicable).toBe(false);
+  });
+  it("requires terminal evidence, rejects mismatched proof and never upgrades diagnostic reports", () => {
+    const plan = examplePlan();
+    const ok = terminal("s", plan);
+    expect(readTerminal(ok, "gravity", "s", plan)?.report).toBeDefined();
+    for (const invalid of [
+      { command_id: "x" },
+      { kind: "friction" },
+      { success: false },
+      { terminal: false },
+      { task_phase: "unknown" },
+      { task_phase: "canceled" },
+      { stop_verified: false },
+      { bridge_stop_verified: false },
+    ])
+      expect(readTerminal({ ...ok, ...invalid }, "gravity", "s", plan)).toBeUndefined();
+    for (const invalid of [
+      { command_id: "x" },
+      { rank: 9 },
+      { beta: [0] },
+      { trace_complete: false },
+      { schema: "rebotarm.identification.v1" },
+      { windows: [] },
+      { preview: { ...plan, preview_id: "b".repeat(32) } },
+      { baseline_error: NaN },
+      { source: "example" },
+    ]) {
+      const value = readTerminal({ ...ok, report: { ...(ok.report as object), ...invalid } }, "gravity", "s", plan);
+      expect(value?.stage).toBe("FAILED");
+      expect(value?.report).toBeUndefined();
+    }
+    expect(readTerminal({ ...ok, task_phase: "failed", success: false }, "gravity", "s", plan)?.report).toBeUndefined();
+  });
+});

@@ -34,7 +34,7 @@ export function NativeTaskStatus() {
   const longMessage = Boolean(task && task.message.length > 140);
   const message = longMessage ? "详情已保留，展开查看" : task?.message;
   return <div className="global-motion-status" role="status" aria-label="原生共享运动任务">
-    {error || (task?.recovery_error ? `任务恢复异常 · ${message}` : `${PAGE_TITLES[page] || task!.window} · ${task!.kind === "joint4" ? "Joint4 标定" : task!.kind === "trajectory" ? "直接 JTC 轨迹" : task!.kind === "arm_mode" ? "控制环境切换" : task!.kind === "controller" ? "Controller 切换" : task!.kind === "gravity" ? "重力辨识" : task!.kind === "motor" ? "Motor 连续发送" : task!.kind === "pick" ? "视觉抓取" : "点位 / 动作组"} · ${["controller", "arm_mode", "joint4"].includes(task!.kind) && task!.phase === "uncertain" ? "结果未确认" : PHASES[task!.phase]} · ${message}`)}
+    {error || (task?.recovery_error ? `任务恢复异常 · ${message}` : `${PAGE_TITLES[page] || task!.window} · ${task!.kind === "joint4" ? "Joint4 标定" : task!.kind === "trajectory" ? "直接 JTC 轨迹" : task!.kind === "arm_mode" ? "控制环境切换" : task!.kind === "controller" ? "Controller 切换" : task!.kind === "identification" ? "辨识任务" : task!.kind === "motor" ? "Motor 连续发送" : task!.kind === "pick" ? "视觉抓取" : "点位 / 动作组"} · ${["controller", "arm_mode", "joint4"].includes(task!.kind) && task!.phase === "uncertain" ? "结果未确认" : PHASES[task!.phase]} · ${message}`)}
     {!error && longMessage && <details className="native-task-details" key={taskKey}><summary>查看任务详情</summary><pre>{task!.message}</pre></details>}
     {!error && task?.kind === "trajectory" && <ActionButton type="button"
       disabled={canceling === taskKey || task.phase === "stopping" || task.phase === "uncertain"}

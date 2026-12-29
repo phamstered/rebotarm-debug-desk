@@ -19,9 +19,8 @@ describe("arm mode workflow", () => {
   });
   it("shows MoveIt for regular trajectories, friction model discovery and independent planner calls", () => {
     expect(workflowSteps("trajectory").map((s) => s.id)).toContain("planner");
-    expect(workflowSteps("friction-id").map((s) => s.id)).toContain("planner");
     expect(workflowSteps("moveit").map((s) => s.id)).toEqual(["prepare", "planner", "ready"]);
-    for (const mode of ["teleop", "vla", "gravity-id", "stop", "disable-stop"]) {
+    for (const mode of ["teleop", "vla", "stop", "disable-stop"]) {
       expect(workflowSteps(mode).map((s) => s.id)).not.toContain("planner");
     }
   });

@@ -1,0 +1,526 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BridgeEnvelope } from "./types";
+import { GravityIdentificationPage } from "./GravityIdentificationPage";
+import { environment, examplePlan, feedback, poseEvent, server, start, terminal, xml } from "./test/identificationPeer";
+import type { Drive, Plan } from "./identificationActionLogic";
+
+const mock = vi.hoisted(() => ({ save: vi.fn() }));
+vi.mock("./nativeWorkspaceLogic", async (original) => ({ ...(await original<object>()), nativeDesktop: () => true }));
+vi.mock("./terminalLogLogic", async (original) => ({ ...(await original<object>()), useTerminalMessage: vi.fn() }));
+vi.mock("./identificationDataLogic", async (original) => ({
+  ...(await original<object>()),
+  saveIdentificationFile: mock.save,
+}));
+
+const button = (name: string | RegExp) => screen.getByRole("button", { name });
+const click = async (name: string | RegExp) =>
+  act(async () => {
+    fireEvent.click(button(name));
+  });
+const tick = async (t: number) =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(t);
+  });
+beforeEach(() => {
+  vi.useFakeTimers();
+  mock.save.mockReset().mockResolvedValue(true);
+});
+afterEach(() => vi.useRealTimers());
+const confirm = () => screen.getByRole("checkbox", { name: /已核对/ });
+function deferred<T>() {
+  let resolve!: (value: T) => void, reject!: (error: Error) => void;
+  const promise = new Promise<T>((ok, fail) => {
+    resolve = ok;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+type Reply = (r: BridgeEnvelope) => Promise<BridgeEnvelope>;
+
+async function setup(mode: Drive = "MIT", off = false) {
+  const listeners = new Set<(row: BridgeEnvelope) => void>();
+  const env = environment(mode);
+  const state = server(mode);
+  if (off) state.gravity = state.friction = "off";
+  let plan: Plan;
+  let id = "",
+    n = 0;
+  const overrides: Record<string, Reply> = {};
+  const request = vi.fn(async (r: BridgeEnvelope): Promise<BridgeEnvelope> => {
+    const fn = overrides[r.operation || r.op];
+    if (fn) return fn(r);
+    if (r.op === "identification_server" && (r.kind === "gravity" || r.kind === "friction")) {
+      if (r.operation === "start_server") state[r.kind] = "ready";
+      if (r.operation === "stop_server") state[r.kind] = "off";
+      if (r.operation === "preview") plan = examplePlan(r.settings);
+      return {
+        op: r.op,
+        kind: r.kind,
+        operation: r.operation,
+        bridge_busy: !!state.owner,
+        state: r.operation === "preview" ? plan : { ...state },
+      };
+    }
+    if (r.op === "identification_send_goal") {
+      id = r.command_id!;
+      return { op: "identification_send_goal_ack", command_id: id, accepted: true };
+    }
+    if (r.op === "identification_cancel")
+      return { op: "identification_cancel_ack", command_id: r.command_id, accepted: true };
+    if (r.op === "identification_task_status")
+      return { op: r.op, command_id: r.command_id, known: true, terminal: false, status: "executing" };
+    throw new Error("unexpected " + r.op);
+  });
+  const bridge = {
+    request,
+    onMessage(cb: (row: BridgeEnvelope) => void) {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+  } as never;
+  const props = { ...env, bridge, onSessionActiveChange: vi.fn(), onBusyChange: vi.fn() };
+  function emit(row: BridgeEnvelope) {
+    act(() => {
+      for (const send of listeners) send(row);
+    });
+  }
+  function sample(position = start, v = 0) {
+    emit(poseEvent(++n, position, v));
+  }
+  const view = render(<GravityIdentificationPage {...props} />);
+  sample();
+  await tick(100);
+  const sent = (op: string) => request.mock.calls.map(([msg]) => msg).filter((msg) => msg.op === op);
+  const goals = () => sent("identification_send_goal");
+  async function arm() {
+    expect(button(/预览路径|重新预览/)).toBeEnabled();
+    await click(/预览路径|重新预览/);
+    expect(button(/确认并开始/)).toBeDisabled();
+    fireEvent.click(confirm());
+    expect(button(/确认并开始/)).toBeEnabled();
+  }
+  async function run() {
+    await arm();
+    await click(/确认并开始/);
+    return goals().at(-1)!.command_id!;
+  }
+  return { request, emit, sample, view, props, state, overrides, sent, goals, arm, run, plan: () => plan };
+}
+
+describe("shared identification action panels", () => {
+  it.each(["gravity", "friction"] as const)("starts and stops just the %s service, never a motion", async (kind) => {
+    const h = await setup("MIT", true);
+    if (kind === "friction") await click("摩擦力辨识");
+    expect(button("预览路径")).toBeDisabled();
+    await click("启动服务");
+    expect(h.state[kind]).toBe("ready");
+    expect(button("预览路径")).toBeEnabled();
+    await click("停止服务");
+    expect(h.state[kind]).toBe("off");
+    expect(h.goals()).toHaveLength(0);
+    expect(h.sent("identification_server").filter((x) => x.operation !== "get_status")).toEqual([
+      { op: "identification_server", kind, operation: "start_server" },
+      { op: "identification_server", kind, operation: "stop_server" },
+    ]);
+    expect(h.sent("trajectory_command")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: "自动重力任务" })).toBeNull();
+  });
+
+  it.each(["MIT", "POS_VEL"] as const)(
+    "executes only the confirmed %s preview and shows the real state machine",
+    async (mode) => {
+      const h = await setup(mode);
+      await click(/24 姿/);
+      if (mode === "MIT") fireEvent.click(screen.getByLabelText(/J1、J3 放宽/));
+      else expect(screen.queryByLabelText(/J1、J3 放宽/)).toBeNull();
+      const id = await h.run();
+      expect(h.goals()).toEqual([
+        {
+          op: "identification_send_goal",
+          kind: "gravity",
+          command_id: id,
+          request_id: expect.any(String),
+          confirmation: "ARMED",
+          preview_id: h.plan().preview_id,
+        },
+      ]);
+      expect(h.plan().settings).toMatchObject({
+        pose_count: 24,
+        drive: mode,
+        joint_mask: 30,
+        relax_j13: mode === "MIT",
+      });
+      const f = feedback(id, h.plan());
+      h.emit({
+        op: "identification_feedback",
+        command_id: id,
+        kind: "gravity",
+        state: { ...f, sequence: 1, stage: "WAIT_ARRIVAL", message: "等待 J1、J3 到位" },
+      });
+      expect(screen.getByText("等待 J1、J3 到位")).toBeVisible();
+      expect(screen.getByText("1 / 24")).toBeVisible();
+      expect(screen.getByText("0.0355")).toHaveClass("id-warning");
+      h.emit({ op: "identification_feedback", command_id: id, kind: "gravity", state: f });
+      expect(screen.getByText("静态采样")).toBeVisible();
+      expect(screen.getByRole("list", { name: "执行状态机" }).querySelector('[aria-current="step"]')).toHaveTextContent(
+        "采样",
+      );
+      expect(button("摩擦力辨识")).toBeDisabled();
+      expect(button("只读采样与复算")).toBeDisabled();
+      h.emit(terminal("old", h.plan()));
+      h.emit({ ...terminal(id, h.plan()), terminal: false });
+      h.emit({ ...terminal(id, h.plan()), stop_verified: false });
+      expect(
+        within(screen.getByRole("navigation", { name: "辨识方式" })).getByRole("button", { name: "取消当前任务" }),
+      ).toBeVisible();
+      expect(button("取消当前任务")).toBeEnabled();
+      h.emit(terminal(id, h.plan()));
+      expect(screen.getByText("已完成")).toBeVisible();
+      expect(screen.getByText("10 / 10")).toBeVisible();
+      if (mode === "MIT") expect(screen.getByText(/第 1 姿超出/)).toBeVisible();
+      await click("导出 v2 报告");
+      const exported = JSON.parse(mock.save.mock.calls[0][1]);
+      expect(exported).toMatchObject({ command_id: id, rank: 10, pose_count: 24 });
+      expect(exported.beta).toHaveLength(10);
+      expect(exported).not.toHaveProperty("gravity_scales");
+      expect(h.sent("identification_heartbeat")).toHaveLength(0);
+      expect(h.props.onSessionActiveChange).toHaveBeenLastCalledWith(false);
+    },
+  );
+
+  it.each(["小行程", "大行程", "三档对照"])(
+    "sends an axis-only %s request and reads Jetson pair statistics",
+    async (profile) => {
+      const h = await setup();
+      await click("摩擦力辨识");
+      await click(profile);
+      await click("J3");
+      const id = await h.run();
+      expect(h.plan().settings).toMatchObject({
+        axis: 3,
+        profile: profile === "大行程" ? "wide" : profile === "三档对照" ? "triple" : "standard",
+      });
+      for (const [i, stage] of ["FORWARD", "REVERSE", "PAIRING"].entries()) {
+        h.emit({
+          op: "identification_feedback",
+          command_id: id,
+          kind: "friction",
+          state: { ...feedback(id, h.plan()), stage, sequence: i + 1, axis: 3 },
+        });
+      }
+      expect(screen.getByText("正反向配对")).toBeVisible();
+      h.emit(terminal(id, h.plan()));
+      expect(screen.getByText("0.1500")).toBeVisible();
+      expect(screen.getAllByText("74 / 70")).toHaveLength(profile === "三档对照" ? 3 : 2);
+      expect(h.sent("trajectory_command")).toEqual([]);
+      expect(h.goals()[0]).not.toHaveProperty("settings");
+    },
+  );
+
+  it("only permits friction on MIT and never arms in a browser or an outdated session", async () => {
+    const h = await setup("POS_VEL");
+    await click("摩擦力辨识");
+    expect(button("预览路径")).toBeDisabled();
+    expect(screen.getByText(/需要普通七轴 MIT/)).toBeVisible();
+    await click("重力辨识");
+    h.view.rerender(<GravityIdentificationPage {...h.props} actionVersion={1} />);
+    expect(button("预览路径")).toBeDisabled();
+    expect(h.goals()).toHaveLength(0);
+  });
+
+  it.each([
+    "edit",
+    "urdf",
+    "epoch",
+    "motion",
+    "stale",
+    "controller",
+    "lock",
+    "output",
+    "playback",
+    "hold",
+    "off",
+    "topic",
+    "tab",
+  ])("disarms on %s", async (change) => {
+    const h = await setup();
+    await h.arm();
+    const p = h.props;
+    switch (change) {
+      case "edit":
+        await click(/24 姿/);
+        break;
+      case "urdf":
+        h.view.rerender(<GravityIdentificationPage {...p} urdf={xml + " "} />);
+        break;
+      case "epoch":
+        h.view.rerender(
+          <GravityIdentificationPage {...p} trajectoryDrive={{ ...p.trajectoryDrive, control_epoch: 26 }} />,
+        );
+        break;
+      case "motion":
+        h.sample(start, 0.03);
+        break;
+      case "stale":
+        await tick(650);
+        break;
+      case "controller":
+        h.view.rerender(<GravityIdentificationPage {...p} controllers={{ ...p.controllers, fresh: false }} />);
+        break;
+      case "lock":
+        h.view.rerender(
+          <GravityIdentificationPage {...p} trajectoryDrive={{ ...p.trajectoryDrive, identification_locked: true }} />,
+        );
+        break;
+      case "output":
+        h.view.rerender(<GravityIdentificationPage {...p} hardwareMode={3} />);
+        break;
+      case "playback":
+        h.view.rerender(<GravityIdentificationPage {...p} liveBlocked="回放中" />);
+        break;
+      case "hold":
+        h.view.rerender(
+          <GravityIdentificationPage {...p} trajectoryDrive={{ ...p.trajectoryDrive, gravity_table_hold: true }} />,
+        );
+        break;
+      case "off":
+        await click("停止服务");
+        break;
+      case "topic":
+        h.view.rerender(<GravityIdentificationPage {...p} topic="/other" />);
+        break;
+      case "tab":
+        await click("摩擦力辨识");
+        await click("重力辨识");
+        break;
+    }
+    expect(screen.queryByRole("button", { name: /确认并开始/ })).toBeNull();
+    expect(h.goals()).toHaveLength(0);
+  });
+  it("rejects the latest changed feedback before the next render and never silently changes the thresholds", async () => {
+    const h = await setup();
+    await h.arm();
+    h.sample([-0.2, -0.7, -0.8, 0.0031, 0, 0]);
+    await click(/确认并开始/);
+    expect(h.goals()).toHaveLength(0);
+    expect(screen.getByText(/起点变化超过/)).toBeVisible();
+    fireEvent.change(screen.getByLabelText("模型力矩上限 N·m"), { target: { value: "" } });
+    expect(button("预览路径")).toBeDisabled();
+    fireEvent.change(screen.getByLabelText("模型力矩上限 N·m"), { target: { value: "28" } });
+    expect(button("预览路径")).toBeEnabled();
+  });
+  it("checks expiry locally and requires a new preview even with identical settings", async () => {
+    const h = await setup();
+    h.overrides.preview = async (r) => ({
+      op: r.op,
+      operation: r.operation,
+      kind: r.kind,
+      bridge_busy: false,
+      state: { ...examplePlan(r.settings), valid_for_s: 1 },
+    });
+    await h.arm();
+    for (let i = 0; i < 4; i++) {
+      h.sample();
+      await tick(300);
+    }
+    expect(screen.queryByRole("button", { name: /确认并开始/ })).toBeNull();
+    expect(screen.getByText(/预览已过期/)).toBeVisible();
+  });
+  it("correlates a cancel before acknowledgement and keeps the lock until a fresh stop proof", async () => {
+    const h = await setup();
+    const ack = deferred<BridgeEnvelope>();
+    h.overrides.identification_send_goal = () => ack.promise;
+    const id = await h.run();
+    await click("取消当前任务");
+    expect(h.sent("identification_cancel")).toEqual([{ op: "identification_cancel", command_id: id }]);
+    await act(async () => ack.resolve({ op: "identification_send_goal_ack", command_id: id, accepted: true }));
+    expect(button("取消中，等待停稳")).toBeDisabled();
+    h.emit({ op: "identification_status", command_id: id, status: "awaiting_stop", busy: true, terminal: false });
+    expect(screen.getByText("核验停稳")).toBeVisible();
+    expect(button("预览路径")).toBeDisabled();
+    h.overrides.identification_task_status = async (r) => ({
+      op: r.op,
+      command_id: id,
+      known: true,
+      terminal: true,
+      busy: false,
+      status: "canceled",
+      result: {
+        op: "identification_result",
+        command_id: id,
+        task_phase: "canceled",
+        terminal: true,
+        success: false,
+        stop_verified: true,
+        bridge_stop_verified: true,
+        message: "已停止",
+      },
+    });
+    await click("核验状态");
+    expect(screen.getByText("已取消")).toBeVisible();
+    expect(screen.queryByRole("button", { name: /导出 v2/ })).toBeNull();
+    expect(h.goals()).toHaveLength(1);
+  });
+  it("separates stop-server from cancel, permits exact retry and requires the original proof", async () => {
+    const h = await setup();
+    const id = await h.run();
+    h.overrides.identification_cancel = async () => ({
+      op: "identification_cancel_ack",
+      command_id: "old",
+      accepted: true,
+    });
+    await click("取消当前任务");
+    expect(button("取消当前任务")).toBeEnabled();
+    await click("停止服务并取消");
+    expect(h.state.gravity).toBe("off");
+    expect(button("预览路径")).toBeDisabled();
+    h.emit({
+      op: "identification_result",
+      command_id: id,
+      task_phase: "canceled",
+      terminal: true,
+      success: false,
+      stop_verified: true,
+      bridge_stop_verified: true,
+      message: "原任务已停止",
+    });
+    expect(button("启动服务")).toBeEnabled();
+  });
+  it.each(["timeout", "pending", "wrong-id"] as const)(
+    "keeps ambiguous %s locked, reconnects only to the same robot and never repeats",
+    async (cause) => {
+      const h = await setup();
+      h.overrides.identification_send_goal = async (r) => {
+        if (cause === "timeout") throw new Error("timeout");
+        return {
+          op: cause === "pending" ? "identification_pending" : "identification_send_goal_ack",
+          command_id: cause === "pending" ? r.command_id : "old",
+          accepted: true,
+        };
+      };
+      const id = await h.run();
+      expect(screen.getByText("待核验")).toBeVisible();
+      h.view.rerender(<GravityIdentificationPage {...h.props} connected={false} />);
+      expect(button("取消当前任务")).toBeDisabled();
+      h.overrides.identification_task_status = async (r) => ({
+        op: r.op,
+        command_id: id,
+        known: true,
+        terminal: true,
+        busy: false,
+        status: "succeeded",
+        result: terminal(id, h.plan()),
+      });
+      await act(async () => h.view.rerender(<GravityIdentificationPage {...h.props} />));
+      expect(screen.getByText("已完成")).toBeVisible();
+      expect(h.goals()).toHaveLength(1);
+      expect(h.sent("identification_heartbeat")).toHaveLength(0);
+    },
+  );
+  it("never accepts reordered progress, another manager or a mismatched task session", async () => {
+    const h = await setup();
+    const id = await h.run();
+    const f = feedback(id, h.plan());
+    const emit = (extra: object) =>
+      h.emit({ op: "identification_feedback", kind: "gravity", command_id: id, state: { ...f, ...extra } });
+    emit({});
+    for (const bad of [
+      { sequence: 1 },
+      { sequence: 2 },
+      { sequence: 3, pose_count: 24 },
+      { sequence: 3, goal_uuid: "a".repeat(32) },
+      { sequence: 3, session: { ...f.session, manager_pid: 57 } },
+      { sequence: 3, session: { ...f.session, source_id: "42" } },
+    ]) {
+      emit({ ...bad, stage: "MOVING" });
+      expect(screen.getByText("静态采样")).toBeVisible();
+    }
+    emit({ sequence: 3, stage: "CHECK_SAMPLE" });
+    expect(screen.getByText("窗口检查")).toBeVisible();
+    h.emit({ ...terminal(id, h.plan()), bridge_stop_verified: false });
+    expect(button("取消当前任务")).toBeEnabled();
+    h.emit(terminal(id, h.plan()));
+    expect(screen.getByText("已完成")).toBeVisible();
+  });
+  it("retains the unknown-task warning even when the management service says ready", async () => {
+    const h = await setup();
+    const id = await h.run();
+    h.overrides.identification_task_status = async (r) => ({ op: r.op, command_id: id, known: false });
+    await click("核验状态");
+    expect(screen.getByRole("alert")).toHaveTextContent("任务状态未知");
+    h.state.last = { ...terminal(id, h.plan()), stage: "SUCCEEDED" };
+    await click("核验状态");
+    expect(screen.getByRole("alert")).toHaveTextContent("任务状态未知");
+    expect(button("预览路径")).toBeDisabled();
+    h.overrides.identification_task_status = async (r) => ({
+      op: r.op,
+      command_id: id,
+      known: true,
+      terminal: true,
+      busy: false,
+      status: "canceled",
+      result: terminal(id, h.plan()),
+    });
+    await click("核验状态");
+    expect(screen.getByRole("alert")).toHaveTextContent("终态与原任务不匹配");
+    expect(h.goals()).toHaveLength(1);
+  });
+  it("keeps a partial trace and prior review markers without exporting a failed model", async () => {
+    const h = await setup();
+    const id = await h.run();
+    h.emit({
+      op: "identification_result",
+      kind: "gravity",
+      command_id: id,
+      success: false,
+      terminal: true,
+      task_phase: "failed",
+      bridge_stop_verified: true,
+      stop_verified: true,
+      message: "第 4 姿超时",
+      report: { trace_id: "d".repeat(32), trace_complete: false, review_poses: [1, 2] },
+    });
+    expect(screen.getByText(/中断前第 1、2 姿/)).toBeVisible();
+    expect(screen.getByText(/未完整落盘/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /导出 v2/ })).toBeNull();
+  });
+  it("invalidates an otherwise valid preview from a changed controller session", async () => {
+    const h = await setup();
+    h.overrides.preview = async (r) => {
+      const plan = examplePlan(r.settings);
+      plan.session.source_id = "2";
+      return { op: r.op, operation: r.operation, kind: r.kind, bridge_busy: false, state: plan };
+    };
+    await click("预览路径");
+    expect(screen.getByText(/当前管理进程或驱动会话不一致/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /确认并开始/ })).toBeNull();
+  });
+  it("ignores old responses after switching robots and does not cancel or query another robot's job", async () => {
+    const h = await setup();
+    const ack = deferred<BridgeEnvelope>();
+    h.overrides.identification_send_goal = () => ack.promise;
+    const id = await h.run();
+    await act(async () => h.view.rerender(<GravityIdentificationPage {...h.props} connectionKey="b" />));
+    await act(async () => ack.resolve({ op: "identification_send_goal_ack", command_id: id, accepted: true }));
+    h.emit(terminal(id, h.plan()));
+    await tick(1500);
+    expect(h.sent("identification_task_status")).toHaveLength(0);
+    expect(screen.queryByText("已完成")).toBeNull();
+    expect(h.sent("identification_cancel")).toHaveLength(0);
+  });
+  it.each(["negative", "error"])("retires correlated pre-dispatch %s, revokes confirmation", async (method) => {
+    const h = await setup();
+    h.overrides.identification_send_goal = async (r) => {
+      if (method === "error") {
+        h.emit({ op: "error", request_id: r.request_id, message: "未下发" });
+        throw new Error("未下发");
+      }
+      return { op: "identification_send_goal_ack", command_id: r.command_id, accepted: false, message: "未下发" };
+    };
+    await h.run();
+    expect(screen.getByText("未下发")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "取消当前任务" })).toBeNull();
+    expect(button("预览路径")).toBeEnabled();
+  });
+});

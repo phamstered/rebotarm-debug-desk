@@ -2,13 +2,7 @@ import type { BridgeEnvelope, ConnectionProfile, NodeDetails, RosGraph, TopicDet
 
 export type BridgeHello = {
   runtime_gateway?: boolean;
-  friction_sweep_supported?: boolean;
-  friction_direction_supported?: boolean;
-  friction_triple_supported?: boolean;
-  wide_identification_supported?: boolean;
-  managed_gravity_supported?: boolean;
-  gravity_profiles_supported?: boolean;
-  gravity_table_supported?: boolean;
+  identification_action_version?: number;
   split_preview?: boolean;
   split_resources?: boolean;
   motor_control_supported?: boolean;
@@ -122,13 +116,7 @@ export class BridgeClient {
         if (!helloResolved && message.op === "hello") {
           finishHello({
             runtime_gateway: message.runtime_gateway,
-            friction_sweep_supported: message.friction_sweep_supported,
-            friction_direction_supported: message.friction_direction_supported,
-            friction_triple_supported: message.friction_triple_supported,
-            wide_identification_supported: message.wide_identification_supported,
-            managed_gravity_supported: message.managed_gravity_supported,
-            gravity_profiles_supported: message.gravity_profiles_supported,
-            gravity_table_supported: message.gravity_table_supported,
+            identification_action_version: message.identification_action_version,
             rgbd_subscription_id_supported: message.rgbd_subscription_id_supported,
             object_detection_supported: message.object_detection_supported,
             visual_pick_supported: message.visual_pick_supported,

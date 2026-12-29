@@ -139,9 +139,8 @@ else()
   target_sources(bridge_node PRIVATE src/position_motion_unavailable.cpp)
   message(WARNING "MoveIt2 position execution disabled: optional ROS message packages unavailable")
 endif()
-# GravityIdentification client is gated in bridge_node.cpp via __has_include on
-# microros_stm32h723_bridge/action/gravity_identification.hpp (stack PR #23).
-# Without that header the binary still builds; gravity_id_* ops return a clear error.
+# v2 task clients are compiled only with a matching control stack.
+# Older installations explicitly report identification_action_version=0.
 
 install(TARGETS bridge_node DESTINATION lib/${PROJECT_NAME})
 install(DIRECTORY config/ DESTINATION share/${PROJECT_NAME}/config)

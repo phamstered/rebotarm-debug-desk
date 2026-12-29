@@ -10,70 +10,10 @@ impl Mode {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Request { pub mode: Mode, pub speed_limit: f64 }
-pub fn identification(operation: &str) -> &'static str {
-    match operation {
-        "gravity-id" => "gravity",
-        "gravity-pos-vel-id" => "gravity_pos_vel",
-        "friction-id" => "friction",
-        _ => "none",
-    }
-}
-
-/// Correlate a mode transition with the claimed command interfaces, not just
-/// the launch profile or a matching drive mode. Ordinary MIT uses the same bus.
-pub fn identification_ready(mode: &str, drive: &Value, receipt: &Value, rows: &[Value]) -> bool {
-    let target = identification(mode);
-    let marker = |value: &Value| value.get("identification").map_or(target == "none", |id| id == target);
-    if !marker(drive) || !marker(receipt) { return false; }
-    if target == "none" { return true; }
-    let pos_vel = target == "gravity_pos_vel";
-    let gravity = target == "gravity" || pos_vel;
-    let gripper = drive["joint_mask"] == 127;
-    let expected_mode = if pos_vel { "POS_VEL" } else { "MIT" };
-    if drive["drive_mode"] != expected_mode || (gravity && !gripper) { return false; }
-    if pos_vel {
-        let identity = format!("{}:{}:{}:{}", drive["boot_id"].as_str().unwrap_or_default(),
-            drive["control_epoch"], drive["source_id"].as_str().unwrap_or_default(), drive["lease_id"]);
-        if drive["gravity_drive_identity"] != identity { return false; }
-    }
-    let jtc = "joint_trajectory_controller/JointTrajectoryController";
-    let arm = if gravity { "gravity_id_arm_controller" } else { "arm_trajectory_controller" };
-    let claw = if gravity { "gravity_id_gripper_controller" } else { "gripper_trajectory_controller" };
-    let (sampler, plugin) = if pos_vel {
-        ("gravity_identification_controller", "microros_stm32h723_bridge/PosVelGravityIdentificationController")
-    } else if gravity {
-        ("gravity_identification_controller", "microros_stm32h723_bridge/GravityIdentificationController")
-    } else {
-        ("gravity_compensation_controller", "microros_stm32h723_bridge/GravityCompensationController")
-    };
-    let mut expected = vec![
-        ("joint_state_broadcaster", "joint_state_broadcaster/JointStateBroadcaster", vec![]),
-        (arm, jtc, (1..=6).flat_map(|j| [format!("joint{j}/position"), format!("joint{j}/velocity")]).collect()),
-        (sampler, plugin, if pos_vel { vec![] } else {
-            (1..=6).map(|j| format!("joint{j}/effort")).collect()
-        }),
-    ];
-    if gripper {
-        expected.push((claw, jtc, vec!["gripper_finger_left_joint/position".into(),
-                                      "gripper_finger_left_joint/velocity".into()]));
-    }
-    let active = rows.iter().filter(|r| r["state"] == "active").count();
-    if active != expected.len() || (gravity && rows.len() != active) { return false; }
-    expected.iter().all(|(name, kind, claims)| rows.iter().any(|r| {
-        r["state"] == "active" && r["name"] == *name && r["type_name"] == *kind
-            && r["claimed_interfaces"].as_array().is_some_and(|interfaces|
-                interfaces.len() == claims.len() && claims.iter().all(|c| interfaces.iter().any(|v| v == c.as_str())))
-    }))
-}
-
 impl Request {
     pub fn validate(&self, operation: &str, supported: bool) -> Result<(), String> {
-        if operation != "trajectory" && identification(operation) == "none" {
-            return Err("驱动选项仅适用于受管轨迹或辨识模式".into());
-        }
-        let target = identification(operation);
-        if target != "none" && (target == "gravity_pos_vel") != (self.mode == Mode::PosVel) {
-            return Err("驱动模式与辨识预设不匹配".into());
+        if operation != "trajectory" {
+            return Err("驱动选项仅适用于受管轨迹".into());
         }
         if !self.speed_limit.is_finite() || self.speed_limit <= 0.0 {
             return Err("电机速度上限必须为有限正数".into());
@@ -84,6 +24,7 @@ impl Request {
     pub fn verified(&self, drive: &Value, receipt: &Value, controllers: &[Value]) -> bool {
         let identity = ["drive_mode", "joint_mask", "motor_speed_limit", "boot_id", "control_epoch", "source_id", "lease_id"];
         self.live_verified(drive, controllers)
+            && receipt.get("identification").is_none_or(|id| id == "none")
             && receipt["kind"] == "trajectory_drive" && receipt["schema_version"] == 1
             && identity.iter().all(|key| !receipt[*key].is_null() && receipt[*key] == drive[*key])
     }
@@ -91,6 +32,8 @@ impl Request {
         let positive_id = |key: &str| drive[key].as_str().and_then(|s| s.parse::<u64>().ok()).is_some_and(|n| n > 0);
         drive["discovered"] == true && drive["fresh"] == true && drive["managed"] == true
             && drive["active"] == true && drive["ready"] == true
+            && drive.get("identification").is_none_or(|id| id == "none")
+            && drive["identification_busy"] != true && drive["identification_locked"] != true
             && drive["motion_inhibited"] == false && drive["hold_for_switch"] == false
             && drive["drive_mode"] == self.mode.name()
             && drive["joint_mask"].as_u64().is_some_and(|mask| matches!(mask, 63 | 127))

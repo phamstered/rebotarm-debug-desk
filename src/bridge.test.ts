@@ -42,20 +42,14 @@ describe("BridgeClient", () => {
       bridge_build_id: "abc1234def56",
       ros_distro: "humble",
       controllers_info_supported: true,
-      friction_direction_supported: true,
-      friction_triple_supported: true,
-      managed_gravity_supported: true,
-      wide_identification_supported: true,
+      identification_action_version: 2,
     });
     await expect(connected).resolves.toEqual({
       bridge_version: "0.1.0",
       bridge_build_id: "abc1234def56",
       ros_distro: "humble",
       controllers_info_supported: true,
-      friction_direction_supported: true,
-      friction_triple_supported: true,
-      managed_gravity_supported: true,
-      wide_identification_supported: true,
+      identification_action_version: 2,
     });
     expect(socket.binaryType).toBe("arraybuffer");
   });

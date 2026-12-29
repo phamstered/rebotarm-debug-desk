@@ -51,11 +51,10 @@ function segment(from: readonly number[], to: readonly number[]) {
   return { mm, link, gripperMm };
 }
 
-// Cache the fixed 11 transitions. Each new feedback snapshot and both user
-// confirmations recompute the entire first segment from the measured start.
+// Cache the transitions between targets. Each start check uses a fresh measurement.
 export function gravityTablePlan(poses: readonly number[][]) {
   const invalid = (issue: string): TablePreview => ({ issue, segments: [] });
-  if (poses.length !== 12 || !Array.from(poses).every(valid)) return () => invalid("缺少完整的 12 姿路径");
+  if (![12,24].includes(poses.length) || !Array.from(poses).every(valid)) return () => invalid("缺少完整的 12 姿或 24 姿路径");
   let fixed: Height[];
   try { fixed = poses.slice(1).map((q, i) => segment(poses[i], q)); }
   catch (error) { return () => invalid(String(error)); }

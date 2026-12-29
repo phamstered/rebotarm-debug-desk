@@ -106,19 +106,20 @@ echo "$$|$FASTRTPS_DEFAULT_PROFILES_FILE|$FASTDDS_DEFAULT_PROFILES_FILE|$*"
                     timeout() {{ echo '{json.dumps(data)}'; }}
                     arm_home_confirmed={confirmed} arm_running_profile 123
                 """)
-                allowed = confirmed and preset != 'unknown'
+                allowed = False
                 self.assertEqual(result.returncode == 0, bool(allowed), (preset, confirmed))
                 self.assertEqual(result.stdout.strip(), 'MIT' if allowed else '')
                 self.assertEqual(events, '')
 
     def test_pos_vel_gravity_home_needs_explicit_return_and_exact_seven_axis_profile(self):
         profile = dict(manager_pid=123, managed=True, active=True, ready=True,
-                       motion_inhibited=False, drive_mode='POS_VEL', identification='gravity_pos_vel',
-                       gravity_profiles_version=1, joint_mask=127, first_pos_vel_ack=True,
+                       motion_inhibited=False, drive_mode='POS_VEL', identification_used=True, resident_switch=True,
+                       gravity_table_hold=False, gravity_table_version=2, identification_action_version=2, joint_mask=127, first_pos_vel_ack=True,
                        first_mit_ack=False, launch_drive_mode='POS_VEL', prepared=False)
         for change, confirmed in [
                 ({}, 0), ({}, 1), ({'drive_mode': 'MIT'}, 1), ({'joint_mask': 63}, 1),
-                ({'gravity_profiles_version': 0}, 1), ({'first_mit_ack': True}, 1),
+                ({'identification_action_version': 0}, 1), ({'identification_busy': True}, 1),
+                ({'gravity_table_hold': True}, 1), ({'identification_locked': True}, 1), ({'first_mit_ack': True}, 1),
                 ({'first_pos_vel_ack': False}, 1), ({'launch_drive_mode': 'MIT'}, 1),
                 ({'prepared': True}, 1), ({'identification': 'gravity'}, 1)]:
             data = {**profile, **change}

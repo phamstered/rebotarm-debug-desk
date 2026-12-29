@@ -1,9 +1,9 @@
-#include "easy_debug_bridge/gravity_task_core.hpp"
+#include "easy_debug_bridge/identification_task_core.hpp"
 #include <cassert>
 #include <iostream>
 using namespace easy_debug_bridge;
 int main() {
-  GravityTaskCore task;using Clock=GravityTaskCore::Clock;
+  IdentificationTaskCore task;using Clock=IdentificationTaskCore::Clock;
   const auto t=Clock::now();task.start(1,"first",t);
   try {task.start(2,"second",t);assert(false);} catch(const std::runtime_error &) {}
   assert(!task.renew(2,"first",t+std::chrono::seconds(4)));
@@ -50,5 +50,13 @@ int main() {
   task.start(7,"legacy",t);task.result("legacy","succeeded","{}",t,10,10);
   assert(!task.observe_stop(t+std::chrono::seconds(1),11,11,true,1));
   assert(!task.observe_stop(t+std::chrono::seconds(2),12,12,true,1));
+  task=IdentificationTaskCore{};
+  try {task.start(9,"bad",t,"boot",true,"friction");assert(false);} catch(const std::runtime_error &) {}
+  task.start(9,"sweep",t,"boot",false,"friction");
+  task.accepted("sweep");
+  assert(task.send_managed_lease(t));
+  try {task.start(9,"gravity",t,"boot",true);assert(false);} catch(const std::runtime_error &) {}
+  task.lost(9);
+  assert(!task.send_managed_lease(t));
   std::cout<<"Gravity task core tests passed\n";
 }

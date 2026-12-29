@@ -1,4 +1,3 @@
-import { identificationIssue, identificationNames, identificationPreset, type IdentificationMode } from "./identificationModeLogic";
 import { trajectoryDriveMode, trajectoryDriveFeedback } from "./trajectoryDriveDisplayLogic";
 import { teachingControllersReady } from "./teachingLogic";
 import { controllerStatusFresh, controllerStatusLabel } from "./controllersInfoLogic";
@@ -34,13 +33,7 @@ import { D435I_OPTICAL_FRAME, D435I_RGB_TOPIC } from "./imageTopicLogic";
 export type StatusTone = "ok" | "warn" | "fail" | "idle" | "unknown";
 
 export type BridgeHelloInfo = {
-  frictionSweepSupported?: boolean;
-  frictionDirectionSupported?: boolean;
-  frictionTripleSupported?: boolean;
-  wideIdentificationSupported?: boolean;
-  managedGravitySupported?: boolean;
-  gravityProfilesSupported?: boolean;
-  gravityTableSupported?: boolean;
+  identificationActionVersion?: number;
   runtimeGateway?: boolean;
   controllersInfoSupported?: boolean;
   topicUnsubscribeSupported?: boolean;
@@ -97,7 +90,7 @@ export type StatusStickyAlert = {
   kind: "fault" | "hold" | "fault11";
 };
 
-export type ActiveControlMode = IdentificationMode | "teleop" | "trajectory" | "vla" | "teaching" | null;
+export type ActiveControlMode = "teleop" | "trajectory" | "vla" | "teaching" | null;
 
 export const STATUS_ZONE_META: Array<{
   id: StatusZoneId;
@@ -223,8 +216,6 @@ export function resolveActiveControlMode(input: {
 }): ActiveControlMode {
   const rosControl = input.rosControl ?? null;
   if (controllerStatusFresh(rosControl)) {
-    const preset = identificationPreset(input.trajectoryDrive);
-    if (preset && input.trajectoryDrive?.managed) return preset;
     if (isVlaControllerActive(rosControl)) return "vla";
     if (isArmTeleopControllerActive(rosControl)) return "teleop";
     if (isArmTrajectoryControllerActive(rosControl)) return "trajectory";
@@ -704,20 +695,16 @@ export function buildStatusCards(input: {
   };
 
 
-  const preset = !controlStopped && input.trajectoryDrive?.managed ? identificationPreset(input.trajectoryDrive) : undefined;
-  const gravityId = preset === "gravity-id" || preset === "gravity-pos-vel-id";
-  const controller = gravityId ? "gravity_id_arm_controller" : ARM_TRAJECTORY_CONTROLLER;
-  const presetIssue = preset ? identificationIssue(preset, input.trajectoryDrive, rosControl) : "";
-  const trajControllerActive = gravityId ? controllerStatusFresh(rosControl) && rosControl.controllers.some(c =>
-    c.name.replace(/^\//, "") === controller && c.state === "active") : isArmTrajectoryControllerActive(rosControl);
+  const controller = ARM_TRAJECTORY_CONTROLLER;
+  const trajControllerActive = isArmTrajectoryControllerActive(rosControl);
   const trajActive = !controlStopped && trajControllerActive;
   const driveMode = trajectoryDriveMode(input.trajectoryDrive);
   const posVel = driveMode === "POS_VEL";
   const driveFeedback = trajectoryDriveFeedback(input.trajectoryDrive);
-  const trajGravityWarn = preset ? presetIssue || undefined : input.trajectoryDrive?.managed && driveFeedback !== "驱动已就绪" ? driveFeedback : posVel ? (isGravityCompensationActive(rosControl) ? "POS_VEL 不允许同时启用重力补偿" : undefined) : gravityInactiveWarning(trajActive, rosControl);
+  const trajGravityWarn = input.trajectoryDrive?.managed && driveFeedback !== "驱动已就绪" ? driveFeedback : posVel ? (isGravityCompensationActive(rosControl) ? "POS_VEL 不允许同时启用重力补偿" : undefined) : gravityInactiveWarning(trajActive, rosControl);
   const trajectoryCard: StatusCardModel = {
     id: "trajectory",
-    title: preset ? identificationNames[preset] : "Trajectory / MoveIt",
+    title: "Trajectory / MoveIt",
     tone: !sshOk ? "idle" : trajActive ? (trajGravityWarn ? "warn" : "ok") : "idle",
     summary: !sshOk ? "SSH 未就绪" : !modeKnown ? "待确认" : trajActive ? "运行中" : "未运行",
     detail: trajActive
@@ -726,14 +713,17 @@ export function buildStatusCards(input: {
     rows: [
       { label: "状态", value: !modeKnown ? "待确认" : trajActive ? "运行中" : "未运行", tone: trajActive ? "ok" : "idle" },
       { label: "PID", value: armMode?.trajectoryPid ? String(armMode.trajectoryPid) : "—" },
-      { label: "启动", value: preset ? (preset === "gravity-pos-vel-id" ? "专用 JTC + POS_VEL + 只读采样" : gravityId ? "专用 JTC + MIT + 重力辨识" : "JTC + MIT + 重力补偿 + MoveIt 模型") : posVel ? "JTC + POS_VEL + MoveIt" : driveMode === "MIT" ? "JTC + MIT + gravity + MoveIt" : "JTC + MoveIt（驱动模式待核验）" },
+      { label: "启动", value: posVel ? "JTC + POS_VEL + MoveIt" : driveMode === "MIT" ? "JTC + MIT + gravity + MoveIt" : "JTC + MoveIt（驱动模式待核验）" },
       { label: "驱动反馈", value: driveFeedback, tone: driveFeedback === "驱动已就绪" ? "ok" : "warn" },
       { label: "控制器", value: controller, tone: trajControllerActive ? "ok" : trajActive ? "warn" : "idle" },
       { label: "互斥", value: "与 Teleop/VLA 互斥" },
-      gravityId ? { label: "辨识控制器", value: presetIssue || "gravity_identification_controller", tone: presetIssue ? "warn" : "ok" } :
+      ...(input.trajectoryDrive?.identification_action_version === 2 ? [{
+        label: "辨识服务", value: input.trajectoryDrive.identification_locked ? "保护锁定" :
+          input.trajectoryDrive.identification_busy ? "任务执行中" : "可在辨识页管理",
+      }] : []),
       posVel ? { label: "重力补偿", value: "POS_VEL 模式停用", tone: "idle" } : gravityCompensationRow({ rosControl, modeActive: trajActive }),
     ],
-    note: preset ? "预设仅建立保持，请在辨识页单独确认运动。两类任务均无避障规划。" : "由上方模式区选择 MIT / POS_VEL；核验实际驱动后启动，不续跑旧轨迹。",
+    note: "选择 MIT 或 POS_VEL，核验驱动后启动。重力与摩擦力辨识在独立页面预览并确认。",
     warning: trajGravityWarn,
   };
 
@@ -920,7 +910,7 @@ export function buildStatusCards(input: {
 }
 
 export type StatusQuickAction = {
-  id: IdentificationMode | "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop";
+  id: "teleop" | "trajectory" | "vla" | "teaching" | "stop" | "disable-stop";
   label: string;
   disabled?: boolean;
   disabledReason?: string;
@@ -967,10 +957,6 @@ export function buildStatusQuickActions(input: {
       disabled: !gateOk || modeBusy,
       disabledReason: reason || (modeBusy ? "操作进行中" : undefined),
     },
-    ...(["gravity-id", "gravity-pos-vel-id", "friction-id"] as const).map(id => ({
-      id, label: identificationNames[id], disabled: !gateOk || modeBusy,
-      disabledReason: reason || (modeBusy ? "操作进行中" : undefined),
-    })),
     {
       id: "stop",
       label: busy === "arm-stop" || busy === "vla-stop" ? "停止中…" : "停止",

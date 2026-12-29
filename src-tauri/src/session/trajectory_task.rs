@@ -67,116 +67,40 @@ mod tests {
         json!({"op":"trajectory_task_state","command_id":"direct-1","terminal":true,"task_phase":phase,"evidence":evidence})
     }
     #[test]
-    fn sweep_is_confirmed_single_axis_only_and_holds_a_real_trajectory_lease() {
-        let tasks = configured();
-        let now = Instant::now();
-        let submit = |label: &str, value: &Value| tasks.admit(owner(label, 1), value, now);
-        let mut sweep = request();
-        sweep["friction_joint"] = json!("joint2");
-        assert!(submit("page-gravity", &request()).is_err());
-        assert!(submit("page-gravity", &sweep).is_err());
-        sweep["confirmation"] = json!("ARMED");
-        assert!(submit("page-motion", &sweep).is_err());
-        for (field, value) in [("friction_joint",json!("joint7")), ("trajectory_points",json!([])), ("topic",json!("/other"))] {
-            let mut bad = sweep.clone();
-            bad[field] = value;
-            assert!(submit("page-gravity", &bad).is_err());
-        }
-        let admission = submit("page-gravity", &sweep).unwrap();
-        assert!(admission.permit.unwrap()());
-        assert!(tasks.migration("page-gravity").is_err());
-        assert!(submit("page-motion", &request()).is_err());
-        tasks.observe(1, &proof("succeeded", "published"));
-        assert!(tasks.snapshot().is_some());
-        tasks.observe(1, &proof("succeeded", "target_observed"));
-        assert!(tasks.snapshot().is_none());
-    }
-
-    #[test]
-    fn triple_sweep_requires_one_fixed_profile_and_confirmed_start() {
-        for profile in ["triple_both", "triple_negative", "triple_positive",
-                        "triple_negative_offset", "triple_positive_offset"] {
+    fn identification_owns_an_action_lease_and_rejects_legacy_sweep_or_custom_points() {
+        for kind in ["gravity","friction"] {
             let tasks = configured();
-            let submit = |value: &Value| tasks.admit(owner("page-gravity", 1), value, Instant::now());
-            let msg = json!({"op":"trajectory_command","command_id":"direct-1","friction_joint":"joint2",
-                "confirmation":"ARMED","friction_profile":profile,"friction_start_urad":-70000});
-            for key in ["friction_profile", "friction_start_urad", "confirmation", "friction_joint"] {
-                let mut bad = msg.clone();
-                bad.as_object_mut().unwrap().remove(key);
-                assert!(submit(&bad).is_err());
+            let submit = |label: &str, value: &Value| tasks.admit(owner(label, 1), value, Instant::now());
+            let job = super::super::identification::fixture(kind,"id-1");
+            for profile in ["standard","triple_both","wide"] {
+                let old = json!({"op":"trajectory_command","command_id":"old","friction_joint":"joint2",
+                    "confirmation":"ARMED","friction_profile":profile,"friction_start_urad":-10000});
+                for label in ["page-motion","page-gravity"] {
+                    assert!(submit(label, &old).is_err());
+                }
             }
-            for (key, value) in [
-                ("friction_direction", json!("negative")), ("friction_profile", json!("custom")),
-                ("friction_profile", Value::Null), ("friction_start_urad", json!("0")),
-                ("friction_start_urad", json!(0.5)), ("friction_start_urad", json!(9007199254740992_i64)),
-                ("velocities", json!([0.3])), ("trajectory_points", json!([])),
-                ("op", json!("gravity_id_send_goal")), ("friction_joint", json!("joint7")),
-            ] {
-                let mut bad = msg.clone();
-                bad[key] = value;
-                assert!(submit(&bad).is_err(), "{key}");
+            assert!(submit("page-motion", &job).is_err());
+            assert!(submit("page-gravity", &request()).is_err());
+            let start=json!({"op":"identification_server","kind":kind,"operation":"start_server"});
+            assert!(submit("page-motion",&start).is_err());
+            assert!(submit("page-gravity",&start).is_ok());
+            assert!(tasks.snapshot().is_none());
+            for key in ["topic","trajectory_points","joint_mask","friction_direction","range_preview"] {
+                let mut bad=job.clone();
+                bad[key]=json!([]);
+                assert!(submit("page-gravity",&bad).is_err());
             }
-            let mut mixed = msg.clone();
-            mixed["range_confirmation"] = json!("URDF_90");
-            mixed["range_preview"] = json!("-1000000:0");
-            assert!(submit(&mixed).is_err());
-            assert!(tasks.admit(owner("page-motion", 1), &msg, Instant::now()).is_err());
-            assert!(submit(&msg).unwrap().permit.unwrap()());
+            let admission=submit("page-gravity",&job).unwrap();
+            assert!(admission.permit.unwrap()());
+            assert!(tasks.migration("page-gravity").is_err());
+            assert!(submit("page-motion",&request()).is_err());
+            assert!(submit("page-gravity",&job).is_err());
+            tasks.observe(1,&proof("succeeded","target_observed"));
+            assert!(tasks.snapshot().is_some());
+            tasks.observe(1,&json!({"op":"identification_result","command_id":"id-1",
+                "terminal":true,"task_phase":"succeeded","success":true,"bridge_stop_verified":true,"stop_verified":true}));
+            assert!(tasks.snapshot().is_none());
         }
-    }
-
-    #[test]
-    fn directional_sweep_requires_a_complete_preview_and_no_other_trajectory_fields() {
-        let tasks = configured();
-        let submit = |value: &Value| tasks.admit(owner("page-gravity", 1), value, Instant::now());
-        let mut sweep = json!({"op":"trajectory_command","command_id":"direct-1","friction_joint":"joint2",
-            "confirmation":"ARMED","friction_direction":"negative","friction_start_urad":-10000});
-        for field in ["friction_direction", "friction_start_urad", "friction_joint", "confirmation"] {
-            let mut bad = sweep.clone();
-            bad.as_object_mut().unwrap().remove(field);
-            assert!(submit(&bad).is_err());
-        }
-        for (key, value) in [
-            ("friction_direction", json!("other")), ("friction_start_urad", json!("0")),
-            ("friction_start_urad", json!(0.5)), ("friction_start_urad", json!(9007199254740992_i64)),
-            ("friction_start_urad", Value::Null), ("trajectory_points", json!([])),
-        ] {
-            let mut bad = sweep.clone();
-            bad[key] = value;
-            assert!(submit(&bad).is_err());
-        }
-        let mut mixed = sweep.clone();
-        mixed["range_confirmation"] = json!("URDF_90");
-        mixed["range_preview"] = json!("-10000:0");
-        assert!(submit(&mixed).is_err());
-        assert!(tasks.admit(owner("page-motion", 1), &sweep, Instant::now()).is_err());
-        assert!(submit(&sweep).unwrap().permit.unwrap()());
-        tasks.observe(1, &proof("succeeded", "target_observed"));
-        sweep["friction_direction"] = json!("positive");
-        sweep["command_id"] = json!("direct-2");
-        assert!(submit(&sweep).is_ok());
-    }
-
-    #[test]
-    fn identification_wide_sweep_needs_the_page_and_both_confirmations_without_custom_targets() {
-        let tasks = configured();
-        let submit = |label: &str, value: &Value| tasks.admit(owner(label, 1), value, Instant::now());
-        let sweep = json!({"op":"trajectory_command","command_id":"direct-1","friction_joint":"joint2",
-            "confirmation":"ARMED","range_confirmation":"URDF_90","range_preview":"-2983000:-157000"});
-        assert!(submit("page-motion", &sweep).is_err());
-        for field in ["confirmation", "range_preview", "range_confirmation", "friction_joint"] {
-            let mut bad = sweep.clone();
-            bad.as_object_mut().unwrap().remove(field);
-            assert!(submit("page-gravity", &bad).is_err());
-        }
-        let mut custom = sweep.clone();
-        custom["trajectory_points"] = json!([]);
-        assert!(submit("page-gravity", &custom).is_err());
-        assert!(tasks.snapshot().is_none());
-        assert!(submit("page-gravity", &sweep).unwrap().permit.unwrap()());
-        assert!(tasks.migration("page-gravity").is_err());
-        tasks.observe(1, &proof("succeeded", "target_observed"));
-        assert!(tasks.snapshot().is_none());
     }
 
     fn started() -> (Arc<Tasks>, u64, Instant) {

@@ -1,203 +1,277 @@
 #!/usr/bin/env python3
-"""Gravity action lifecycle on an isolated ROS domain, no real actuators."""
+"""Bridge and ROS action peer. Requires a localhost-only test domain."""
+import json
 import os
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
-from pathlib import Path
+import uuid
+from contextlib import contextmanager
+
 import rclpy
-from rclpy.node import Node
 from rclpy.action import ActionServer, CancelResponse, GoalResponse
 from rclpy.callback_groups import ReentrantCallbackGroup
 from rclpy.executors import MultiThreadedExecutor
 from rclpy.qos import qos_profile_sensor_data
-from microros_stm32h723_bridge.action import GravityIdentification
-from microros_stm32h723_bridge.msg import HardwareStatus, JointCommand
+from action_msgs.msg import GoalInfo
+from controller_manager_msgs.msg import ControllerState
+from microros_stm32h723_bridge.action import Identification
+from microros_stm32h723_bridge.srv import IdentificationControl
+from microros_stm32h723_bridge.msg import HardwareStatus, JointCommandMasked, JointCommandV2
 from sensor_msgs.msg import JointState
 from ros_test_websocket import WebSocket, wait_for
-from test_image_topic import send_json
+from test_trajectory_drive_ros import DriveRobot, ARM, GRIPPER
 
 
-class Robot(Node):
+class Robot(DriveRobot):
     def __init__(self):
-        super().__init__('gravity_task_fixture')
-        self.group = ReentrantCallbackGroup()
+        self.freeze = self.finish = self.accept_commands = False
+        self.speed = .1
+        self.stamp = None
+        self.commands = []
         self.entered = threading.Event()
         self.returned = threading.Event()
-        self.finish = False
-        self.freeze = False
-        self.mode = 1
-        self.speed = .1
         self.cancels = 0
-        self.commands = []
-        self.accept_commands = False
-        self.sequence = 0
-        self.command_sub = self.create_subscription(JointCommand, '/gravity260/commands', self.command, qos_profile_sensor_data, callback_group=self.group)
-        self.stamp = self.get_clock().now().to_msg()
-        self.action = ActionServer(self, GravityIdentification, '/StartGravityID',
-            execute_callback=self.execute, goal_callback=self.goal,
-            cancel_callback=self.cancel, callback_group=self.group)
-        self.status = self.create_publisher(HardwareStatus, '/gravity260/status', qos_profile_sensor_data)
-        self.joints = self.create_publisher(JointState, '/gravity260/joints', qos_profile_sensor_data)
-        self.timer = self.create_timer(.02, self.publish, callback_group=self.group)
+        self.delay_goal = .0
+        self.goals = []
+        self.leases = []
+        self.previews = []
+        self.bad_claim = False
+        super().__init__()
+        self.runtime.update(identification_action_version=2, identification_busy=False,
+                            identification_locked=False, gravity_table_version=2, gravity_table_hold=False,
+                            first_mit_ack=True, first_pos_vel_ack=False, prepared=False)
+        self.motor.last_command_sequence = self.sequence = 101
+        self.motor.operation_state = 2
+        self.create_subscription(JointCommandMasked, '/stm32/joint_commands_masked',
+                                 lambda _: None, qos_profile_sensor_data)
+        self.create_subscription(JointCommandV2, '/stm32/joint_commands_v2', lambda _: None, qos_profile_sensor_data)
+        self.create_subscription(GoalInfo, '/identification/lease', self.leases.append, 10)
+        self.actions = []
+        self.group = ReentrantCallbackGroup()
+        for kind in ('gravity', 'friction'):
+            self.actions.append(ActionServer(self, Identification, '/identification/' + kind + '/identify',
+                                execute_callback=self.id_execute, goal_callback=self.id_goal, cancel_callback=self.id_cancel,
+                                callback_group=self.group))
+        for op in ('start_server', 'stop_server', 'get_status', 'preview'):
+            self.create_service(IdentificationControl, '/identification/' + op, self.service_reply,
+                                callback_group=self.group)
 
-    def goal(self, _):
+    def controllers(self, request, response):
+        response = super().controllers(request, response)
+        response.controller.append(ControllerState(name='joint_state_broadcaster', state='active',
+                                   type='joint_state_broadcaster/JointStateBroadcaster'))
+        if self.runtime['drive_mode'] == 'MIT':
+            row = ControllerState(name='gravity_compensation_controller', state='active',
+                                  type='microros_stm32h723_bridge/GravityCompensationController')
+            row.claimed_interfaces = [j + '/effort' for j in ARM]
+            response.controller.append(row)
+        if self.bad_claim:
+            response.controller[0].claimed_interfaces.pop()
+        return response
+
+    def service_reply(self, request, response):
+        response.success = True
+        if request.settings_json:
+            cfg = json.loads(request.settings_json)
+            self.previews.append(cfg)
+            response.state_json = json.dumps(dict(kind=request.kind, preview_id=uuid.uuid4().hex, settings=cfg))
+        else:
+            response.state_json = json.dumps(dict(version=2, gravity='ready', friction='ready'))
+        return response
+
+    def id_goal(self, goal):
+        self.goals.append(goal)
         self.entered.set()
-        time.sleep(.5)  # Exercise cancellation/reservation before acceptance.
+        time.sleep(self.delay_goal)
         return GoalResponse.ACCEPT
 
-    def cancel(self, _):
+    def id_cancel(self, _):
         self.cancels += 1
         return CancelResponse.ACCEPT
 
-    def execute(self, handle):
-        deadline = time.monotonic() + 20
-        while not handle.is_cancel_requested and not self.finish and time.monotonic() < deadline:
-            time.sleep(.02)
-        result = GravityIdentification.Result()
-        result.success = not handle.is_cancel_requested
-        result.message = 'isolated action returned'
+    def id_execute(self, handle):
+        req = handle.request
+        trace = bytes(handle.goal_id.uuid).hex()
+        state = dict(kind=req.kind, command_id=req.command_id, stage='MOVING',
+                     goal_uuid=trace, sequence=0)
+        deadline = time.monotonic() + 12
+        while not self.finish and not handle.is_cancel_requested and time.monotonic() < deadline:
+            state['sequence'] += 1
+            handle.publish_feedback(Identification.Feedback(state_json=json.dumps(state)))
+            time.sleep(.025)
         if handle.is_cancel_requested:
             handle.canceled()
         else:
             handle.succeed()
         self.returned.set()
-        return result
+        report = dict(kind=req.kind, command_id=req.command_id, schema='rebotarm.identification.v2',
+                      stop_verified=True, outcome='succeeded' if self.finish else 'canceled',
+                      source='live', trace_id=trace, trace_complete=True)
+        return Identification.Result(success=self.finish, stop_verified=True, message='test',
+                                     fault_code=0 if self.finish else 1,
+                                     report_json=json.dumps(report))
 
     def command(self, message):
         self.commands.append(message)
         if self.accept_commands:
-            self.mode = message.mode
-            self.sequence = message.sequence
+            super().command(message)
 
     def publish(self):
-        if not self.freeze:
+        if not self.freeze or self.stamp is None:
             self.stamp = self.get_clock().now().to_msg()
-        status = HardwareStatus()
-        status.header.stamp = self.stamp
-        status.mode = self.mode
-        status.last_command_sequence = self.sequence
-        self.status.publish(status)
-        joints = JointState()
-        joints.header.stamp = self.stamp
-        joints.name = ['joint%d' % i for i in range(1, 7)]
-        joints.position = [0.] * 6
-        joints.velocity = [self.speed] * 6
-        joints.effort = [0.] * 6
-        self.joints.publish(joints)
+        joints = JointState(name=ARM+[GRIPPER], position=[0.]*7, velocity=[self.speed]*7, effort=[0.]*7)
+        hardware = HardwareStatus(mode=self.mode, active_joint_mask=127, last_command_sequence=self.sequence)
+        joints.header.stamp = hardware.header.stamp = self.stamp
+        self.joints_pub.publish(joints)
+        self.hardware_pub.publish(hardware)
 
 
-def main(binary):
-    assert os.environ.get('ROS_DOMAIN_ID') == '220', 'Requires isolated domain 220'
-    assert os.environ.get('ROS_LOCALHOST_ONLY') == '1', 'Requires localhost ROS'
+def settings(kind, drive='MIT'):
+    result = dict(drive=drive, profile='standard', max_effort_nm=10, timeout_ms=250)
+    if kind == 'gravity':
+        result.update(pose_count=12, joint_mask=30, speed=.15, settle_s=.3, window_s=.2, relax_j13=False)
+    else:
+        result.update(axis=3)
+    return result
+
+
+def preview(ws, kind='gravity', **overrides):
+    cfg = settings(kind)
+    cfg.update(overrides)
+    return ws.request('identification_server', operation='preview', kind=kind, settings=cfg)
+
+
+def submit(ws, command, token, kind='gravity'):
+    return ws.request('identification_send_goal', kind=kind, command_id=command,
+                      preview_id=token, confirmation='ARMED')
+
+
+def status(ws, command):
+    return ws.request('identification_task_status', command_id=command)
+
+
+@contextmanager
+def fixture(binary, domain):
+    assert os.environ.get('ROS_DOMAIN_ID') == str(domain) and os.environ.get('ROS_LOCALHOST_ONLY') == '1'
+    assert not os.environ.get('ROS_DISCOVERY_SERVER')
     rclpy.init()
     robot = Robot()
-    executor = MultiThreadedExecutor(num_threads=4)
-    executor.add_node(robot)
+    executor = MultiThreadedExecutor(num_threads=6)
+    for node in [robot, *robot.jtcs]:
+        executor.add_node(node)
     thread = threading.Thread(target=executor.spin, daemon=True)
     thread.start()
     with socket.socket() as reserve:
         reserve.bind(('127.0.0.1', 0))
         port = reserve.getsockname()[1]
-    directory = Path(tempfile.mkdtemp(prefix='gravity260-'))
+    process = subprocess.Popen([binary, '--ros-args', '-p', f'port:={port}'])
     clients = []
-    process = None
     try:
-        with (directory / 'bridge.log').open('w') as log:
-            process = subprocess.Popen([binary, '--ros-args', '-p', 'port:=%d' % port,
-                '-p', 'command_topic:=/gravity260/commands', '-p', 'status_topic:=/gravity260/status', '-p', 'joint_state_topic:=/gravity260/joints'],
-                stdout=log, stderr=log)
-            def connect():
-                try:
-                    return WebSocket(port)
-                except OSError:
-                    return None
-            owner = wait_for(connect)
-            observer = WebSocket(port)
-            clients.extend([owner, observer])
-            send_json(observer.socket, {'op': 'hello'})
-            capabilities = observer.receive()
-            assert capabilities['gravity_task_supported'] and capabilities['gravity_table_supported']
-            assert owner.request('gravity_id_send_goal', command_id='old', confirmation='ARMED')['op'] == 'error'
-            assert not robot.entered.is_set()
-            time.sleep(.5)
-            replies = []
-            pending = threading.Thread(target=lambda: replies.append(owner.request(
-                'gravity_id_send_goal', gravity_table_version=2, command_id='first', confirmation='ARMED')))
-            pending.start()
-            assert robot.entered.wait(3)
-            assert observer.request('gravity_id_send_goal', gravity_table_version=2, command_id='conflict', confirmation='ARMED')['op'] == 'error'
-            assert observer.request('gravity_id_heartbeat', command_id='first')['renewed'] is False
-            # Cancel while the ROS goal handle has not yet arrived.
-            assert observer.request('gravity_id_cancel', command_id='first')['accepted'] is True
-            pending.join(5)
-            assert not pending.is_alive() and replies[0]['accepted'], replies
-            assert robot.returned.wait(5)
-            query = lambda: observer.request('gravity_id_task_status', command_id='first')
-            wait_for(lambda: query()['status'] == 'awaiting_stop')
-            assert query()['terminal'] is False
-            robot.freeze = True
-            robot.mode = 0
-            robot.speed = 0.
-            time.sleep(.8)
-            assert query()['terminal'] is False, 'replayed source stamps cannot prove stop'
-            robot.freeze = False
-            final = wait_for(lambda: (lambda v: v if v['terminal'] else None)(query()))
-            assert final['result']['command_id'] == 'first'
-            assert final['result']['task_phase'] == 'canceled'
-            assert observer.request('gravity_id_task_status', command_id='unknown')['known'] is False
-            assert observer.request('gravity_id_send_goal', gravity_table_version=2, command_id='first', confirmation='ARMED')['op'] == 'error'
-            # The owner may stay connected, but read-only queries never renew.
-            robot.returned.clear()
-            robot.mode = 1
-            robot.speed = .1
-            assert owner.request('gravity_id_send_goal', gravity_table_version=2, command_id='lease', confirmation='ARMED')['accepted']
-            deadline = time.monotonic() + 8
-            while not robot.returned.is_set() and time.monotonic() < deadline:
-                observer.request('gravity_id_task_status', command_id='lease')
-                time.sleep(.1)
-            assert robot.returned.is_set(), 'read-only observer incorrectly renewed lease'
-            robot.mode = 0
-            robot.speed = 0.
-            wait_for(lambda: observer.request('gravity_id_task_status', command_id='lease')['terminal'])
-            assert robot.cancels >= 2
-            # DISABLE must not be released by the orchestrator's later HOLD.
-            robot.returned.clear()
-            robot.mode = 1
-            robot.speed = .1
-            assert owner.request('gravity_id_send_goal', gravity_table_version=2, command_id='disable', confirmation='ARMED')['accepted']
-            assert observer.request('joint_command', mode=3)['op'] == 'joint_command_ack'
-            assert robot.returned.wait(5)
-            robot.mode = 0
-            robot.speed = 0.
-            time.sleep(.5)
-            assert observer.request('gravity_id_task_status', command_id='disable')['terminal'] is False
-            robot.accept_commands = True
-            wait_for(lambda: observer.request('gravity_id_task_status', command_id='disable')['terminal'])
-            assert robot.mode == 3 and len(robot.commands) >= 6
-            sequences = [cmd.sequence for cmd in robot.commands]
-            assert len(set(sequences)) == len(sequences), sequences
-            assert all(cmd.mode == 3 and all(value == 0 for field in [cmd.position, cmd.velocity, cmd.kp, cmd.kd, cmd.effort] for value in field) for cmd in robot.commands)
-
-            print('Gravity lifecycle ROS tests passed:', directory)
+        def connect():
+            assert process.poll() is None
+            try:
+                return WebSocket(port)
+            except OSError:
+                return None
+        owner = wait_for(connect)
+        observer = WebSocket(port)
+        clients.extend([owner, observer])
+        assert owner.request('hello')['identification_action_version'] == 2
+        assert observer.request('hello')['identification_action_version'] == 2
+        wait_for(lambda: owner.request('position_motion_observe').get('trajectory_drive', {}).get('ready'))
+        wait_for(lambda: owner.request('controllers_info').get('fresh'))
+        wait_for(lambda: owner.request('identification_server', kind='gravity',
+                                        operation='get_status').get('state', {}).get('version') == 2)
+        yield robot, owner, observer
     finally:
         robot.finish = True
+        robot.arm.shutdown = True
         for client in clients:
             client.socket.close()
-        if process:
-            process.terminate()
-            try:
-                process.wait(5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+        process.terminate()
+        try:
+            process.wait(5)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
         executor.shutdown()
-        robot.destroy_node()
+        for server in robot.actions:
+            server.destroy()
+        for node in [robot, *robot.jtcs]:
+            node.destroy_node()
         rclpy.shutdown()
         thread.join(3)
+
+
+def main(binary):
+    with fixture(binary, 220) as (robot, owner, observer):
+        token = preview(owner)['state']['preview_id']
+        assert submit(observer, 'stolen', token)['op'] == 'error'
+        assert not robot.entered.is_set()
+        robot.delay_goal = .4
+        replies = []
+        pending = threading.Thread(target=lambda: replies.append(submit(owner, 'first', token)))
+        pending.start()
+        assert robot.entered.wait(3)
+        assert submit(observer, 'conflict', token, 'friction')['op'] == 'error'
+        assert observer.request('identification_heartbeat', command_id='first')['renewed'] is False
+        assert observer.request('identification_cancel', command_id='first')['accepted'] is True
+        pending.join(5)
+        assert not pending.is_alive() and replies[0]['accepted'], replies
+        assert robot.returned.wait(5)
+        wait_for(lambda: status(observer, 'first')['status'] == 'awaiting_stop')
+        robot.freeze = True
+        robot.mode = 0
+        robot.speed = 0.
+        time.sleep(.8)
+        assert not status(observer, 'first')['terminal'], 'replayed source stamps cannot prove stop'
+        robot.freeze = False
+        wait_for(lambda: status(observer, 'first')['terminal'])
+        assert status(observer, 'first')['result']['task_phase'] == 'canceled'
+        assert status(observer, 'first')['result']['bridge_stop_verified'] is True
+        assert not status(observer, 'unknown')['known']
+        assert submit(owner, 'reuse', token)['op'] == 'error'
+        robot.delay_goal = 0.
+        robot.returned.clear()
+        robot.mode = 1
+        robot.speed = .1
+        token = preview(owner, 'friction')['state']['preview_id']
+        assert submit(owner, 'lease', token, 'friction')['accepted']
+        wait_for(lambda: robot.leases)
+        assert robot.goals[-1].kind == 'friction'
+        assert observer.request('identification_cancel', command_id='first')['accepted'] is False
+        assert preview(observer)['op'] == 'error'
+        deadline = time.monotonic() + 8
+        while not robot.returned.is_set() and time.monotonic() < deadline:
+            status(observer, 'lease')
+            time.sleep(.1)
+        assert robot.returned.is_set(), 'read-only observer incorrectly renewed lease'
+        robot.mode = 0
+        robot.speed = 0.
+        wait_for(lambda: status(observer, 'lease')['terminal'])
+        assert robot.cancels >= 2
+        robot.returned.clear()
+        robot.mode = 1
+        robot.speed = .1
+        token = preview(owner)['state']['preview_id']
+        assert submit(owner, 'disable', token)['accepted']
+        assert observer.request('joint_command', mode=3)['op'] == 'joint_command_ack'
+        assert robot.returned.wait(5)
+        robot.mode = 0
+        robot.speed = 0.
+        time.sleep(.5)
+        assert not status(observer, 'disable')['terminal']
+        robot.accept_commands = True
+        wait_for(lambda: status(observer, 'disable')['terminal'])
+        assert robot.mode == 3 and len(robot.commands) >= 6
+        sequences = [cmd.sequence for cmd in robot.commands]
+        assert len(set(sequences)) == len(sequences), sequences
+        assert all(cmd.mode == 3 and all(value == 0 for field in [cmd.position, cmd.velocity, cmd.kp,
+                   cmd.kd, cmd.effort] for value in field) for cmd in robot.commands)
+        print('PASS delayed acknowledgement, owner, lease, mutual exclusion, confirmed stop and DISABLE')
 
 
 if __name__ == '__main__':

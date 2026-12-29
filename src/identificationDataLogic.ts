@@ -1,10 +1,11 @@
+import { predictGravity } from "./offlineGravityLogic";
+import { gravityStandardPoses } from "./identificationRangeLogic";
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import type { IdentificationSample, JointFit } from "./identificationFitLogic";
 import { isTripleProfile, type TripleCapture } from "./frictionSweepLogic";
 import { nativeDesktop } from "./nativeWorkspaceLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
-import { trajectoryTerminalEvidence, type BridgeEnvelope } from "./types";
 
 export type IdentificationKind = "gravity" | "friction";
 export type Dataset = {
@@ -90,18 +91,18 @@ export function parseSamples(text: string): IdentificationSample[] {
 }
 
 export function encodeReport(kind: IdentificationKind, data: Dataset, fits: JointFit[]) {
-  return JSON.stringify({
-    schema: "rebotarm.identification.v1", kind, source: data.source, frames: data.samples.length,
-    friction_sweep: sweepMetadata(data.frictionSweep),
-    joints: fits.map((fit, i) => ({
-      name: ARM_JOINT_NAMES[i], count: fit.count, rejected: fit.rejected, span: fit.span,
-      ...(fit.error ? { error: fit.error } : {
-        rmse_nm: fit.rmse,
-        ...(kind === "gravity" ? { scale: fit.slope, bias_nm: fit.intercept }
-          : { coulomb_nm: fit.intercept, viscous_nm_s_rad: fit.slope }),
-      }),
+  const base = {schema:"rebotarm.identification.v2", kind, source:data.source, frames:data.samples.length,
+    applicable:false, diagnostic:true};
+  if (kind === "gravity") {
+    if (!fits[0]?.solution) throw new Error("重力矩阵未通过检查");
+    return JSON.stringify({...base,...fits[0].solution},null,2);
+  }
+  return JSON.stringify({...base,friction_sweep:sweepMetadata(data.frictionSweep),
+    joints:fits.map((fit,i)=>({
+      name:ARM_JOINT_NAMES[i],count:fit.count,rejected:fit.rejected,span:fit.span,
+      ...(fit.error ? {error:fit.error} : {rmse_nm:fit.rmse,coulomb_nm:fit.intercept,viscous_nm_s_rad:fit.slope}),
     })),
-  }, null, 2);
+  },null,2);
 }
 
 export async function saveIdentificationFile(filename: string, content: string): Promise<boolean> {
@@ -122,27 +123,19 @@ export async function saveIdentificationFile(filename: string, content: string):
   return true;
 }
 
-export function sweepOutcome(message: BridgeEnvelope, id: string) {
-  if (!id || message.command_id !== id) return;
-  if (message.op === "trajectory_command_ack" && message.accepted === false && message.evidence === "not_published") return "failed";
-  if (message.op !== "trajectory_task_state" || message.terminal !== true) return;
-  const phase = message.task_phase;
-  if (phase !== "succeeded" && phase !== "canceled" && phase !== "failed") return;
-  const accepted: readonly string[] = trajectoryTerminalEvidence[phase];
-  if (accepted.includes(message.evidence ?? "")) return phase;
-}
-
 // Deterministic, visibly synthetic data for inspecting the estimator offline.
 export function exampleSamples(kind: IdentificationKind): IdentificationSample[] {
   const rows: IdentificationSample[] = [];
   const vector = (f: (axis: number) => number) => ARM_JOINT_NAMES.map((_, j) => f(j));
   if (kind === "gravity") {
-    for (let pose = 0; pose < 10; pose++) {
-      const q = (pose - 4) / 8;
-      const gravity = vector(j => [0, 4, 2, 1, .25, .01][j] * Math.sin(q));
+    const nominal = [-.9062823, -.0040617, .5700505, -.1491717, .1422757, -.0236567, .0792643, .0000007, .0025078, -.0007064];
+    const measured = nominal.slice();
+    measured[5] += .025;
+    for (const [pose,position] of gravityStandardPoses().entries()) {
+      const gravity = predictGravity(position,nominal), torque = predictGravity(position,measured);
       for (let k = 0; k < 20; k++) rows.push({
-        timeS: pose + k / 50, position: vector(() => q), velocity: vector(() => 0), gravity,
-        effort: gravity.map((g, j) => 1.04 * g + .025 * j + .008 * Math.cos(pose * 2 + k / 12)),
+        timeS:pose+k/50, position:[...position], velocity:vector(()=>0), gravity:[...gravity],
+        effort:torque.map((v,j)=>v+.001*Math.cos(pose*2+j+k/12)),
       });
     }
   } else {

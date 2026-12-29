@@ -5,7 +5,7 @@ import type { TrajectoryDriveStatus } from "./types";
  * Never use this value to admit a motion or extend the underlying 500 ms deadline. */
 export function useStableTrajectoryFeedback(actual: TrajectoryDriveStatus | undefined, scope = "") {
   const fresh = actual?.fresh === true;
-  const identity = JSON.stringify([scope, actual?.managed, actual?.drive_mode, actual?.identification, actual?.boot_id,
+  const identity = JSON.stringify([scope, actual?.managed, actual?.drive_mode, actual?.identification_busy, actual?.identification_locked, actual?.boot_id,
     actual?.control_epoch, actual?.source_id, actual?.lease_id]);
   const [verified, setVerified] = useState<string | null>(() => fresh ? identity : null);
   useEffect(() => {

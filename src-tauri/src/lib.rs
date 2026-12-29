@@ -587,10 +587,9 @@ fn arm_mode_preflight_remote_command(
     Ok(Some(format!("bash -lc '{}'", body.replace('\'', "'\\''"))))
 }
 
-fn trajectory_drive_helper(request: trajectory_drive::Request, mode: &str) -> String {
+fn trajectory_drive_helper(request: trajectory_drive::Request) -> String {
     let script = include_str!("trajectory_drive_remote.py").replace('\'', "'\"'\"'");
-    let preset = trajectory_drive::identification(mode);
-    format!("trajectory_drive_manage() {{ arm_session_timeout 45 python3 -c '{script}' \"$1\" --drive {} --mask \"$arm_drive_mask\" --speed {} --identification {preset}; }};\n", request.mode.name(), request.speed_limit)
+    format!("trajectory_drive_manage() {{ arm_session_timeout 45 python3 -c '{script}' \"$1\" --drive {} --mask \"$arm_drive_mask\" --speed {}; }};\n", request.mode.name(), request.speed_limit)
 }
 
 // One HardwareStatus probe (5s), the managed helper (45s), and ROS setup.
@@ -603,7 +602,7 @@ fn arm_mode_preflight_remote_command_with_drive(profile: &ConnectionProfile, mod
     request.validate(mode, true)?;
     let setup = arm_mode_setup(profile)?;
     let lifecycle = include_str!("arm_mode_lifecycle.sh");
-    let helper = trajectory_drive_helper(request, mode);
+    let helper = trajectory_drive_helper(request);
     let transport = include_str!("trajectory_transport.sh");
     let body = format!("{transport}\n{setup}{lifecycle}\n{helper}\narm_trajectory_gripper trajectory || exit 1; arm_drive_mask=63; [[ \"$arm_gripper\" != true ]] || arm_drive_mask=127; trajectory_drive_manage preflight");
     Ok(Some(format!("timeout --kill-after=2 {TRAJECTORY_PREFLIGHT_REMOTE_SECONDS} bash -lc '{}'", body.replace('\'', "'\\''"))))
@@ -616,9 +615,6 @@ fn arm_mode_remote_command(profile: &ConnectionProfile, mode: &str) -> Result<St
 fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, drive: Option<trajectory_drive::Request>) -> Result<String, String> {
     if let Some(request) = drive {
         request.validate(mode, true)?;
-        if trajectory_drive::identification(mode) != "none" && profile.joint_state_topic != "/stm32/joint_states" {
-            return Err("受管辨识需要 /stm32/joint_states 原始反馈".into());
-        }
         if profile.command_topic != "/stm32/joint_commands" || profile.status_topic != "/stm32/status" {
             return Err("受管轨迹切换需要 /stm32 默认命令与硬件反馈 Topic".into());
         }
@@ -666,23 +662,11 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
            \"${{tpid:-0}}\" \"${{jpid:-0}}\" \"${{rpid:-0}}\" \"$towns\" \"$jowns\" \"$halive\" \"${{hpid:-0}}\""
     );
 
-    let drive_helpers = drive.map(|r| trajectory_drive_helper(r, mode)).unwrap_or_default();
+    let drive_helpers = drive.map(trajectory_drive_helper).unwrap_or_default();
     let body = match mode {
-        "trajectory" | "gravity-id" | "gravity-pos-vel-id" | "friction-id" if drive.is_some() => {
-            let preset = trajectory_drive::identification(mode);
-            let launch_option = if preset == "none" { String::new() } else { format!(" --identification={preset}") };
-            let handoff = if preset == "none" {
-                format!("arm_switch_resident \"$route\" {} {} || exit 1;", drive.unwrap().mode.name(), drive.unwrap().speed_limit)
-            } else {
-                "echo '辨识模式要求完整重建，拒绝复用' >&2; exit 1;".to_owned()
-            };
-            // The existing direct friction route also reads the validated joint
-            // model and limits from move_group. Only dedicated gravity is standalone.
-            let planner = if !matches!(preset, "gravity" | "gravity_pos_vel") {
-                "arm_progress planner \"启动 MoveIt 并核验规划服务\"; arm_start_planner || exit 1;"
-            } else {
-                "arm_progress verify \"核验辨识控制器与当前位置保持\";"
-            };
+        "trajectory" if drive.is_some() => {
+            let handoff = format!("arm_switch_resident \"$route\" {} {} || exit 1;", drive.unwrap().mode.name(), drive.unwrap().speed_limit);
+            let planner = "arm_progress planner \"启动 MoveIt 并核验规划服务\"; arm_start_planner || exit 1;";
             let request = drive.unwrap();
             let trajectory_profile = if request.mode == trajectory_drive::Mode::MIT { "trajectory_mit" } else { "trajectory_pos_vel" };
             let transport = include_str!("trajectory_transport.sh");
@@ -699,7 +683,7 @@ fn arm_mode_remote_command_with_drive(profile: &ConnectionProfile, mode: &str, d
                  moveit_manage stop || exit 1; \
                  arm_progress startup \"启动受管 Trajectory {drive_name}\"; \
                  arm_rotate_log \"$HOME/.cache/robot-console/arm-trajectory.log\" || exit 1; \
-                 arm_trajectory_supervisor --profile={trajectory_profile}{launch_option} --pos-vel-speed={speed} --support-confirmed=true --gripper=\"$arm_gripper\" --clean=false \
+                 arm_trajectory_supervisor --profile={trajectory_profile} --pos-vel-speed={speed} --support-confirmed=true --gripper=\"$arm_gripper\" --clean=false \
                    >\"$HOME/.cache/robot-console/arm-trajectory.log\" 2>&1 </dev/null 9>&- & pid=$!; \
                  printf \"%s\\n\" \"$pid\" >\"$traj_pid_file\"; \
                  wait_arm_ready \"$pid\" \"$HOME/.cache/robot-console/arm-trajectory.log\" \"Controller self-check passed:\" managed || exit $?; \
@@ -1781,48 +1765,15 @@ mod tests {
     }
 
     #[test]
-    fn pos_vel_gravity_uses_its_own_cold_profile_and_never_reuses_a_manager() {
-        let request = trajectory_drive::Request { mode: trajectory_drive::Mode::PosVel, speed_limit: 0.2 };
-        let mode = "gravity-pos-vel-id";
-        assert!(request.validate(mode, false).is_err());
-        assert!(arm_mode_remote_command_with_drive(&profile(""), mode, None).is_err());
-        assert!(arm_mode_remote_command_with_drive(&profile(""), mode, Some(trajectory_drive::Request {
-            mode: trajectory_drive::Mode::MIT, ..request
-        })).is_err());
-        let command = arm_mode_remote_command_with_drive(&profile(""), mode, Some(request)).unwrap();
-        assert!(command.contains("arm_trajectory_supervisor --profile=trajectory_pos_vel --identification=gravity_pos_vel "));
-        assert!(command.contains("--identification gravity_pos_vel;"));
-        assert!(command.contains("辨识模式要求完整重建"));
-        assert!(!command.contains("arm_start_planner || exit 1;"));
-        assert!(command.contains("trajectory_drive_manage ready ||"));
-    }
-    #[test]
-    fn identification_modes_require_cold_mit_and_friction_needs_the_moveit_model() {
-        for (mode, id) in [("gravity-id","gravity"), ("friction-id","friction")] {
-            let request = trajectory_drive::Request { mode: trajectory_drive::Mode::MIT, speed_limit: 0.2 };
-            let command = arm_mode_remote_command_with_drive(&profile(""), mode, Some(request)).unwrap();
-            assert!(command.contains(&format!("arm_trajectory_supervisor --profile=trajectory_mit --identification={id} ")));
-            assert!(command.contains(&format!("--identification {id};")));
-            assert!(command.find("trajectory_drive_manage prepare ||").unwrap() < command.find("arm_clean_environment disable ||").unwrap());
-            assert!(command.contains("trajectory_drive_manage ready ||"));
-            assert!(!command.contains("else arm_switch_resident"));
-            assert_eq!(command.contains("arm_start_planner ||"), id == "friction");
-            if id == "friction" {
-                let planner = command.find("arm_start_planner ||").unwrap();
-                assert!(planner > command.find(r#"wait_arm_ready "$pid""#).unwrap());
-                assert!(planner < command.find("trajectory_drive_manage ready ||").unwrap());
-            }
-            assert!(session::controller_journal::Job::new(session::controller_journal::new_arm_id().unwrap(), command.clone()).is_ok());
-            let check = format!("bash() {{ command bash -n -c \"$2\"; }}\n{command}");
-            let result = std::process::Command::new("bash").args(["-c", &check]).output().unwrap();
-            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+    fn identification_is_never_a_drive_profile() {
+        for mode in ["gravity-id", "gravity-pos-vel-id", "friction-id"] {
             assert!(arm_mode_remote_command_with_drive(&profile(""), mode, None).is_err());
-            assert!(arm_mode_remote_command_with_drive(&profile(""), mode, Some(trajectory_drive::Request {
-                mode: trajectory_drive::Mode::PosVel, ..request
-            })).is_err());
-            let mut other = profile("");
-            other.joint_state_topic = "/joint_states".into();
-            assert!(arm_mode_remote_command_with_drive(&other, mode, Some(request)).is_err());
+            for drive in [trajectory_drive::Mode::MIT, trajectory_drive::Mode::PosVel] {
+                let request = trajectory_drive::Request { mode: drive, speed_limit: 0.2 };
+                assert!(request.validate(mode, true).is_err());
+                assert!(arm_mode_remote_command_with_drive(&profile(""), mode, Some(request)).is_err());
+                assert!(arm_mode_preflight_remote_command_with_drive(&profile(""), mode, Some(request)).is_err());
+            }
         }
     }
 

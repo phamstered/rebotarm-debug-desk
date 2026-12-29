@@ -1,5 +1,5 @@
-/** The firmware never sees a free-form speed list. These fixed profiles mirror
- * friction_sweep.hpp for preview and offline analysis only. */
+/** Historical schedules for reprocessing imported rebotarm.samples.v1 data.
+ * Live sweeps use the preview and segment speeds from the friction server. */
 const profiles = [
   "triple_both", "triple_negative", "triple_positive", "triple_negative_offset", "triple_positive_offset",
 ] as const;

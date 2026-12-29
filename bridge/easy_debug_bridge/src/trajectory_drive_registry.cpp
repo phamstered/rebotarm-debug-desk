@@ -33,9 +33,10 @@ TrajectoryDriveRuntime parse_runtime(const std::string &json) {
   const auto mode = tree.get<std::string>("drive_mode");
   if (mode != "MIT" && mode != "POS_VEL") throw std::runtime_error("未知轨迹驱动模式");
   r.mode = mode == "MIT" ? motor_v2::mit : motor_v2::pos_vel;
-  if ((r.identification == "gravity" || r.identification == "gravity_pos_vel") &&
-      tree.get<std::string>("gravity_profiles_version", "") == "1") {
-    r.gravity_profiles = tree.get<std::string>("launch_drive_mode") == mode && !boolean("prepared") &&
+  if (tree.get<std::string>("identification_action_version", "") == "2") {
+    r.identification_busy = boolean("identification_busy");
+    r.identification_locked = boolean("identification_locked");
+    r.identification_actions = !boolean("prepared") &&
         boolean("first_mit_ack") == (mode == "MIT") && boolean("first_pos_vel_ack") == (mode == "POS_VEL");
   }
   if (tree.get<std::string>("gravity_table_version", "") == "2") {
@@ -161,7 +162,6 @@ std::string TrajectoryDriveRegistry::Snapshot::identity() const {
   std::ostringstream out;
   out << std::setprecision(17) << r.managed << ':' << unsigned(r.mode) << ':' << r.mask << ':'
       << r.boot << ':' << r.epoch << ':' << r.source << ':' << r.lease << ':' << r.speed;
-  if (r.identification != "none") out << ':' << r.identification;
   return out.str();
 }
 std::string TrajectoryDriveRegistry::Snapshot::json() const {
@@ -172,14 +172,14 @@ std::string TrajectoryDriveRegistry::Snapshot::json() const {
       << "{\"discovered\":" << drive.discovered << ",\"fresh\":" << drive.fresh(at)
       << ",\"managed\":" << (drive.have && r.managed) << ",\"ready\":" << reason.empty()
       << ",\"message\":" << position_json_quote(reason)
-      << ",\"identification\":" << position_json_quote(drive.have ? r.identification : "none")
+      << ",\"identification_action_version\":" << (drive.have && r.identification_actions ? 2 : 0)
+      << ",\"identification_busy\":" << (drive.have && r.identification_busy)
+      << ",\"identification_locked\":" << (drive.have && r.identification_locked)
       << ",\"drive_mode\":" << position_json_quote(drive.have ? (r.mode == motor_v2::mit ? "MIT" : "POS_VEL") : "unknown")
       << ",\"active\":" << (drive.have && r.active) << ",\"motion_inhibited\":" << (drive.have && r.inhibited)
       << ",\"hold_for_switch\":" << (drive.have && r.switch_hold)
       << ",\"gravity_table_version\":" << (drive.have && r.gravity_table ? 2 : 0)
       << ",\"gravity_table_hold\":" << (drive.have && r.gravity_table_hold);
-  if (drive.have && !r.gravity_identity().empty())
-    out << ",\"gravity_drive_identity\":" << position_json_quote(r.gravity_identity());
   if (drive.have) out << ",\"joint_mask\":" << r.mask << ",\"motor_speed_limit\":" << r.speed
       << ",\"boot_id\":\"" << r.boot << "\",\"control_epoch\":" << r.epoch
       << ",\"source_id\":\"" << r.source << "\",\"lease_id\":" << r.lease

@@ -3,7 +3,6 @@
 import json
 import math
 import os
-from pathlib import Path
 import signal
 import socket
 import subprocess
@@ -13,7 +12,6 @@ import threading
 import time
 import uuid
 
-from ament_index_python.packages import get_package_prefix
 import rclpy
 from rclpy.action import ActionClient
 from builtin_interfaces.msg import Duration
@@ -533,65 +531,17 @@ def main(binary):
             assert robot.disables > 0
             robot.configure_mode('MIT')
             ready('MIT')
-            # Use the real Jetson generator, never a WebView-supplied path.
-            stack = 'microros_stm32h723_bridge'
-            installed = (Path(get_package_prefix(stack)) / 'include' / stack / 'friction_sweep.hpp').is_file()
-            capability = ws.request('hello').get('friction_sweep_supported')
-            assert capability is installed, (capability, installed)
-            if installed:
-                def sweep(**changes):
-                    args = dict(command_id=str(uuid.uuid4()), confirmation='ARMED', friction_joint='joint2',
-                                result_protocol='jtc_action_v1')
-                    args.update(changes)
-                    return ws.request('trajectory_command', **args)
-
-                total = len(robot.trajectories)
-                for invalid in [dict(confirmation=''), dict(friction_joint='joint7'), dict(trajectory_points=[])]:
-                    assert sweep(**invalid)['evidence'] == 'not_published'
-                robot.configure_mode('POS_VEL')
-                ready('POS_VEL')
-                assert sweep()['evidence'] == 'not_published'
+            # Legacy friction actions can never bypass the identification manager.
+            total = len(robot.trajectories)
+            for mode in ('POS_VEL', 'MIT'):
+                robot.configure_mode(mode)
+                ready(mode)
+                for extra in [{}, dict(friction_profile='triple_both', friction_start_urad=0),
+                              dict(trajectory_points=[]), dict(speeds=[.08, .20])]:
+                    reply = ws.request('trajectory_command', command_id=str(uuid.uuid4()), confirmation='ARMED',
+                                       friction_joint='joint2', result_protocol='jtc_action_v1', **extra)
+                    assert reply['evidence'] == 'not_published', reply
                 assert len(robot.trajectories) == total
-                robot.configure_mode('MIT')
-                ready('MIT')
-                reply = sweep()
-                assert reply['accepted'], reply
-                command = reply['command_id']
-                wait_for(lambda: len(robot.trajectories) == total + 1)
-                path = robot.trajectories[-1]
-                assert list(path.joint_names) == ARM and len(path.points) == 25
-                assert {p.velocities[1] for p in path.points} == {0., .08, -.08, .16, -.16}
-                assert all(p.positions[k] == robot.positions[ARM[k]]
-                           for p in path.points for k in (0, 2, 3, 4, 5))
-                holds = robot.holds
-                disables = robot.disables
-                assert ws.request('trajectory_cancel', command_id=command)['accepted']
-                assert wait_for(finished)['result']['evidence'] == 'jtc_canceled'
-                assert robot.holds == holds and robot.disables == disables
-                assert not robot.runtime['hold_for_switch']
-                print('PASS friction sweep admission, 25-point MIT action and verified cancellation', flush=True)
-                ready('MIT')
-                start = round(robot.positions['joint2'] * 1e6)
-                triple = dict(friction_profile='triple_both', friction_start_urad=start)
-                for extra in [dict(friction_start_urad=start + 4000), dict(friction_direction='negative'),
-                              dict(friction_profile='triple_positive'), dict(speeds=[0.08, 0.2])]:
-                    assert sweep(**{**triple, **extra})['evidence'] == 'not_published'
-                if ws.request('hello').get('friction_triple_supported'):
-                    reply = sweep(**triple)
-                    assert reply.get('accepted'), reply
-                    command = reply['command_id']
-                    wait_for(lambda: len(robot.trajectories) == total + 2)
-                    path = robot.trajectories[-1]
-                    assert len(path.points) == 33
-                    assert {p.velocities[1] for p in path.points} == {0., .08, -.08, .14, -.14, .20, -.20}
-                    assert ws.request('trajectory_cancel', command_id=command)['accepted']
-                    assert wait_for(finished)['result']['evidence'] == 'jtc_canceled'
-                    assert robot.holds == holds and robot.disables == disables
-                    print('PASS three-speed friction action and verified cancellation', flush=True)
-                    ready('MIT')
-                else:
-                    assert sweep(**triple)['evidence'] == 'not_published'
-                    assert len(robot.trajectories) == total + 1
             # A second client owns a stationary goal on the same mock server.
             # Delay the Bridge's goal response until after its user cancel ACK.
             # A broadcast cancellation would incorrectly cancel both goals.

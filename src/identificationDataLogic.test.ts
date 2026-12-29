@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
-  encodeReport, encodeSamples, exampleSamples, MAX_BYTES, MAX_WIDE_SAMPLES, parseSampleFile, parseSamples, readArmSample, sweepOutcome,
+  encodeReport, encodeSamples, exampleSamples, MAX_BYTES, MAX_WIDE_SAMPLES, parseSampleFile, parseSamples, readArmSample,
 } from "./identificationDataLogic";
 import { fitIdentification } from "./identificationFitLogic";
 import { ARM_JOINT_NAMES } from "./positionLogic";
@@ -41,15 +41,18 @@ describe("identification data exchange", () => {
       const samples = parseSamples(encodeSamples(exampleSamples(kind)));
       const fits = fitIdentification(kind, samples);
       const report = JSON.parse(encodeReport(kind, { source: "import", label: "file", samples }, fits));
-      expect(report).toMatchObject({ schema: "rebotarm.identification.v1", kind, source: "import" });
-      expect(report.joints.map((j: { name: string }) => j.name)).toEqual(ARM_JOINT_NAMES);
+      expect(report).toMatchObject({schema:"rebotarm.identification.v2",kind,source:"import",diagnostic:true,applicable:false});
       if (kind === "friction") {
-        expect(report.joints[1].coulomb_nm).toBeCloseTo(.072, 3);
-        expect(report.joints[1].viscous_nm_s_rad).toBeCloseTo(.18, 3);
+        expect(report.joints.map((j:{name:string})=>j.name)).toEqual(ARM_JOINT_NAMES);
+        expect(report.joints[1].coulomb_nm).toBeCloseTo(.072,3);
+        expect(report.joints[1].viscous_nm_s_rad).toBeCloseTo(.18,3);
       } else {
-        expect(report.joints[1].scale).toBeCloseTo(1.04, 2);
-        expect(report.joints[0].error).toContain("跨度");
-        expect(report.joints[0].scale).toBeUndefined();
+        expect(report.beta).toHaveLength(10);
+        expect(report.rank).toBe(10);
+        expect(report.pose_count).toBe(12);
+        expect(report.beta[5]).toBeCloseTo(-.0236567+.025,3);
+        expect(report.validation_error).toBeLessThan(report.baseline_error);
+        expect(report.joints).toBeUndefined();
       }
     }
   });
@@ -74,27 +77,5 @@ describe("identification data exchange", () => {
       expect(() => parseSamples(JSON.stringify({ schema: "rebotarm.samples.v1", joints: ARM_JOINT_NAMES, samples: bad }))).toThrow();
     }
     expect(() => parseSamples(encodeSamples([a]).replace("joint1", "joint7"))).toThrow();
-  });
-  it.each([
-    ["succeeded", "jtc_succeeded"], ["canceled", "jtc_canceled"], ["failed", "jtc_aborted"],
-    ["failed", "not_published"], ["canceled", "output_disabled"],
-  ])("requires both %s and %s on the matching terminal", (task_phase, evidence) => {
-    const result = { op: "trajectory_task_state", terminal: true, command_id: "s", task_phase, evidence };
-    expect(sweepOutcome(result, "s")).toBe(task_phase);
-    for (const other of ["succeeded", "failed", "canceled"].filter(phase => phase !== task_phase)) {
-      expect(sweepOutcome({ ...result, task_phase: other }, "s")).toBeUndefined();
-    }
-    expect(sweepOutcome(result, "different")).toBeUndefined();
-    expect(sweepOutcome({ ...result, terminal: false }, "s")).toBeUndefined();
-    expect(sweepOutcome({ ...result, op: "trajectory_command_ack", accepted: true }, "s")).toBeUndefined();
-  });
-  it("requires a terminal paired with its exact proof and identifier", () => {
-    const done = { op: "trajectory_task_state", terminal: true, command_id: "s", task_phase: "succeeded", evidence: "target_observed" };
-    expect(sweepOutcome(done, "s")).toBe("succeeded");
-    expect(sweepOutcome(done, "old")).toBeUndefined();
-    for (const extra of [{ terminal: false }, { evidence: "published" }, { task_phase: "canceled" }, { op: "trajectory_cancel_ack" }]) {
-      expect(sweepOutcome({ ...done, ...extra }, "s")).toBeUndefined();
-    }
-    expect(sweepOutcome({ ...done, task_phase: "canceled", evidence: "hold_observed" }, "s")).toBe("canceled");
   });
 });
