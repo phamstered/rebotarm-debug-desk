@@ -1,3 +1,5 @@
+import type { StartCheck, WindowStability } from "./types";
+import { previewLimit, startIssue, stillSpeed, validStartCheck } from "./identificationStartLogic";
 import {
   armLimits,
   buildWideRange,
@@ -95,6 +97,9 @@ export type DriveSession = {
   lease_id: number;
 };
 export type Plan = {
+  start_check?: StartCheck;
+  start_tolerance_rad?: number;
+  start_quiet_ms?: number;
   session: DriveSession;
   preview_id: string;
   drive: Drive;
@@ -141,6 +146,10 @@ export const stages = {
   LOCKED: "保护锁定",
   IDLE: "待命",
   PREVIEW: "预览就绪",
+  PREVIEWING: "生成预览",
+  CHECK_START: "核验执行起点",
+  WAIT_START: "预览保留 · 等待静稳",
+  CONFIRMED: "已确认 · 待启动",
   SUBMITTING: "等待受理",
   UNCERTAIN: "待核验",
   STOPPING: "停止中",
@@ -194,7 +203,9 @@ export type ReportBase = {
   min_live_mm: number;
   preview: Plan;
 };
+export type WindowReview = { pose: number; count: number; stability: WindowStability };
 export type GravityWindow = {
+  stability?: WindowStability;
   pose: number;
   count: number;
   position: number[];
@@ -255,6 +266,7 @@ export type FrictionReport = ReportBase & {
 };
 export type Report = GravityReport | FrictionReport;
 export type ServerState = {
+  start_check?: StartCheck;
   version: 2;
   owner: "" | Kind;
   command_id: string;
@@ -271,6 +283,7 @@ export type Terminal = {
   stage: "SUCCEEDED" | "FAILED" | "CANCELED" | "LOCKED";
   message: string;
   reviewPoses?: number[];
+  windowReviews?: WindowReview[];
   history?: boolean;
   traceId?: string;
   incomplete?: boolean;
@@ -362,7 +375,7 @@ export function sameSession(a: DriveSession, b: DriveSession) {
 }
 export const errorText = (reason: unknown) => (reason instanceof Error ? reason.message : String(reason));
 export const matchesStart = (q?: number[], origin?: number[]) =>
-  !!q && !!origin && vector(q) && vector(origin) && q.every((v, j) => Math.abs(v - origin[j]) <= 0.003);
+  !!q && !!origin && vector(q) && vector(origin) && !startIssue(q, origin);
 
 export function driveKey(d?: TrajectoryDriveStatus) {
   return JSON.stringify([
@@ -472,6 +485,7 @@ export function readServer(reply: BridgeEnvelope, kind: Kind, operation: string)
     typeof reply.bridge_busy !== "boolean" ||
     !object(s) ||
     s.version !== 2 ||
+    (s.start_check !== undefined && !validStartCheck(s.start_check)) ||
     !["gravity", "friction"].every((k) => ["off", "ready", "stopping"].includes(String(s[k]))) ||
     !["", "gravity", "friction"].includes(String(s.owner)) ||
     typeof s.command_id !== "string" ||
@@ -517,6 +531,13 @@ export function readPlan(value: unknown, kind: Kind, expected: IdentificationSet
   if (
     !object(value) ||
     !token(value.preview_id) ||
+    ((value.start_check !== undefined ||
+      value.start_quiet_ms !== undefined ||
+      value.start_tolerance_rad !== undefined) &&
+      (!validStartCheck(value.start_check) ||
+        !!value.start_check.invalidated ||
+        value.start_quiet_ms !== 300 ||
+        value.start_tolerance_rad !== previewLimit)) ||
     value.kind !== kind ||
     value.drive !== expected.drive ||
     !validGravitySource(value, kind) ||
@@ -717,6 +738,30 @@ function reportConsistent(r: Report): boolean {
   );
 }
 
+function validStability(x: unknown): x is WindowStability {
+  if (
+    !object(x) ||
+    ![x.position_span_rad, x.velocity_peak_rad_s, x.velocity_rms_rad_s, x.effort_std_nm, x.effort_span_nm].every(
+      (a) => vector(a) && a.every((v) => v >= 0),
+    ) ||
+    !vector(x.effort_slope_nm_s) ||
+    !vector(x.effort_half_delta_nm)
+  )
+    return false;
+  const m = x as WindowStability;
+  return m.velocity_peak_rad_s.every(
+    (peak, j) =>
+      peak <= stillSpeed &&
+      m.velocity_rms_rad_s[j] <= peak + 1e-9 &&
+      m.effort_std_nm[j] <= m.effort_span_nm[j] / 2 + 1e-9 &&
+      Math.abs(m.effort_half_delta_nm[j]) <= m.effort_span_nm[j] + 1e-9,
+  );
+}
+
+function validReview(x: unknown, index: number): x is WindowReview {
+  return object(x) && x.pose === index + 1 && integer(x.count, 5) && validStability(x.stability);
+}
+
 export function readReport(value: unknown, kind: Kind, id: string, expected?: Plan): Report {
   const bad = new Error("报告缺少原始记录、验证结果或与预览不符，禁止用于补偿。");
   if (
@@ -748,6 +793,7 @@ export function readReport(value: unknown, kind: Kind, id: string, expected?: Pl
     expected &&
     (!sameSession(p.session, expected.session) ||
       p.motor_speed_limit !== expected.motor_speed_limit ||
+      p.start_tolerance_rad !== expected.start_tolerance_rad ||
       p.gravity_source !== expected.gravity_source ||
       JSON.stringify(p.gravity_beta) !== JSON.stringify(expected.gravity_beta))
   )
@@ -773,6 +819,7 @@ export function readReport(value: unknown, kind: Kind, id: string, expected?: Pl
         (w, i) =>
           object(w) &&
           w.pose === i + 1 &&
+          ((!p.start_check && w.stability === undefined) || validStability(w.stability)) &&
           integer(w.count, 5) &&
           vector(w.position) &&
           vector(w.measured_effort_nm) &&
@@ -839,6 +886,19 @@ export function readTerminal(row: Record<string, unknown>, kind: Kind, id: strin
   if (object(row.report) && token(row.report.trace_id)) {
     out.traceId = row.report.trace_id;
     out.incomplete = row.report.trace_complete !== true;
+    // Completed windows before an abort remain diagnostic only.
+    const windows = row.report.windows;
+    if (
+      !row.success &&
+      kind === "gravity" &&
+      row.report.command_id === id &&
+      row.report.kind === kind &&
+      Array.isArray(windows) &&
+      windows.length > 0 &&
+      windows.length <= 24 &&
+      windows.every(validReview)
+    )
+      out.windowReviews = windows;
     if (Array.isArray(row.report.review_poses) && row.report.review_poses.every((i) => integer(i, 1, 24)))
       out.reviewPoses = row.report.review_poses;
   }

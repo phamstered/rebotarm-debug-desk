@@ -84,8 +84,13 @@ export function environment(mode: Drive = "MIT") {
   };
 }
 
+export function startCheck() {
+  return { ready: true, revision: 0, reason: "ready" as const, quiet_ms: 300, axis: 0, value: 0, invalidated: "" };
+}
+
 export function server(drive: Drive = "MIT"): ServerState {
   return {
+    start_check: startCheck(),
     version: 2,
     gravity: "ready",
     friction: "ready",
@@ -130,10 +135,15 @@ export function examplePlan(settings: IdentificationSettings = defaults("gravity
     },
     kind: gravity ? "gravity" : "friction",
     ...(gravity && settings.drive === "POS_VEL" ? { motor_speed_limit: 0.2 } : {}),
-    ...(gravity && settings.sampling_policy === "measured_j123" ? { tolerance_by_joint_rad: [0.055, 0.04, 0.065, 0.03, 0.03, 0.03] } : {}),
+    ...(gravity && settings.sampling_policy === "measured_j123"
+      ? { tolerance_by_joint_rad: [0.055, 0.04, 0.065, 0.03, 0.03, 0.03] }
+      : {}),
     settings,
     model_id: modelId,
     gravity_source: settings.drive === "MIT" ? "urdf" : "none",
+    start_check: startCheck(),
+    start_quiet_ms: 300,
+    start_tolerance_rad: 0.03,
     preview_id: "c".repeat(32),
     drive: settings.drive,
     pose_count: count,
@@ -235,6 +245,15 @@ export function terminal(command_id: string, plan = examplePlan()): BridgeEnvelo
           windows: plan.segments.map((x, i) => ({
             pose: x.index,
             count: 125,
+            stability: {
+              position_span_rad: Array(6).fill(0.001),
+              velocity_peak_rad_s: Array(6).fill(0.012),
+              velocity_rms_rad_s: Array(6).fill(0.007),
+              effort_std_nm: [0.01, 0.023, 0.012, 0.014, 0.013, 0.007],
+              effort_span_nm: Array(6).fill(0.1),
+              effort_slope_nm_s: [0.04, -0.01, 0.03, 0, -0.02, -0.04],
+              effort_half_delta_nm: Array(6).fill(0.01),
+            },
             position: !i && s.relax_j13 ? [0.414474, x.target[1], -0.299649, ...x.target.slice(3)] : x.target,
             first_ns: String(i * 3000000000 + 1),
             last_ns: String(i * 3000000000 + 2000000001),

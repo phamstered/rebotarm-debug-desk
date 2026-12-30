@@ -15,6 +15,25 @@ template<class F> void rejects(F operation) {
 }
 
 void identification_tasks() {
+  const auto start=json(R"({"start_tolerance_rad":0.03,"start_quiet_ms":300,"start_check":{
+    "ready":false,"reason":"speed","axis":6,"value":0.021978,"quiet_ms":0,"revision":4,"invalidated":""}})");
+  id_wire::verify_preview_start(start);
+  for (auto key:{"start_check","start_tolerance_rad","start_quiet_ms"}) {
+    auto missing=start;missing.erase(key);rejects([&]{id_wire::verify_preview_start(missing);});
+  }
+  for (auto key:{"axis","ready","value","quiet_ms","revision","reason","invalidated"}) {
+    auto missing=start;missing.get_child("start_check").erase(key);
+    rejects([&]{id_wire::verify_preview_start(missing);});
+  }
+  auto invalid=start;invalid.put("start_tolerance_rad",.031);
+  rejects([&]{id_wire::verify_preview_start(invalid);});
+  invalid=start;invalid.put("start_check.ready",true);
+  rejects([&]{id_wire::verify_preview_start(invalid);});
+  invalid=start;invalid.put("start_check.invalidated","lost");
+  rejects([&]{id_wire::verify_preview_start(invalid);});
+  invalid=start;invalid.put("start_check.axis",0);invalid.put("start_check.reason","history");
+  invalid.put("start_check.quiet_ms",300);invalid.put("start_check.value",300.);
+  id_wire::verify_preview_start(invalid);
   const auto trace=id_wire::trace_id({0,10,255});
   assert(trace=="000aff00000000000000000000000000");
   auto report=id_wire::object(R"({"kind":"gravity","command_id":"id","outcome":"canceled","stop_verified":true})");

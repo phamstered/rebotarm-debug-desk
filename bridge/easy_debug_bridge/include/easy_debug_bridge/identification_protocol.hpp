@@ -130,6 +130,30 @@ inline std::string control(const Tree &req) {
   return "";
 }
 
+// A mixed installation may query status or stop, but never cache an old
+// preview token. A quiet check in progress still permits read-only preview.
+inline void verify_preview_start(const Tree &state) {
+  const auto check=state.get_child_optional("start_check");
+  if (state.count("start_check")!=1 || !check || state.count("start_tolerance_rad")!=1 ||
+      state.count("start_quiet_ms")!=1 || state.get<double>("start_tolerance_rad",0.)!=.030 ||
+      state.get<int>("start_quiet_ms",0)!=300)
+    throw std::runtime_error("预览缺少连续静稳检查，请更新配套控制栈");
+  fields(*check,{"ready","reason","axis","quiet_ms","value","revision","invalidated"});
+  const auto reason=check->get<std::string>("reason","");
+  const auto ready=check->get<std::string>("ready","");
+  const auto ms=check->get<int>("quiet_ms",-1);
+  const auto axis=check->get<int>("axis",-1);
+  const auto value=check->get<double>("value",-1.);
+  const std::set<std::string> reasons{
+    "ready","feedback","speed","gap","span","observing","oscillation","warming","history"};
+  const bool joint=reason=="speed" || reason=="span" || reason=="observing" || reason=="oscillation";
+  if (!reasons.count(reason) || (ready!="true" && ready!="false") || (ready=="true")!=(reason=="ready") ||
+      ms<0 || ms>300 || (ms==300)!=(reason=="ready" || reason=="history") ||
+      axis<0 || axis>6 || (axis>0)!=joint || !std::isfinite(value) || value<0 ||
+      check->get<int64_t>("revision",-1)<0 || !check->get<std::string>("invalidated","missing").empty())
+    throw std::runtime_error("预览的静稳状态无效或已失效，请重新预览");
+}
+
 inline Tree object(const std::string &data) {
   if (data.empty() || data.size()>192*1024 || data.front()!='{' || data.back()!='}')
     throw std::runtime_error("辨识响应格式或大小无效");

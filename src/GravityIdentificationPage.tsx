@@ -291,10 +291,12 @@ export function GravityIdentificationPage({
             trajectoryDrive={drive}
             controllers={controllers}
             hardwareMode={hardwareMode}
-            latest={capture.latestStationaryPositions}
+            latest={capture.latestPositions}
+            stationary={capture.latestStationaryPositions}
+            monitor={capture.monitor}
+            diagnosis={capture.diagnosis}
             positions={capture.positions}
             waiting={feedback}
-            inMotion={capture.inMotion}
             readOnly={!automatic || localBusy}
             onBusy={setRemote}
             onActivity={showTask}

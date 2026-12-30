@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { StartEvidence } from "./IdentificationDiagnostics";
+import type { StartMonitor, StartDiagnosis } from "./identificationStartLogic";
 import type { BridgeClient } from "./bridge";
 import type { RosControlStatus, TrajectoryDriveStatus } from "./types";
 import type { IdentificationKind as Kind } from "./identificationDataLogic";
@@ -44,7 +46,9 @@ type Props = {
   latest: () => number[] | undefined;
   positions?: number[];
   waiting: string;
-  inMotion: boolean;
+  stationary: () => number[] | undefined;
+  monitor: StartMonitor;
+  diagnosis?: StartDiagnosis;
   readOnly: boolean;
   onControl?(): void;
   onBusy(busy: boolean): void;
@@ -162,9 +166,7 @@ function Settings({
             ))}
           </div>
           <small>每姿独立停稳采样。24 姿保留前 12 姿，再增加 12 个不同构型。</small>
-          <div className="ia-numbers">
-            {number("speed", "换姿速度 rad/s", 0.001, cap || 1)}
-          </div>
+          <div className="ia-numbers">{number("speed", "换姿速度 rad/s", 0.001, cap || 1)}</div>
           <small>
             {cap ? "峰值上限 " + cap + " rad/s" : "等待会话速度上限"}。
             {c.drive === "POS_VEL" ? "受轨迹会话限速和加速度约束。" : "短行程还受加速度限制。"}
@@ -482,7 +484,9 @@ export function IdentificationActionPanel(props: Props) {
     positions,
     latest,
     waiting,
-    inMotion,
+    stationary,
+    monitor,
+    diagnosis,
     onBusy,
     readOnly,
     onControl,
@@ -508,7 +512,6 @@ export function IdentificationActionPanel(props: Props) {
     driveBlock ||
     (readOnly ? "请先结束只读采样。" : "") ||
     waiting ||
-    (inMotion ? "请等待六轴停稳，速度绝对值须 ≤ 0.02 rad/s。" : "") ||
     settingsIssue(settings, drive) ||
     localCheck(positions);
   const a = useIdentificationAction({
@@ -519,6 +522,9 @@ export function IdentificationActionPanel(props: Props) {
     drive,
     settings,
     blocked,
+    stationary,
+    monitor,
+    diagnosis,
     latest,
     localCheck,
     urdf: props.urdf,
@@ -529,7 +535,16 @@ export function IdentificationActionPanel(props: Props) {
   const state = s?.[kind];
   const locked = s?.locked || drive?.identification_locked || drive?.gravity_table_hold;
   const busy = !!active || !!pending || saving || state === "stopping";
-  const stage = locked ? "LOCKED" : (active?.stage ?? (plan ? "PREVIEW" : (result?.stage ?? "IDLE")));
+  const previewStage = a.armed ? "CONFIRMED" : a.quiet ? "PREVIEW" : "WAIT_START";
+  const idleStage =
+    pending === "preflight"
+      ? "CHECK_START"
+      : pending === "preview"
+        ? "PREVIEWING"
+        : plan
+          ? previewStage
+          : (result?.stage ?? "IDLE");
+  const stage = locked ? "LOCKED" : (active?.stage ?? idleStage);
   const disabled = busy || !!a.bridgeBusy || !!other || !!locked || readOnly;
   const message =
     issue ||
@@ -546,6 +561,7 @@ export function IdentificationActionPanel(props: Props) {
               ? "等待轨迹终态与新鲜静止反馈，确认前保持任务占用。"
               : ""
           : blocked ||
+            (s && !s.start_check ? "控制栈缺少连续静稳核验，请更新配套版本。" : "") ||
             (a.checking
               ? "正在核验服务…"
               : !s
@@ -694,6 +710,16 @@ export function IdentificationActionPanel(props: Props) {
               </div>
             </div>
           )}
+          {!active && !locked && !other && !issue && !waiting && !driveBlock && diagnosis && (
+            <StartEvidence
+              data={diagnosis}
+              server={s?.start_check}
+              plan={plan}
+              armed={a.armed}
+              quiet={a.quiet}
+              reconfirm={a.reconfirm}
+            />
+          )}
           {!active && !locked && !plan && canSuggestMeasured(result, settings) && (
             <p className="ia-note">
               先检查是否碰桌、受外力或持续运动。确认无接触且已停稳后，可选“按实测姿态采样”重新预览。不会自动重试。
@@ -716,7 +742,7 @@ export function IdentificationActionPanel(props: Props) {
                 <input
                   type="checkbox"
                   checked={!!a.armed}
-                  disabled={disabled || !a.canPreview}
+                  disabled={disabled || !a.canArm}
                   onChange={(e) => a.arm(e.currentTarget.checked)}
                 />
                 已核对{settings.profile === "wide" ? "大行程的全部" : "全部"}
@@ -724,7 +750,7 @@ export function IdentificationActionPanel(props: Props) {
               </label>
               <button
                 className="id-primary"
-                disabled={!a.canPreview || !a.armed || disabled || !matchesStart(positions, plan.start)}
+                disabled={!a.canArm || !a.armed || disabled || !matchesStart(positions, plan.start)}
                 onClick={() => void a.submit()}
               >
                 确认并开始{titles[kind]}

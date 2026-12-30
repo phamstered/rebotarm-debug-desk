@@ -1791,6 +1791,7 @@ class BridgeNode : public rclcpp::Node {
           if (!reply->success) throw std::runtime_error(reply->message);
           const auto state=wire::object(reply->state_json);
           if (op=="preview") {
+            wire::verify_preview_start(state);
             const auto token=state.get<std::string>("preview_id","");
             if (!wire::token(token) || state.get<std::string>("kind","")!=kind ||
                 drive!=trajectory_drive_->snapshot().identity()) throw std::runtime_error("预览身份或驱动已变化");

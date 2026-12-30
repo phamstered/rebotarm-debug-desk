@@ -89,7 +89,7 @@ async function setup(mode: Drive = "MIT", off = false) {
     emit(poseEvent(++n, position, v));
   }
   const view = render(<GravityIdentificationPage {...props} />);
-  sample();
+  for (let i = 0; i < 101; ++i) sample();
   await tick(100);
   const sent = (op: string) => request.mock.calls.map(([msg]) => msg).filter((msg) => msg.op === op);
   const goals = () => sent("identification_send_goal");
@@ -248,10 +248,24 @@ describe("shared identification action panels", () => {
     fireEvent.click(screen.getByLabelText(/连续短窗/));
     const id = await h.run();
     expect(h.plan().settings).toMatchObject({
-      sampling_policy: "pos_vel_plateau", speed: 0.2, settle_s: 0.3, window_s: 0.2, relax_j13: false,
+      sampling_policy: "pos_vel_plateau",
+      speed: 0.2,
+      settle_s: 0.3,
+      window_s: 0.2,
+      relax_j13: false,
     });
     h.emit(terminal(id, h.plan()));
     expect(screen.getByText(/POS_VEL 连续短窗/)).toBeVisible();
+    const quality = screen.getByLabelText("力矩稳定性评价");
+    expect(quality).toHaveTextContent("最大标准差");
+    expect(quality).toHaveTextContent("0.0230");
+    fireEvent.click(within(quality).getByText("逐姿查看力矩波动与漂移"));
+    const select = within(quality).getByLabelText("力矩稳定性姿态");
+    fireEvent.change(select, { target: { value: "3" } });
+    expect(select).toHaveValue("3");
+    expect(within(quality).getByText(/半窗差N·m/)).toBeVisible();
+    expect(within(quality).getByText(/优先复核第 1 姿 J6/)).toBeVisible();
+    expect(within(quality).getByRole("table", { name: "六轴角度与速度统计" })).toBeVisible();
     fireEvent.click(screen.getByText(/查看 12 姿采样窗口/));
     expect(screen.getByText("采样最小净空 mm")).toBeVisible();
   });
@@ -375,14 +389,19 @@ describe("shared identification action panels", () => {
         await click("重力辨识");
         break;
     }
-    expect(screen.queryByRole("button", { name: /确认并开始/ })).toBeNull();
+    if (change === "motion") {
+      expect(confirm()).not.toBeChecked();
+      expect(confirm()).toBeDisabled();
+      expect(button(/确认并开始/)).toBeDisabled();
+    } else expect(screen.queryByRole("button", { name: /确认并开始/ })).toBeNull();
     expect(h.goals()).toHaveLength(0);
   });
   it("rejects the latest changed feedback before the next render and never silently changes the thresholds", async () => {
     const h = await setup();
     await h.arm();
-    h.sample([-0.2, -0.7, -0.8, 0.0031, 0, 0]);
-    await click(/确认并开始/);
+    const submit = button(/确认并开始/);
+    h.sample([-0.2, -0.7, -0.8, 0.0301, 0, 0]);
+    fireEvent.click(submit);
     expect(h.goals()).toHaveLength(0);
     expect(screen.getByText(/起点变化超过/)).toBeVisible();
     fireEvent.change(screen.getByLabelText("模型力矩上限 N·m"), { target: { value: "" } });
@@ -390,6 +409,152 @@ describe("shared identification action panels", () => {
     fireEvent.change(screen.getByLabelText("模型力矩上限 N·m"), { target: { value: "28" } });
     expect(button("预览路径")).toBeEnabled();
   });
+  it.each(["MIT", "POS_VEL"] as const)(
+    "retains the %s preview on a single spike and never auto-rearms",
+    async (mode) => {
+      const h = await setup(mode);
+      await h.arm();
+      h.sample(start, -0.021978);
+      expect(screen.getByText("预览保留 · 等待静稳")).toBeVisible();
+      expect(screen.getByText(/0.02198 rad\/s/)).toBeVisible();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(confirm()).toBeDisabled();
+      for (let n = 0; n < 15; n++) h.sample(start, 0.02);
+      expect(button(/确认并开始/)).toBeDisabled();
+      h.sample(start, 0.02);
+      expect(confirm()).toBeEnabled();
+      expect(confirm()).not.toBeChecked();
+      expect(button(/确认并开始/)).toBeDisabled();
+      expect(screen.getByText(/本机最近一次超速.*J1 -0.02198 rad\/s.*早 320 ms/)).toBeVisible();
+      expect(screen.queryByText(/须 ≤ 0.02 rad\/s。/)).toBeNull();
+      expect(h.goals()).toHaveLength(0);
+      fireEvent.click(confirm());
+      await click(/确认并开始/);
+      expect(h.goals()).toHaveLength(1);
+      expect(h.sent("identification_server").filter((m) => m.operation === "preview")).toHaveLength(1);
+    },
+  );
+
+  it("cancels consent on a spike even if React batches the entire recovery", async () => {
+    const h = await setup();
+    await h.arm();
+    act(() => {
+      h.sample(start, 0.021978);
+      for (let i = 0; i < 18; i++) h.sample();
+      fireEvent.click(button(/确认并开始/));
+    });
+    expect(confirm()).not.toBeChecked();
+    expect(h.goals()).toHaveLength(0);
+    expect(screen.getByText("预览就绪")).toBeVisible();
+  });
+
+  it("retains the returned plan when motion begins during planning", async () => {
+    const h = await setup("POS_VEL");
+    const reply = deferred<BridgeEnvelope>();
+    h.overrides.preview = async () => reply.promise;
+    await click("预览路径");
+    const req = h.sent("identification_server").at(-1)!;
+    h.sample(start, 0.139194);
+    await act(async () => reply.resolve({ ...req, bridge_busy: false, state: examplePlan(req.settings) }));
+    expect(confirm()).toBeDisabled();
+    expect(screen.queryByRole("alert")).toBeNull();
+    for (let n = 0; n < 16; n++) h.sample();
+    expect(confirm()).toBeEnabled();
+    expect(confirm()).not.toBeChecked();
+    expect(h.goals()).toHaveLength(0);
+  });
+
+  it("retains a 30 mrad shift, then invalidates any larger excursion even if it returns", async () => {
+    const h = await setup();
+    await h.arm();
+    const q = [...start];
+    q[5] = 0.03;
+    h.sample(q);
+    expect(confirm()).toBeDisabled();
+    for (let i = 0; i < 116; i++) h.sample(q);
+    expect(confirm()).toBeEnabled();
+    expect(confirm()).not.toBeChecked();
+    fireEvent.click(confirm());
+    expect(button(/确认并开始/)).toBeEnabled();
+    act(() => {
+      h.sample([...q.slice(0, 5), 0.030001]);
+      h.sample(q);
+    });
+    expect(screen.getByText(/J6 实测起点变化超过/)).toBeVisible();
+    expect(screen.queryByRole("checkbox", { name: /已核对/ })).toBeNull();
+    expect(h.goals()).toHaveLength(0);
+  });
+
+  it("requires the manager's independent start check and disarms on a server-only interruption", async () => {
+    const h = await setup();
+    await h.arm();
+    h.state.start_check = {
+      ...h.state.start_check!,
+      ready: false,
+      reason: "oscillation",
+      axis: 6,
+      quiet_ms: 0,
+      revision: 2,
+    };
+    for (let i = 0; i < 3; i++) {
+      h.sample();
+      await tick(310);
+    }
+    expect(screen.getByText(/Jetson 上次核验.*J6 反复往返/)).toBeVisible();
+    expect(confirm()).toBeDisabled();
+    h.state.start_check = { ...server().start_check!, revision: 2 };
+    for (let i = 0; i < 4; i++) {
+      h.sample();
+      await tick(300);
+    }
+    expect(confirm()).toBeEnabled();
+    expect(confirm()).not.toBeChecked();
+    fireEvent.click(confirm());
+    h.state.start_check = { ...h.state.start_check, revision: 3 };
+    for (let i = 0; i < 4; i++) {
+      h.sample();
+      await tick(300);
+    }
+    expect(confirm()).not.toBeChecked();
+    expect(h.goals()).toHaveLength(0);
+  });
+
+  it("rechecks the manager at submission even when a speed excursion was missed between polls", async () => {
+    const h = await setup();
+    await h.arm();
+    h.state.start_check = { ...server().start_check!, revision: 1 };
+    await click(/确认并开始/);
+    expect(h.goals()).toHaveLength(0);
+    expect(confirm()).not.toBeChecked();
+    expect(screen.getByText(/上次确认后静稳曾中断/)).toBeVisible();
+    fireEvent.click(confirm());
+    await click(/确认并开始/);
+    expect(h.goals()).toHaveLength(1);
+  });
+
+  it("does not submit after moving and recovering during the final server check", async () => {
+    const h = await setup();
+    await h.arm();
+    const reply = deferred<BridgeEnvelope>();
+    h.overrides.get_status = async () => reply.promise;
+    await click(/确认并开始/);
+    expect(screen.getByText("核验执行起点")).toBeVisible();
+    h.sample(start, 0.139194);
+    for (let i = 0; i < 16; ++i) h.sample();
+    await act(async () =>
+      reply.resolve({
+        op: "identification_server",
+        operation: "get_status",
+        kind: "gravity",
+        bridge_busy: false,
+        state: h.state,
+      }),
+    );
+    expect(h.goals()).toHaveLength(0);
+    expect(confirm()).not.toBeChecked();
+    expect(button(/确认并开始/)).toBeDisabled();
+  });
+
   it("checks expiry locally and requires a new preview even with identical settings", async () => {
     const h = await setup();
     h.overrides.preview = async (r) => ({

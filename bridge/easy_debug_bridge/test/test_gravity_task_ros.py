@@ -39,6 +39,7 @@ class Robot(DriveRobot):
         self.leases = []
         self.previews = []
         self.bad_claim = False
+        self.old_preview = False
         super().__init__()
         self.runtime.update(identification_action_version=2, identification_busy=False,
                             identification_locked=False, gravity_table_version=2, gravity_table_hold=False,
@@ -77,7 +78,13 @@ class Robot(DriveRobot):
         if request.settings_json:
             cfg = json.loads(request.settings_json)
             self.previews.append(cfg)
-            response.state_json = json.dumps(dict(kind=request.kind, preview_id=uuid.uuid4().hex, settings=cfg))
+            data = dict(kind=request.kind, preview_id=uuid.uuid4().hex, settings=cfg)
+            if not self.old_preview:
+                data.update(start_tolerance_rad=.03, start_quiet_ms=300,
+                            start_check=dict(ready=True, quiet_ms=300, reason='ready',
+                                             revision=1, axis=0, value=0., invalidated=''))
+            self.last_preview_id = data['preview_id']
+            response.state_json = json.dumps(data)
         else:
             response.state_json = json.dumps(dict(version=2, gravity='ready', friction='ready'))
         return response

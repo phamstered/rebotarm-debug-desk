@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { WindowEvidence } from "./IdentificationDiagnostics";
 import {
   errorText,
   type FrictionReport,
@@ -205,6 +206,7 @@ export function ReportSummary({ report: r }: { report: Report }) {
         </p>
       )}
       <GravityMetrics solution={r} />
+      <WindowEvidence rows={r.windows} />
       <details>
         <summary>查看 {r.pose_count} 姿采样窗口</summary>
         <div className="id-scroll">
@@ -277,6 +279,7 @@ export function IdentificationReport({ result, onBusy }: { result: Terminal; onB
       {notice && <span role="status">{notice}</span>}
       <p className={!r?.applicable ? "id-warning" : "id-good"}>{result.message}</p>
       {result.history && <p>上次任务记录，来自管理服务的历史终态。请核对任务编号和设备会话。</p>}
+      {!r && result.windowReviews && <WindowEvidence rows={result.windowReviews} partial />}
       {!r && !!result.reviewPoses?.length && (
         <p className="id-warning">
           中断前第 {result.reviewPoses.join("、")} 姿超出 0.030 rad，请按任务记录复核对应关节。

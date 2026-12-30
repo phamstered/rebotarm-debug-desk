@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { startIssue, type StartMonitor, type StartDiagnosis } from "./identificationStartLogic";
 import type { BridgeClient } from "./bridge";
 import type { BridgeEnvelope, TrajectoryDriveStatus } from "./types";
 import type { IdentificationKind as Kind } from "./identificationDataLogic";
@@ -21,7 +22,7 @@ import {
   type Terminal,
 } from "./identificationActionLogic";
 
-type Operation = "start_server" | "stop_server" | "preview" | "submit" | "cancel";
+type Operation = "start_server" | "stop_server" | "preview" | "preflight" | "submit" | "cancel";
 type Proposed = { urdf: string; data: Plan; deadline: number; identity: string };
 type Active = {
   id: string;
@@ -42,7 +43,8 @@ type Session = {
   active?: Active;
   result?: Terminal;
   bridgeBusy?: boolean;
-  armed?: boolean;
+  approval?: string;
+  reconfirm?: boolean;
 };
 type Inputs = {
   bridge: BridgeClient;
@@ -55,6 +57,9 @@ type Inputs = {
   settings: IdentificationSettings;
   blocked: string;
   latest: () => number[] | undefined;
+  stationary: () => number[] | undefined;
+  monitor: StartMonitor;
+  diagnosis?: StartDiagnosis;
 };
 
 function task(id: string, plan?: Plan): Active {
@@ -71,6 +76,9 @@ export function useIdentificationAction({
   drive,
   settings,
   blocked,
+  stationary,
+  monitor,
+  diagnosis,
   latest,
   localCheck,
   urdf,
@@ -82,8 +90,12 @@ export function useIdentificationAction({
   const submission = useRef<{ request: string; id: string } | undefined>(undefined);
   const serial = useRef(0);
   const readInFlight = useRef(false);
-  const live = useRef({ blocked, drive, settings, latest, localCheck, urdf });
-  live.current = { blocked, drive, settings, latest, localCheck, urdf };
+  const live = useRef({ blocked, drive, settings, latest, stationary, localCheck, urdf });
+  live.current = { blocked, drive, settings, latest, stationary, localCheck, urdf };
+
+  function approvalKey(s: Session) {
+    return `${monitor.check.revision}/${s.server?.start_check?.revision}`;
+  }
 
   function patch(update: Partial<Session>) {
     const next = { ...current.current, ...update };
@@ -96,7 +108,16 @@ export function useIdentificationAction({
     ) {
       next.preview = undefined;
     }
-    if (!next.preview) next.armed = false;
+    if (next.preview !== current.current.preview) monitor.watch(next.preview?.data.start);
+    if (
+      !next.preview ||
+      !monitor.check.ready ||
+      !next.server?.start_check?.ready ||
+      next.approval !== approvalKey(next)
+    )
+      next.approval = undefined;
+    if (!next.preview || next.approval) next.reconfirm = false;
+    else if (current.current.approval && update.reconfirm !== false) next.reconfirm = true;
     current.current = next;
     setState(next);
   }
@@ -258,6 +279,7 @@ export function useIdentificationAction({
       active: sameRobot && old.active ? { ...old.active, stage: "UNCERTAIN", feedback: undefined } : undefined,
     };
     setState(current.current);
+    monitor.watch();
     if (!online) return;
     const unsubscribe = bridge.onMessage((row) => {
       if (turn !== generation.current) return;
@@ -280,6 +302,7 @@ export function useIdentificationAction({
     return () => {
       ++generation.current;
       ++serial.current;
+      monitor.watch();
       unsubscribe();
       window.clearInterval(timer);
     };
@@ -299,6 +322,9 @@ export function useIdentificationAction({
     )
       return "预览与当前管理进程或驱动会话不一致。";
     if (x.urdf !== p.urdf) return "URDF 已变化，请重新预览。";
+    const remote = current.current.server?.start_check;
+    if (!remote) return "缺少控制栈静稳状态，请核对配套版本。";
+    if (remote.invalidated || monitor.check.invalidated) return remote.invalidated || monitor.check.invalidated;
     if (
       x.blocked ||
       driveKey(x.drive) !== p.identity ||
@@ -307,7 +333,10 @@ export function useIdentificationAction({
     )
       return x.blocked || "驱动或设置已变化，请重新预览。";
     const q = x.latest();
-    if (!matchesStart(q, p.data.start)) return "实测起点变化超过 0.003 rad 或尚未停稳，请重新预览。";
+    if (!q) return "起点反馈已过期，请重新预览。";
+    if (!matchesStart(q, p.data.start)) return startIssue(q, p.data.start) || "预览起点无效，请重新预览。";
+    if (p.data.kind === "friction" && q.some((v, i) => Math.abs(v - p.data.start[i]) > 0.003))
+      return "摩擦往返首段接缝偏差超过 0.003 rad，请重新预览。";
     return x.localCheck(q, p.data);
   }
   useEffect(() => {
@@ -316,11 +345,22 @@ export function useIdentificationAction({
       if (!current.current.preview) return;
       const warning = planIssue(current.current.preview);
       if (warning) patch({ preview: undefined, error: warning });
+      else if (current.current.approval && !confirmed()) patch({ approval: undefined });
     };
     check();
     const timer = window.setInterval(check, 200);
     return () => window.clearInterval(timer);
-  }, [state.preview, settings, blocked, drive, urdf]);
+  }, [
+    state.preview,
+    state.server,
+    settings,
+    blocked,
+    drive,
+    urdf,
+    diagnosis?.check.ready,
+    diagnosis?.check.revision,
+    diagnosis?.check.invalidated,
+  ]);
 
   function allowed() {
     const s = current.current;
@@ -335,6 +375,7 @@ export function useIdentificationAction({
       !s.server.owner &&
       !s.server.locked &&
       s.server.ready &&
+      !!s.server.start_check &&
       s.server[kind] === "ready" &&
       sessionMatches(s.server, x.drive) &&
       !x.blocked &&
@@ -342,10 +383,33 @@ export function useIdentificationAction({
     );
   }
 
+  function quiet() {
+    const { preview, server } = current.current;
+    return (
+      monitor.check.ready &&
+      !!server?.start_check?.ready &&
+      (!preview || (!monitor.check.invalidated && !server.start_check.invalidated))
+    );
+  }
+
+  function confirmed() {
+    const s = current.current;
+    return quiet() && !!s.approval && s.approval === approvalKey(s);
+  }
+
+  function arm(checked: boolean) {
+    const s = current.current;
+    if (!checked) return patch({ approval: undefined, reconfirm: false });
+    if (!allowed() || !s.preview || !quiet() || !live.current.stationary()) return;
+    const issue = planIssue(s.preview);
+    if (issue) return patch({ preview: undefined, error: issue });
+    patch({ approval: approvalKey(s) });
+  }
+
   async function manage(op: "preview" | "start_server" | "stop_server") {
     const s = current.current;
     if (!online || s.pending || !s.server) return;
-    if (op === "preview" && (!allowed() || !latest())) return;
+    if (op === "preview" && (!allowed() || !stationary())) return;
     if (op === "start_server" && (s.server[kind] !== "off" || s.server.locked || !!s.warning)) return;
     if (op === "stop_server" && s.server[kind] !== "ready") return;
     const ticket = ++serial.current;
@@ -367,6 +431,8 @@ export function useIdentificationAction({
         )
           throw new Error(reply.message || "预览未通过核验。");
         const data = readPlan(reply.state, kind, settings);
+        if (!data.start_check || !current.current.server) throw new Error("请更新配套控制栈后重新预览。");
+        patch({ server: { ...current.current.server, start_check: data.start_check } });
         const preview = { data, urdf, deadline: time + data.valid_for_s * 1000, identity: driveKey(drive) };
         const issue = planIssue(preview);
         if (issue) throw new Error(issue);
@@ -385,14 +451,36 @@ export function useIdentificationAction({
 
   async function submit() {
     const s = current.current;
-    if (!allowed() || !s.armed || !s.preview) return;
+    if (!allowed() || !s.approval || !s.preview) return;
     const issue = planIssue(s.preview);
     if (issue) {
       patch({ error: issue, preview: undefined });
       return;
     }
+    if (!confirmed() || !live.current.stationary()) {
+      patch({ approval: undefined });
+      return;
+    }
+    // A manager-only interruption can begin and recover between two polls.
+    // Check the remote revision again before creating a motion command.
     const turn = generation.current;
-    ++serial.current;
+    const ticket = ++serial.current;
+    patch({ pending: "preflight" });
+    try {
+      const reply = await bridge.request({ op: "identification_server", kind, operation: "get_status" }, 3500);
+      if (turn !== generation.current || ticket !== serial.current) return;
+      syncServer(reply, "get_status");
+    } catch (error) {
+      if (turn === generation.current && ticket === serial.current) patch({ warning: errorText(error) });
+      return;
+    } finally {
+      if (turn === generation.current && ticket === serial.current) patch({ pending: undefined });
+    }
+    if (current.current.preview !== s.preview || !allowed()) return;
+    const changed = planIssue(s.preview);
+    if (changed) return patch({ preview: undefined, error: changed });
+    if (!confirmed() || current.current.approval !== s.approval || !live.current.stationary())
+      return patch({ approval: undefined, reconfirm: true });
     const id = crypto.randomUUID();
     const request_id = crypto.randomUUID();
     submission.current = { id, request: request_id };
@@ -456,8 +544,11 @@ export function useIdentificationAction({
     manage,
     submit,
     cancel,
-    canPreview: !!allowed(),
+    canPreview: !!allowed() && !!stationary(),
+    quiet: quiet(),
+    canArm: !!allowed() && quiet() && !!stationary(),
+    armed: confirmed(),
     clear: () => patch({ preview: undefined, error: "" }),
-    arm: (armed: boolean) => patch({ armed }),
+    arm,
   };
 }
