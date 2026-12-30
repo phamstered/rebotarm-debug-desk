@@ -129,6 +129,7 @@ export function examplePlan(settings: IdentificationSettings = defaults("gravity
       lease_id: settings.drive === "MIT" ? 0 : 31,
     },
     kind: gravity ? "gravity" : "friction",
+    ...(gravity && settings.sampling_policy ? { tolerance_by_joint_rad: [0.055, 0.04, 0.065, 0.03, 0.03, 0.03] } : {}),
     settings,
     model_id: modelId,
     gravity_source: settings.drive === "MIT" ? "urdf" : "none",
@@ -212,7 +213,7 @@ export function terminal(command_id: string, plan = examplePlan()): BridgeEnvelo
     preview: plan,
     trace_id: "f".repeat(32),
     trace_complete: true,
-    min_live_mm: 94,
+    min_live_mm: "sampling_policy" in s ? 84.65 : 94,
     ...("pose_count" in s
       ? {
           basis,
@@ -221,7 +222,7 @@ export function terminal(command_id: string, plan = examplePlan()): BridgeEnvelo
           condition: plan.condition,
           joint_mask: s.joint_mask,
           beta: [-0.90628, -0.004, 0.57, -0.149, 0.142, -0.023, 0.079, 0.00007, 0.0025, -0.0007],
-          review_poses: s.relax_j13 ? [1] : [],
+          review_poses: s.sampling_policy ? [3, 5] : s.relax_j13 ? [1] : [],
           baseline: base,
           held_out: held,
           rmse_per_joint: train,
@@ -237,6 +238,17 @@ export function terminal(command_id: string, plan = examplePlan()): BridgeEnvelo
             first_ns: String(i * 3000 + 1),
             last_ns: String(i * 3000 + 2000),
             review_mask: !i && s.relax_j13 ? 5 : 0,
+            ...(s.sampling_policy && { min_sample_clearance_mm: 84.65 }),
+            ...(s.sampling_policy &&
+              i === 2 && {
+                position: [0.408751, -1.078622, -0.74445, 0.279812, -0.247005, 0.340085],
+                review_mask: 5,
+              }),
+            ...(s.sampling_policy &&
+              i === 4 && {
+                position: [0.408751, -0.332074, -1.215571, 0.279812, 0.235943, -0.341611],
+                review_mask: 7,
+              }),
             nominal_effort_nm: [0, -3, 2, 0.25, 0.05, 0.01],
             measured_effort_nm: [0.01, -2.8, 2.1, 0.26, 0.06, 0.02],
           })),

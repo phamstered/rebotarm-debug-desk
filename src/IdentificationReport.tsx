@@ -184,13 +184,23 @@ function FrictionMetrics({ report: r }: { report: FrictionReport }) {
   );
 }
 
+function reviewAxes(mask: number) {
+  return [1, 2, 3]
+    .filter((j) => mask & (1 << (j - 1)))
+    .map((j) => "J" + j)
+    .join("、");
+}
+
 export function ReportSummary({ report: r }: { report: Report }) {
   return r.kind === "friction" ? (
     <FrictionMetrics report={r} />
   ) : (
     <>
       {r.review_poses.length > 0 && (
-        <p className="id-warning">第 {r.review_poses.join("、")} 姿超出 0.030 rad，请复核 J1、J3 的实测位置与力矩。</p>
+        <p className="id-warning">
+          第 {r.review_poses.join("、")} 姿超出 0.030 rad，请复核{" "}
+          {reviewAxes(r.windows.reduce((mask, w) => mask | w.review_mask, 0))} 的实测位置与力矩。
+        </p>
       )}
       <GravityMetrics solution={r} />
       <details>
@@ -204,6 +214,7 @@ export function ReportSummary({ report: r }: { report: Report }) {
                 {[1, 2, 3, 4, 5, 6].map((j) => (
                   <th key={j}>J{j} rad</th>
                 ))}
+                {r.preview.tolerance_by_joint_rad && <th>采样最小净空 mm</th>}
                 <th>复核</th>
               </tr>
             </thead>
@@ -217,14 +228,8 @@ export function ReportSummary({ report: r }: { report: Report }) {
                       {fmt(v, 4)}
                     </td>
                   ))}
-                  <td>
-                    {w.review_mask
-                      ? [1, 3]
-                          .filter((j) => w.review_mask & (1 << (j - 1)))
-                          .map((j) => "J" + j)
-                          .join("、")
-                      : "—"}
-                  </td>
+                  {r.preview.tolerance_by_joint_rad && <td>{fmt(w.min_sample_clearance_mm, 1)}</td>}
+                  <td>{reviewAxes(w.review_mask) || "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -271,7 +276,9 @@ export function IdentificationReport({ result, onBusy }: { result: Terminal; onB
       <p className={!r?.applicable ? "id-warning" : "id-good"}>{result.message}</p>
       {result.history && <p>上次任务记录，来自管理服务的历史终态。请核对任务编号和设备会话。</p>}
       {!r && !!result.reviewPoses?.length && (
-        <p className="id-warning">中断前第 {result.reviewPoses.join("、")} 姿超出 0.030 rad，请复核 J1、J3。</p>
+        <p className="id-warning">
+          中断前第 {result.reviewPoses.join("、")} 姿超出 0.030 rad，请按任务记录复核对应关节。
+        </p>
       )}
       {r && (
         <>

@@ -276,6 +276,9 @@ export type RobotTaskState = {
   supervised: boolean;
 };
 
+/** Optional, fixed MIT-only gravity policy. Omission preserves strict / legacy J1,J3 settings. */
+export type GravitySamplingPolicy = "measured_j123";
+
 export type BridgeEnvelope = {
   runtime_gateway?: boolean;
   runtime?: RobotTaskState;

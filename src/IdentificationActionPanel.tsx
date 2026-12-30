@@ -1,18 +1,22 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { BridgeClient } from "./bridge";
 import type { RosControlStatus, TrajectoryDriveStatus } from "./types";
 import type { IdentificationKind as Kind } from "./identificationDataLogic";
 import {
+  canSuggestMeasured,
   checkLocalPath,
   defaults,
   driveIssue,
   matchesStart,
+  samplingChoice,
+  selectSampling,
   settingsIssue,
   stageGroups,
   stages,
   titles,
   type Feedback,
+  type GravitySettings,
   type IdentificationSettings,
   type Plan,
   type Stage,
@@ -47,6 +51,32 @@ type Props = {
 };
 const axes = [1, 2, 3, 4, 5, 6];
 const duration = (s: number) => (s >= 60 ? `${Math.floor(s / 60)} 分 ${Math.floor(s % 60)} 秒` : `${Math.ceil(s)} 秒`);
+const samplingOptions = [
+  ["strict", "严格到位", "六轴均为 0.030 rad"],
+  ["relax_j13", "J1、J3 放宽", "J1、J3 为 0.055 rad，其余轴 0.030 rad"],
+  ["measured_j123", "按实测姿态采样", "J1 0.055、J2 0.040、J3 0.065 rad，其余轴 0.030 rad"],
+] as const;
+
+function Sampling({ value, update }: { value: GravitySettings; update: (next: GravitySettings) => void }) {
+  const name = useId();
+  const choice = samplingChoice(value);
+  return (
+    <fieldset className="ia-fields ia-sampling">
+      <legend>到位判定</legend>
+      {samplingOptions.map(([id, label, limits]) => (
+        <label className="ia-check" key={id}>
+          <input type="radio" name={name} checked={choice === id} onChange={() => update(selectSampling(value, id))} />
+          <span>
+            {label}
+            <small>{limits}</small>
+          </span>
+        </label>
+      ))}
+      {choice !== "strict" && <small>偏差超过 0.030 rad 的关节会标记复核。请先排除外力和接触。</small>}
+    </fieldset>
+  );
+}
+
 function Settings({
   value: c,
   update,
@@ -89,7 +119,7 @@ function Settings({
             aria-pressed={p === c.profile}
             onClick={() => {
               if (!gravity) update({ ...c, profile: p });
-              else if (p !== "triple") update({ ...c, profile: p, relax_j13: p === "standard" && c.relax_j13 });
+              else if (p !== "triple") update({ ...(p === "standard" ? c : selectSampling(c, "strict")), profile: p });
             }}
           >
             {p === "standard" ? "小行程" : p === "wide" ? "大行程" : "三档对照"}
@@ -111,17 +141,12 @@ function Settings({
             ))}
           </div>
           <small>每姿独立停稳采样。24 姿保留前 12 姿，再增加 12 个不同构型。</small>
-          {c.drive === "MIT" && c.profile === "standard" && (
-            <label className="ia-check">
-              <input
-                type="checkbox"
-                checked={c.relax_j13}
-                onChange={(e) => update({ ...c, relax_j13: e.target.checked })}
-              />
-              J1、J3 放宽至 0.055 rad，超出 0.030 rad 标记复核
-            </label>
+          {c.drive === "MIT" && c.profile === "standard" ? (
+            <Sampling value={c} update={update} />
+          ) : (
+            <p>严格到位，六轴容差均为 0.030 rad。</p>
           )}
-          <p>按实测角度与同帧力矩辨识。{c.relax_j13 ? "其余轴" : "六轴"}目标容差 0.030 rad，积分关闭。</p>
+          <small>各策略均使用停稳后的实测角度与同帧反馈力矩，积分关闭。</small>
         </>
       ) : (
         <>
@@ -179,6 +204,8 @@ function Settings({
 
 function Preview({ plan: p }: { plan: Plan }) {
   const segment = p.segments[0];
+  const choice = "pose_count" in p.settings ? samplingChoice(p.settings) : undefined;
+  const sampling = samplingOptions.find(([id]) => id === choice);
   return (
     <div className="ia-stack ia-preview" aria-label="路径预览">
       <div className="id-row">
@@ -216,6 +243,12 @@ function Preview({ plan: p }: { plan: Plan }) {
           </div>
         )}
       </div>
+      {sampling && (
+        <small>
+          {sampling[1]} · {sampling[2]}
+          {p.tolerance_by_joint_rad && "。每帧采样前复检碰撞，桌面净空至少 80 mm。"}
+        </small>
+      )}
       {p.kind === "friction" && (
         <small>
           采样时保留{p.gravity_source === "regressor" ? "已应用的重力回归模型" : "原始 URDF 重力模型"}
@@ -516,9 +549,8 @@ export function IdentificationActionPanel(props: Props) {
       set((prev) =>
         "pose_count" in prev
           ? {
-              ...prev,
+              ...(mode === "MIT" ? prev : selectSampling(prev, "strict")),
               drive: mode,
-              relax_j13: mode === "MIT" && prev.relax_j13,
               speed: mode === "POS_VEL" ? Math.min(prev.speed, drive?.motor_speed_limit ?? 0.15) : prev.speed,
             }
           : prev,
@@ -634,6 +666,11 @@ export function IdentificationActionPanel(props: Props) {
                 )}
               </div>
             </div>
+          )}
+          {!active && !locked && !plan && canSuggestMeasured(result, settings) && (
+            <p className="ia-note">
+              先检查是否碰桌、受外力或持续运动。确认无接触且已停稳后，可选“按实测姿态采样”重新预览。不会自动重试。
+            </p>
           )}
           {!active && !plan && !result && (
             <div className="ia-intro">

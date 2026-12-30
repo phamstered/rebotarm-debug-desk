@@ -218,6 +218,48 @@ describe("shared identification action panels", () => {
     },
   );
 
+  it("requires a fresh preview when changing sampling policy and shows measured J2 review", async () => {
+    const h = await setup();
+    expect(screen.getByLabelText(/严格到位/)).toBeChecked();
+    await h.arm();
+    fireEvent.click(screen.getByLabelText(/按实测姿态采样/));
+    expect(screen.queryByRole("button", { name: /确认并开始/ })).toBeNull();
+    expect(h.goals()).toHaveLength(0);
+    await click("大行程");
+    expect(screen.queryByLabelText(/按实测姿态采样/)).toBeNull();
+    await click("小行程");
+    expect(screen.getByLabelText(/严格到位/)).toBeChecked();
+    fireEvent.click(screen.getByLabelText(/按实测姿态采样/));
+    const id = await h.run();
+    expect(h.plan().settings).toMatchObject({ sampling_policy: "measured_j123", relax_j13: false });
+    expect(h.plan().tolerance_by_joint_rad).toEqual([0.055, 0.04, 0.065, 0.03, 0.03, 0.03]);
+    h.emit(terminal(id, h.plan()));
+    expect(screen.getByText(/第 3、5 姿超出/)).toHaveTextContent("J1、J2、J3");
+    fireEvent.click(screen.getByText(/查看 12 姿采样窗口/));
+    expect(screen.getByText("采样最小净空 mm")).toBeVisible();
+    expect(screen.getByText("J1、J2、J3")).toBeVisible();
+  });
+  it("offers a manual preview after a verified arrival timeout without changing settings", async () => {
+    const h = await setup();
+    fireEvent.click(screen.getByLabelText(/J1、J3 放宽/));
+    const id = await h.run();
+    h.emit({
+      op: "identification_result",
+      kind: "gravity",
+      command_id: id,
+      success: false,
+      terminal: true,
+      task_phase: "failed",
+      bridge_stop_verified: true,
+      stop_verified: true,
+      message: "换姿后等待到位超时（5 秒）。第 3 姿，J3 目标 -0.800000，实测 -0.744450，偏差 0.055550 rad",
+      report: { trace_id: "d".repeat(32), trace_complete: true, review_poses: [1, 2] },
+    });
+    expect(screen.getByText(/先检查是否碰桌/)).toBeVisible();
+    expect(screen.getByLabelText(/J1、J3 放宽/)).toBeChecked();
+    expect(h.goals()).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /导出 v2/ })).toBeNull();
+  });
   it("only permits friction on MIT and never arms in a browser or an outdated session", async () => {
     const h = await setup("POS_VEL");
     await click("摩擦力辨识");

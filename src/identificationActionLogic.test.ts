@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  canSuggestMeasured,
   readFeedback,
   readPlan,
   readReport,
@@ -170,6 +171,74 @@ describe("identification actions v2", () => {
       plan.segments[0].speeds = [0.06, 0.15, 0.16];
       expect(() => readPlan(plan, "friction", cfg)).toThrow();
     }
+  });
+  it.each([12, 24] as const)("binds measured posture, clearance and review axes for %i poses", (count) => {
+    const cfg: GravitySettings = { ...gravity, pose_count: count, sampling_policy: "measured_j123" };
+    const plan = examplePlan(cfg);
+    expect(settingsIssue(cfg, mit.trajectoryDrive)).toBe("");
+    expect(readPlan(plan, "gravity", cfg)).toEqual(plan);
+    for (const change of [
+      { sampling_policy: "auto" },
+      { sampling_policy: null },
+      { profile: "wide" },
+      { relax_j13: true },
+    ]) {
+      const s = { ...cfg, ...change } as GravitySettings;
+      expect(settingsIssue(s, mit.trajectoryDrive)).not.toBe("");
+      expect(() => readPlan({ ...plan, settings: s }, "gravity", s)).toThrow();
+    }
+    expect(settingsIssue({ ...cfg, drive: "POS_VEL" }, environment("POS_VEL").trajectoryDrive)).not.toBe("");
+    expect(() => readPlan({ ...plan, tolerance_by_joint_rad: undefined }, "gravity", cfg)).toThrow();
+    expect(() => readPlan({ ...plan, tolerance_by_joint_rad: Array(6).fill(0.1) }, "gravity", cfg)).toThrow();
+    expect(() => readPlan(plan, "gravity", gravity)).toThrow();
+    const data = readReport(terminal("holds", plan).report, "gravity", "holds", plan);
+    if (data.kind !== "gravity") throw Error("fixture");
+    expect(data.review_poses).toEqual([3, 5]);
+    expect(data.windows[2].review_mask).toEqual(5);
+    const w = data.windows[4];
+    expect(w.review_mask).toEqual(7);
+    for (const change of [
+      { review_mask: 5 },
+      { review_mask: 8 },
+      { min_sample_clearance_mm: 79.99 },
+      { min_sample_clearance_mm: undefined },
+      ...[0.055001, 0.040001, 0.065001, 0.030001, 0.030001, 0.030001].map((delta, j) => ({
+        position: plan.segments[4].target.map((q, k) => (k === j ? q + delta : q)),
+      })),
+    ]) {
+      const windows = data.windows.map((x, i) => (i === 4 ? { ...w, ...change } : x));
+      expect(() => readReport({ ...data, windows }, "gravity", "holds", plan)).toThrow();
+    }
+    const friction = defaults("friction", "MIT");
+    const mixed = { ...friction, sampling_policy: "measured_j123" } as IdentificationSettings;
+    expect(settingsIssue(mixed, mit.trajectoryDrive)).not.toBe("");
+    expect(() => readPlan({ ...examplePlan(friction), settings: mixed }, "friction", mixed)).toThrow();
+  });
+  it("limits sampling advice to stopped, compatible arrival faults inside the new bounds", () => {
+    const cfg = { ...gravity, relax_j13: true };
+    const failure = {
+      command_id: "a",
+      stage: "FAILED" as const,
+      stopVerified: true,
+      traceId: "a".repeat(32),
+      incomplete: false,
+      message: "换姿后等待到位超时（5 秒）。\nJ3 目标 -0.800000，实测 -0.744450，偏差 0.055550 rad",
+    };
+    expect(canSuggestMeasured(failure, cfg)).toBe(true);
+    for (const change of [
+      { stopVerified: false },
+      { history: true },
+      { incomplete: true },
+      { traceId: undefined },
+      { incomplete: undefined },
+      { message: failure.message.replace("0.055550", "0.065001") },
+      { message: failure.message.replace("J3", "J1") },
+      { message: failure.message + "\nJ4 目标 0.3，实测 0.21，偏差 0.09 rad" },
+      { message: failure.message + "\nJ2 目标 无效" },
+      { message: "等待到位超时" },
+    ])
+      expect(canSuggestMeasured({ ...failure, ...change }, cfg)).toBe(false);
+    expect(canSuggestMeasured(failure, { ...gravity, sampling_policy: "measured_j123" })).toBe(false);
   });
   it("keeps the 3 mrad start gate and HOME check independent of sampling tolerance", () => {
     expect(matchesStart(start, start)).toBe(true);
