@@ -218,6 +218,44 @@ describe("shared identification action panels", () => {
     },
   );
 
+  it("shows an editable speed outside advanced settings and invalidates confirmation on edits", async () => {
+    const h = await setup();
+    const input = screen.getByLabelText("换姿速度 rad/s");
+    expect(input).toBeVisible();
+    expect(input).toHaveValue(0.5);
+    await h.arm();
+    fireEvent.change(input, { target: { value: "2.01" } });
+    expect(screen.queryByRole("button", { name: /确认并开始/ })).toBeNull();
+    expect(button("预览路径")).toBeDisabled();
+    fireEvent.change(input, { target: { value: "0.63" } });
+    await h.arm();
+    expect(h.plan().settings).toMatchObject({ speed: 0.63 });
+    expect(h.goals()).toHaveLength(0);
+  });
+
+  it("keeps POS_VEL strict by default and verifies the selected continuous window in the report", async () => {
+    const h = await setup("POS_VEL");
+    expect(screen.getByLabelText("换姿速度 rad/s")).toHaveValue(0.2);
+    expect(screen.getByLabelText(/严格到位/)).toBeChecked();
+    await h.arm();
+    fireEvent.click(screen.getByLabelText(/连续短窗/));
+    expect(screen.queryByRole("button", { name: /确认并开始/ })).toBeNull();
+    expect(screen.getByLabelText("静稳时间 s")).toBeDisabled();
+    expect(screen.getByLabelText("采样窗口 s")).toHaveValue(0.2);
+    fireEvent.click(screen.getByLabelText(/严格到位/));
+    expect(screen.getByLabelText("静稳时间 s")).toHaveValue(1.5);
+    expect(screen.getByLabelText("采样窗口 s")).toHaveValue(1);
+    fireEvent.click(screen.getByLabelText(/连续短窗/));
+    const id = await h.run();
+    expect(h.plan().settings).toMatchObject({
+      sampling_policy: "pos_vel_plateau", speed: 0.2, settle_s: 0.3, window_s: 0.2, relax_j13: false,
+    });
+    h.emit(terminal(id, h.plan()));
+    expect(screen.getByText(/POS_VEL 连续短窗/)).toBeVisible();
+    fireEvent.click(screen.getByText(/查看 12 姿采样窗口/));
+    expect(screen.getByText("采样最小净空 mm")).toBeVisible();
+  });
+
   it("requires a fresh preview when changing sampling policy and shows measured J2 review", async () => {
     const h = await setup();
     expect(screen.getByLabelText(/严格到位/)).toBeChecked();

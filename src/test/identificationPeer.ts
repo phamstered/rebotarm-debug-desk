@@ -129,7 +129,8 @@ export function examplePlan(settings: IdentificationSettings = defaults("gravity
       lease_id: settings.drive === "MIT" ? 0 : 31,
     },
     kind: gravity ? "gravity" : "friction",
-    ...(gravity && settings.sampling_policy ? { tolerance_by_joint_rad: [0.055, 0.04, 0.065, 0.03, 0.03, 0.03] } : {}),
+    ...(gravity && settings.drive === "POS_VEL" ? { motor_speed_limit: 0.2 } : {}),
+    ...(gravity && settings.sampling_policy === "measured_j123" ? { tolerance_by_joint_rad: [0.055, 0.04, 0.065, 0.03, 0.03, 0.03] } : {}),
     settings,
     model_id: modelId,
     gravity_source: settings.drive === "MIT" ? "urdf" : "none",
@@ -222,7 +223,7 @@ export function terminal(command_id: string, plan = examplePlan()): BridgeEnvelo
           condition: plan.condition,
           joint_mask: s.joint_mask,
           beta: [-0.90628, -0.004, 0.57, -0.149, 0.142, -0.023, 0.079, 0.00007, 0.0025, -0.0007],
-          review_poses: s.sampling_policy ? [3, 5] : s.relax_j13 ? [1] : [],
+          review_poses: s.sampling_policy === "measured_j123" ? [3, 5] : s.relax_j13 ? [1] : [],
           baseline: base,
           held_out: held,
           rmse_per_joint: train,
@@ -235,16 +236,16 @@ export function terminal(command_id: string, plan = examplePlan()): BridgeEnvelo
             pose: x.index,
             count: 125,
             position: !i && s.relax_j13 ? [0.414474, x.target[1], -0.299649, ...x.target.slice(3)] : x.target,
-            first_ns: String(i * 3000 + 1),
-            last_ns: String(i * 3000 + 2000),
+            first_ns: String(i * 3000000000 + 1),
+            last_ns: String(i * 3000000000 + 2000000001),
             review_mask: !i && s.relax_j13 ? 5 : 0,
             ...(s.sampling_policy && { min_sample_clearance_mm: 84.65 }),
-            ...(s.sampling_policy &&
+            ...(s.sampling_policy === "measured_j123" &&
               i === 2 && {
                 position: [0.408751, -1.078622, -0.74445, 0.279812, -0.247005, 0.340085],
                 review_mask: 5,
               }),
-            ...(s.sampling_policy &&
+            ...(s.sampling_policy === "measured_j123" &&
               i === 4 && {
                 position: [0.408751, -0.332074, -1.215571, 0.279812, 0.235943, -0.341611],
                 review_mask: 7,

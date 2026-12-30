@@ -90,7 +90,7 @@ Robot View 的[快速点动](docs/basic-features.md#快速点动)支持基座和
 
 在 Robot View 中，MIT 手动 TCP 和机械臂点动收到 MoveIt 成功回执并连续停稳 200 ms 后，可以从新鲜实测位置再次规划。「运动控制」显示实际偏差，超出参考值时也不会仅因该偏差进入 HOLD。完成不代表末端精确到位。POS_VEL、自动抓取和夹爪仍按原规则验收。此功能需要配套更新桌面端和 Bridge。
 
-**[重力与摩擦力辨识](docs/gravity-identification.md)** 使用普通七轴轨迹。重力支持 MIT 或 POS_VEL，默认 12 姿，可选 24 姿。MIT 小行程可选按实测姿态采样并复核 J1–J3。摩擦使用 MIT 单轴往返。在各自面板启动服务、预览路径、确认执行并查看阶段。两个服务可同时就绪，运动互斥。启动服务不会发运动命令，任务结束不自动回零或应用参数。
+**[重力与摩擦力辨识](docs/gravity-identification.md)** 使用普通七轴轨迹。重力支持 MIT 或 POS_VEL，默认 12 姿，可选 24 姿。换姿速度可填写，默认 0.5 rad/s，受规划和驱动会话上限约束。POS_VEL 可选连续短窗。MIT 小行程可选按实测姿态采样并复核 J1–J3。摩擦使用 MIT 单轴往返。在各自面板启动服务、预览路径、确认执行并查看阶段。两个服务可同时就绪，运动互斥。启动服务不会发运动命令，任务结束不自动回零或应用参数。
 
 [配套规划模型](https://phamstered.github.io/rebotarm-ros2-stack/worktable)在 `base_link` 下设置顶面 z=0 的工作台。两种任务都检查 MoveIt 场景与实时净空。接触或疑似接触时停用整批数据。Jetson 记录同帧实测角与力矩，重力求解 10 个组合参数，摩擦按实测速率与正反向配对拟合。升级见[配套更新](docs/deploy-bridge.md#paired-update)。
 
@@ -109,7 +109,7 @@ npm run tauri dev
 
 ### 一次更新 Mac 和 Jetson
 
-本版须先安装带 `Identification.action`、`IdentificationControl.srv`、重力回归与摩擦配对、MoveIt 工作台的配套控制栈。配套脚本只更新桌面和 Bridge。新进程须声明 `identification_action_version=2`。旧接口不能执行新版辨识。要使用按实测姿态采样，还需控制栈与 Bridge 同时支持 `sampling_policy=measured_j123`，预览应回显六轴上限。
+本版须先安装带 `Identification.action`、`IdentificationControl.srv`、重力回归与摩擦配对、MoveIt 工作台的配套控制栈。配套脚本只更新桌面和 Bridge。新进程须声明 `identification_action_version=2`。旧接口不能执行新版辨识。要使用按实测姿态采样，还需控制栈与 Bridge 同时支持 `sampling_policy=measured_j123`，预览应回显六轴上限。POS_VEL 新预览须回显 `motor_speed_limit`，连续短窗须支持 `sampling_policy=pos_vel_plateau`。
 
 ### 安装到 macOS（`install:mac`）
 

@@ -294,7 +294,8 @@ export function useIdentificationAction({
       session.boot_id !== x.drive?.boot_id ||
       session.control_epoch !== x.drive.control_epoch ||
       session.lease_id !== x.drive.lease_id ||
-      session.source_id !== x.drive.source_id
+      session.source_id !== x.drive.source_id ||
+      (p.data.drive === "POS_VEL" && p.data.motor_speed_limit !== x.drive.motor_speed_limit)
     )
       return "预览与当前管理进程或驱动会话不一致。";
     if (x.urdf !== p.urdf) return "URDF 已变化，请重新预览。";

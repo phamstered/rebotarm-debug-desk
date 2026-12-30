@@ -50,12 +50,18 @@ fn settings(kind: &str, cfg: &Value) -> bool {
             r == false || (r == true && cfg["drive"] == "MIT" && profile == Some("standard"))
         })
         && cfg.get("sampling_policy").is_none_or(|p| {
-            p == "measured_j123"
-                && cfg["drive"] == "MIT"
-                && profile == Some("standard")
-                && cfg["relax_j13"] != true
+            cfg["relax_j13"] != true
+                && ((p == "measured_j123" && cfg["drive"] == "MIT" && profile == Some("standard"))
+                    || (p == "pos_vel_plateau"
+                        && cfg["drive"] == "POS_VEL"
+                        && cfg["settle_s"].as_f64() == Some(0.30)
+                        && cfg["window_s"].as_f64() == Some(0.20)))
         })
-        && range(&cfg["speed"], 0.001, 0.15)
+        && range(
+            &cfg["speed"],
+            0.001,
+            if cfg["drive"] == "MIT" { 2. } else { 1. },
+        )
         && range(&cfg["settle_s"], 0.01, 60.)
         && range(&cfg["window_s"], 0.1, 60.)
 }
@@ -224,7 +230,7 @@ mod tests {
             ("joint_mask", json!(0)),
             ("window_s", json!(0.09)),
             ("profile", json!("wide")),
-            ("speed", json!(0.151)),
+            ("speed", json!(2.001)),
             ("settle_s", json!(0)),
             ("timeout_ms", json!(251)),
             ("max_effort_nm", json!(29)),
@@ -232,6 +238,29 @@ mod tests {
             ("trajectory", json!([])),
         ] {
             let mut bad = valid.clone();
+            bad["settings"][key] = value;
+            assert!(validate(op, &bad).is_err());
+        }
+        let mut pos = valid.clone();
+        for speed in [0.151, 0.5, 1., 2.] {
+            pos["settings"]["speed"] = json!(speed);
+            assert!(validate(op, &pos).is_ok());
+        }
+        pos["settings"]["drive"] = json!("POS_VEL");
+        pos["settings"]["relax_j13"] = json!(false);
+        pos["settings"]["sampling_policy"] = json!("pos_vel_plateau");
+        pos["settings"]["settle_s"] = json!(0.3);
+        pos["settings"]["window_s"] = json!(0.2);
+        pos["settings"]["speed"] = json!(1.);
+        assert!(validate(op, &pos).is_ok());
+        for (key, value) in [
+            ("drive", json!("MIT")),
+            ("speed", json!(1.001)),
+            ("relax_j13", json!(true)),
+            ("settle_s", json!(0.29)),
+            ("window_s", json!(0.19)),
+        ] {
+            let mut bad = pos.clone();
             bad["settings"][key] = value;
             assert!(validate(op, &bad).is_err());
         }

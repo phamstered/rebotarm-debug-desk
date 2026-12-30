@@ -208,7 +208,7 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 ```json
 {"op":"identification_server","request_id":"r1","kind":"gravity","operation":"start_server"}
 {"op":"identification_server","request_id":"r2","kind":"gravity","operation":"get_status"}
-{"op":"identification_server","request_id":"r3","kind":"gravity","operation":"preview","settings":{"drive":"MIT","profile":"standard","max_effort_nm":10,"timeout_ms":250,"pose_count":24,"joint_mask":30,"speed":0.15,"settle_s":1.5,"window_s":1,"relax_j13":false}}
+{"op":"identification_server","request_id":"r3","kind":"gravity","operation":"preview","settings":{"drive":"MIT","profile":"standard","max_effort_nm":10,"timeout_ms":250,"pose_count":24,"joint_mask":30,"speed":0.5,"settle_s":1.5,"window_s":1,"relax_j13":false}}
 {"op":"identification_server","request_id":"r4","kind":"friction","operation":"preview","settings":{"drive":"MIT","profile":"triple","max_effort_nm":10,"timeout_ms":250,"axis":2}}
 {"op":"identification_server","request_id":"r5","kind":"gravity","operation":"stop_server"}
 ```
@@ -218,20 +218,23 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 | 设置 | 范围 |
 | --- | --- |
 | 公共 | `profile=standard / wide`，`max_effort_nm` 为 0.001–28，`timeout_ms` 为 1–250。`drive` 必须匹配普通七轴轨迹 |
-| 重力 | `drive=MIT / POS_VEL`，`pose_count=12 / 24`，`joint_mask` 为 J2–J6 的非空位集（默认 30）。`speed` 为 0.001–0.15 rad/s，`settle_s` 为 0.01–60，`window_s` 为 0.1–60。布尔 `relax_j13` 和可选字符串 `sampling_policy` 见下表 |
+| 重力 | `drive=MIT / POS_VEL`，`pose_count=12 / 24`，`joint_mask` 为 J2–J6 的非空位集（默认 30）。`speed` 默认 0.5 rad/s，MIT 为 0.001–2，POS_VEL 为 0.001–1 且不超过当前会话上限，`settle_s` 为 0.01–60，`window_s` 为 0.1–60。布尔 `relax_j13` 和可选字符串 `sampling_policy` 见下表 |
 | 摩擦 | `drive=MIT`，`axis` 为 1–6 的单个整数。另支持小行程 `profile=triple` |
 
-重力预览按以下组合绑定到位策略。没有修改到位时限、JTC 跟踪条件或驱动模式。后两行仅限 `drive=MIT, profile=standard`，支持 12 / 24 姿。
+重力预览按以下组合绑定到位策略。没有修改到位时限、JTC 跟踪条件或驱动模式。两种放宽仅限 `drive=MIT, profile=standard`，连续短窗仅限 POS_VEL。均支持 12 / 24 姿。
 
 | `relax_j13` | `sampling_policy` | J1–J6 绝对偏差上限 rad | 允许的 `review_mask` 位 |
 | --- | --- | --- | --- |
 | `false` 或省略 | 省略 | 六轴均 0.030 | 0 |
 | `true` | 省略 | 0.055、0.030、0.055、0.030、0.030、0.030 | 1、4 |
 | `false` 或省略 | `"measured_j123"` | 0.055、0.040、0.065、0.030、0.030、0.030 | 1、2、4 |
+| `false` 或省略 | `"pos_vel_plateau"` | 到位 0.030，位置观察与短窗均为 0.005 | 0 |
 
+- POS_VEL 重力预览和报告的 `preview` 必须回显 `motor_speed_limit`，与当前会话核对。默认值随较低的上限下调，不接受超限手填值。旧版导出文件缺少此字段时，只接受未选连续短窗且速度不超过 0.15 rad/s 的 POS_VEL 报告。MIT 无此字段。`speed` 约束换姿峰值，实际时长还满足 2 rad/s² 的加速度上限和 1 秒的最短段时长。
+- 连续短窗固定 `settle_s=0.30`、`window_s=0.20`。连续 2 秒位置误差和各轴峰峰值均不超过 0.005 rad，速度不超过 0.10 rad/s，反馈间隔不超过 50 ms。维持观察条件，再连续低速静稳和采样，原始速度不超过 0.020 rad/s，漂移不超过 0.002 rad。每窗至少 10 帧，跨度至少 200000000 ns，`min_sample_clearance_mm` 至少 80。记录编号仍为 7 / 8。JSONL 首行增加 `sampling_policy`、`observation_s`、`observation_range_rad`、`observation_speed_rad_s`、`max_gap_s`。
 - 预览请求不能直接传容差向量。未知值、`null`、策略冲突或摩擦任务携带该策略时拒绝。Bridge 补齐缺省的 `relax_j13=false`。旧 Bridge 或控制栈不支持新字段时预览失败，不得静默降级。切换设置须重新预览、确认。执行仍只携带该预览编号和原确认字段。
-- 仅新策略在预览 `state.tolerance_by_joint_rad` 和报告 `preview` 中返回固定六元组，`windows[].min_sample_clearance_mm` 必须至少 80。窗口 `review_mask` 对所有入窗帧偏差大于 0.030 rad 的关节执行按位或，J1、J2、J3 分别占 1、2、4。未标记关节的窗口均值必须在 0.030 rad 内。标记关节的均值不得越过对应上限。`review_poses` 列出所有非零掩码的姿态序号。
-- 新策略的 MIT JSONL 首行包含 `sampling_policy`、`tolerance_by_joint_rad` 和仅供记录的 `mode=9`。服务协议仍为 v2，不新增固件控制模式。
+- 仅 MIT 按实测姿态采样在预览 `state.tolerance_by_joint_rad` 和报告 `preview` 中返回固定六元组，`windows[].min_sample_clearance_mm` 必须至少 80。窗口 `review_mask` 对所有入窗帧偏差大于 0.030 rad 的关节执行按位或，J1、J2、J3 分别占 1、2、4。未标记关节的窗口均值必须在 0.030 rad 内。标记关节的均值不得越过对应上限。`review_poses` 列出所有非零掩码的姿态序号。
+- 按实测姿态采样的 MIT JSONL 首行包含 `sampling_policy`、`tolerance_by_joint_rad` 和仅供记录的 `mode=9`。服务协议仍为 v2，不新增固件控制模式。
 
 预览返回的 `state` 含 `kind / drive / settings`、`preview_id`、`valid_for_s`、`model_id`、`scene`、`session`、`start`、`gripper_m`、`pose_count`、`segments`、`duration_s`、`peak_effort_nm`、`clearance_mm`。`session` 绑定 `manager_pid / boot_id / source_id / control_epoch / lease_id`。各段 `index` 从 1 开始，包含六轴 `target`、时间、峰值和净空。摩擦还含 `limits / speeds`，重力整组还含 `rank / condition / worst_fold_condition`。预览的 `gravity_source` 指示采集期间使用的重力前馈，POS_VEL 为 `none`，MIT 重力任务为 `urdf`，MIT 摩擦任务允许 `urdf` 或 `regressor`。仅 `regressor` 同时返回 `gravity_beta[10]`，报告与本次预览必须一致。
 

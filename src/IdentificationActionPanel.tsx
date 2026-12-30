@@ -15,6 +15,7 @@ import {
   stageGroups,
   stages,
   titles,
+  transitionCap,
   type Feedback,
   type GravitySettings,
   type IdentificationSettings,
@@ -57,13 +58,18 @@ const samplingOptions = [
   ["measured_j123", "按实测姿态采样", "J1 0.055、J2 0.040、J3 0.065 rad，其余轴 0.030 rad"],
 ] as const;
 
+const posVelSamplingOptions = [
+  ["strict", "严格到位", "六轴容差 0.030 rad，时长可自定"],
+  ["pos_vel_plateau", "连续短窗", "观察 2 s · 静稳 0.30 s · 采样 0.20 s"],
+] as const;
+
 function Sampling({ value, update }: { value: GravitySettings; update: (next: GravitySettings) => void }) {
   const name = useId();
   const choice = samplingChoice(value);
   return (
     <fieldset className="ia-fields ia-sampling">
-      <legend>到位判定</legend>
-      {samplingOptions.map(([id, label, limits]) => (
+      <legend>{value.drive === "POS_VEL" ? "静稳与采样" : "到位判定"}</legend>
+      {(value.drive === "POS_VEL" ? posVelSamplingOptions : samplingOptions).map(([id, label, limits]) => (
         <label className="ia-check" key={id}>
           <input type="radio" name={name} checked={choice === id} onChange={() => update(selectSampling(value, id))} />
           <span>
@@ -72,21 +78,32 @@ function Sampling({ value, update }: { value: GravitySettings; update: (next: Gr
           </span>
         </label>
       ))}
-      {choice !== "strict" && <small>偏差超过 0.030 rad 的关节会标记复核。请先排除外力和接触。</small>}
+      {choice === "pos_vel_plateau" ? (
+        <small>
+          六轴位置误差和波动范围均须在 0.005 rad 内。静稳与采样速度不超过 0.02 rad/s，采样中断即失败。
+          短窗对力矩波动更敏感，请先排除外力和接触。
+        </small>
+      ) : (
+        choice !== "strict" && <small>偏差超过 0.030 rad 的关节会标记复核。请先排除外力和接触。</small>
+      )}
     </fieldset>
   );
 }
 
 function Settings({
+  speedLimit,
   value: c,
   update,
   disabled,
 }: {
+  speedLimit?: number;
   value: IdentificationSettings;
   update: (cfg: IdentificationSettings) => void;
   disabled: boolean;
 }) {
   const gravity = "pose_count" in c;
+  const cap = transitionCap(c.drive, speedLimit);
+  const plateau = gravity && c.sampling_policy === "pos_vel_plateau";
   const number = (
     key: "speed" | "settle_s" | "window_s" | "timeout_ms" | "max_effort_nm",
     label: string,
@@ -102,6 +119,7 @@ function Settings({
           min={min}
           max={max}
           step="any"
+          disabled={plateau && (key === "settle_s" || key === "window_s")}
           value={Number.isFinite(v) ? Number(v) : ""}
           onChange={(event) => update({ ...c, [key]: event.currentTarget.valueAsNumber })}
         />
@@ -119,7 +137,10 @@ function Settings({
             aria-pressed={p === c.profile}
             onClick={() => {
               if (!gravity) update({ ...c, profile: p });
-              else if (p !== "triple") update({ ...(p === "standard" ? c : selectSampling(c, "strict")), profile: p });
+              else if (p !== "triple") {
+                const next = p === "wide" && c.drive === "MIT" ? selectSampling(c, "strict") : c;
+                update({ ...next, profile: p });
+              }
             }}
           >
             {p === "standard" ? "小行程" : p === "wide" ? "大行程" : "三档对照"}
@@ -141,7 +162,14 @@ function Settings({
             ))}
           </div>
           <small>每姿独立停稳采样。24 姿保留前 12 姿，再增加 12 个不同构型。</small>
-          {c.drive === "MIT" && c.profile === "standard" ? (
+          <div className="ia-numbers">
+            {number("speed", "换姿速度 rad/s", 0.001, cap || 1)}
+          </div>
+          <small>
+            {cap ? "峰值上限 " + cap + " rad/s" : "等待会话速度上限"}。
+            {c.drive === "POS_VEL" ? "受轨迹会话限速和加速度约束。" : "短行程还受加速度限制。"}
+          </small>
+          {c.drive === "POS_VEL" || c.profile === "standard" ? (
             <Sampling value={c} update={update} />
           ) : (
             <p>严格到位，六轴容差均为 0.030 rad。</p>
@@ -171,7 +199,6 @@ function Settings({
       <details>
         <summary>采样与保护参数</summary>
         <div className="ia-numbers">
-          {gravity && number("speed", "换姿速度 rad/s", 0.001, 0.15)}
           {gravity && number("settle_s", "静稳时间 s", 0.01, 60)}
           {gravity && number("window_s", "采样窗口 s", 0.1, 60)}
           {number("max_effort_nm", "模型力矩上限 N·m", 0.001, 28)}
@@ -205,7 +232,7 @@ function Settings({
 function Preview({ plan: p }: { plan: Plan }) {
   const segment = p.segments[0];
   const choice = "pose_count" in p.settings ? samplingChoice(p.settings) : undefined;
-  const sampling = samplingOptions.find(([id]) => id === choice);
+  const sampling = (p.drive === "POS_VEL" ? posVelSamplingOptions : samplingOptions).find(([id]) => id === choice);
   return (
     <div className="ia-stack ia-preview" aria-label="路径预览">
       <div className="id-row">
@@ -245,8 +272,9 @@ function Preview({ plan: p }: { plan: Plan }) {
       </div>
       {sampling && (
         <small>
+          {"pose_count" in p.settings && <>换姿 {p.settings.speed} rad/s · </>}
           {sampling[1]} · {sampling[2]}
-          {p.tolerance_by_joint_rad && "。每帧采样前复检碰撞，桌面净空至少 80 mm。"}
+          {(p.tolerance_by_joint_rad || choice === "pos_vel_plateau") && "。每帧采样前复检碰撞，桌面净空至少 80 mm。"}
         </small>
       )}
       {p.kind === "friction" && (
@@ -545,16 +573,14 @@ export function IdentificationActionPanel(props: Props) {
     if (active) onActivity(kind);
   }, [!!active, kind, onActivity]);
   useEffect(() => {
-    if (kind === "gravity")
-      set((prev) =>
-        "pose_count" in prev
-          ? {
-              ...(mode === "MIT" ? prev : selectSampling(prev, "strict")),
-              drive: mode,
-              speed: mode === "POS_VEL" ? Math.min(prev.speed, drive?.motor_speed_limit ?? 0.15) : prev.speed,
-            }
-          : prev,
-      );
+    if (kind !== "gravity") return;
+    set((prev) => {
+      if (!("pose_count" in prev)) return prev;
+      const cap = transitionCap(mode, drive?.motor_speed_limit);
+      const next = mode === prev.drive ? prev : selectSampling(prev, "strict");
+      const speed = cap ? Math.min(prev.speed, cap) : prev.speed;
+      return prev.drive === mode && prev.speed === speed ? prev : { ...next, drive: mode, speed };
+    });
   }, [mode, drive?.motor_speed_limit, kind]);
 
   const layout = useRef<HTMLDivElement>(null);
@@ -625,6 +651,7 @@ export function IdentificationActionPanel(props: Props) {
         <section className="id-card ia-stack">
           <Settings
             value={settings}
+            speedLimit={drive?.motor_speed_limit}
             disabled={disabled}
             update={(v) => {
               a.clear();

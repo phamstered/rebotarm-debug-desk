@@ -62,15 +62,18 @@ inline std::string settings(const Tree &req) {
     if (relax!="false" && (relax!="true" || drive!="MIT" || profile!="standard"))
       throw std::runtime_error("仅 MIT 标准行程可放宽 J1、J3");
     out << ",\"relax_j13\":" << relax;
+    // Static B601 bounds only. The Action server also checks its live lease.
+    number("speed",.001,drive=="MIT" ? 2. : 1.);
+    const auto settle=number("settle_s",.01,60);
+    const auto window=number("window_s",.1,60);
     if (cfg.count("sampling_policy")) {
-      if (cfg.get<std::string>("sampling_policy")!="measured_j123" || relax!="false" ||
-          drive!="MIT" || profile!="standard")
-        throw std::runtime_error("按实测姿态采样仅限 MIT 小行程，不能叠加其他策略");
-      out << ",\"sampling_policy\":\"measured_j123\"";
+      const auto policy=cfg.get<std::string>("sampling_policy");
+      const bool measured=policy=="measured_j123" && drive=="MIT" && profile=="standard";
+      const bool plateau=policy=="pos_vel_plateau" && drive=="POS_VEL" && settle==.30 && window==.20;
+      if (relax!="false" || !(measured || plateau))
+        throw std::runtime_error("采样策略与驱动、行程或采样时长不匹配");
+      out << ",\"sampling_policy\":\"" << policy << '"';
     }
-    number("speed",.001,.15);
-    number("settle_s",.01,60);
-    number("window_s",.1,60);
   } else number("axis",1,6,true);
   number("max_effort_nm",.001,28);
   number("timeout_ms",1,250);

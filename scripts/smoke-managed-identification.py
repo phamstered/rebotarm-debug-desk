@@ -76,6 +76,7 @@ def exercise(ws, peer, preset, full, beta=None):
     kind = "friction" if preset == "friction" else "gravity"
     other = "gravity" if kind == "friction" else "friction"
     mode = "POS_VEL" if peer.pos_vel_gravity else "MIT"
+    plateau = kind == "gravity" and peer.pos_vel_gravity and os.environ.get("TEST_POS_PLATEAU") == "1"
     measured = kind == "gravity" and getattr(peer, "measured_j123", False)
 
     def ready():
@@ -89,7 +90,7 @@ def exercise(ws, peer, preset, full, beta=None):
     wait_for(ready, timeout=15)
     helper = Path(__file__).resolve().parents[1] / "src-tauri/src/trajectory_drive_remote.py"
     overlay = Path(get_package_prefix("microros_stm32h723_bridge")).parent.parent
-    result = subprocess.run([sys.executable, helper, "ready", "--drive", mode, "--mask", "127", "--speed", "0.2"],
+    result = subprocess.run([sys.executable, helper, "ready", "--drive", mode, "--mask", "127", "--speed", str(peer.speed_limit)],
                             text=True, stdout=subprocess.PIPE, check=True, timeout=30,
                             env=dict(os.environ, LEADER_FOLLOWER_WS=str(overlay)))
     receipt = json.loads(result.stdout.split("ROBOT_CONSOLE_TRAJECTORY_RECEIPT=")[1])
@@ -114,6 +115,10 @@ def exercise(ws, peer, preset, full, beta=None):
         cfg = dict(drive=mode, profile=profile, axis=1, max_effort_nm=10., timeout_ms=250)
     else:
         cfg = stack.settings(peer)
+        if plateau:
+            cfg.update(sampling_policy="pos_vel_plateau", settle_s=.30, window_s=.20)
+        if os.environ.get("TEST_GRAVITY_SPEED"):
+            cfg.update(speed=float(os.environ["TEST_GRAVITY_SPEED"]))
 
     def execute(cancel=False, trip=False, shutdown=False):
         wait_for(ready)
@@ -122,6 +127,9 @@ def exercise(ws, peer, preset, full, beta=None):
         if measured:
             assert plan["settings"]["sampling_policy"] == "measured_j123"
             assert plan["tolerance_by_joint_rad"] == [.055, .04, .065, .03, .03, .03]
+        if plateau:
+            assert plan["motor_speed_limit"] == peer.speed_limit
+            assert plan["settings"] == cfg and "tolerance_by_joint_rad" not in plan
         expected = "none" if peer.pos_vel_gravity else ("regressor" if beta else "urdf")
         assert plan["gravity_source"] == expected and plan.get("gravity_beta") == beta, plan
         if kind == "gravity":
@@ -229,6 +237,15 @@ def exercise(ws, peer, preset, full, beta=None):
             if measured:
                 assert header["mode"] == 9 and header["sampling_policy"] == "measured_j123"
                 assert header["tolerance_by_joint_rad"] == report["preview"]["tolerance_by_joint_rad"]
+            if kind == "gravity":
+                assert header["transition_speed_rad_s"] == cfg["speed"]
+            if plateau:
+                assert header["sampling_policy"] == "pos_vel_plateau" and header["observation_s"] == 2.
+                assert header["drift_rad"] == .002 and header["speed_rad_s"] == .02
+                assert not report["review_poses"]
+                for w in report["windows"]:
+                    assert w["min_sample_clearance_mm"] >= 80 and w["count"] >= 10
+                    assert int(w["last_ns"]) - int(w["first_ns"]) >= 200000000
             frames, captured, previous = 0, 0, 0
             sweep_origins, sweep_targets = set(), set()
             last_phase = None
@@ -373,4 +390,5 @@ def run(peer, preset, full=False):
 if __name__ == "__main__":
     stack.main(gravity_test=lambda peer, full: run(
                    peer, "gravity_pos_vel" if peer.pos_vel_gravity else "gravity", full),
-               friction_test=lambda peer: run(peer, "friction"))
+               friction_test=lambda peer: run(peer, "friction"),
+               speed_limit=.5 if os.environ.get("TEST_POS_PLATEAU") == "1" else .2)
