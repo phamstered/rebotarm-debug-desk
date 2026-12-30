@@ -473,3 +473,83 @@
   min-width: 180px;
   flex: 1;
 }
+.ia-evidence {
+  container: evidence / inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px solid #29495c;
+  background: #0c1d29;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.ia-evidence .id-row {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ia-evidence progress {
+  width: 100%;
+  height: 6px;
+  accent-color: #e6b468;
+}
+.ia-evidence[data-quiet="true"] progress {
+  accent-color: var(--cyan);
+}
+.ia-evidence[data-quiet="true"] strong {
+  color: var(--cyan);
+}
+.ia-live-values {
+  display: flex;
+  gap: 6px 18px;
+  flex-wrap: wrap;
+  color: #abc3d4;
+}
+.ia-live-values b {
+  color: #e2f9ff;
+}
+.ia-evidence details > * + * {
+  margin-top: 10px;
+}
+.ia-evidence summary {
+  cursor: pointer;
+  line-height: 1.5;
+}
+.ia-evidence select {
+  max-width: 100%;
+}
+.ia-evidence .id-row select {
+  color-scheme: dark;
+  font: inherit;
+  padding: 5px 9px;
+  border-radius: 5px;
+  color: #daf3f8;
+  background: #102b38;
+  border: 1px solid #345464;
+}
+.ia-stability-tables {
+  display: grid;
+  gap: 10px 20px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr));
+}
+.ia-evidence small {
+  display: block;
+  line-height: 1.55;
+}
+.ia-evidence .id-scroll table {
+  min-width: 0;
+  width: 100%;
+}
+.ia-evidence .id-scroll tr > :last-child {
+  min-width: 0;
+  white-space: nowrap;
+}
+@container evidence (max-width: 420px) {
+  .ia-evidence .id-scroll :is(th, td) {
+    padding: 6px 3px;
+    font-size: 11px;
+  }
+}

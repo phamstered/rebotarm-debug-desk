@@ -278,11 +278,20 @@ describe("identification actions v2", () => {
       expect(canSuggestMeasured({ ...failure, ...change }, cfg)).toBe(false);
     expect(canSuggestMeasured(failure, { ...gravity, sampling_policy: "measured_j123" })).toBe(false);
   });
-  it("keeps the 3 mrad start gate and HOME check independent of sampling tolerance", () => {
+  it("keeps the inclusive 30 mrad preview gate and HOME check independent of sampling tolerance", () => {
     expect(matchesStart(start, start)).toBe(true);
     expect(matchesStart([0, -0.7, -0.8, 0, 0, 0], start)).toBe(false);
     expect(matchesStart([-0.2, -0.7, -0.8, 0.003, 0, 0], start)).toBe(true);
-    expect(matchesStart([-0.2, -0.7, -0.8, 0.003001, 0, 0], start)).toBe(false);
+    expect(matchesStart([-0.2, -0.7, -0.8, 0.003001, 0, 0], start)).toBe(true);
+    for (const sign of [-1, 1]) {
+      for (let j = 0; j < 6; ++j) {
+        const q = [...start];
+        q[j] += sign * .03;
+        expect(matchesStart(q, start)).toBe(true);
+        q[j] += sign * .000001;
+        expect(matchesStart(q, start)).toBe(false);
+      }
+    }
     expect(matchesStart([NaN, ...start.slice(1)], start)).toBe(false);
     const check = checkLocalPath(xml, { ...gravity, profile: "wide" });
     expect(check([0, -0.01, -0.01, 0, 0, 0])).toBe("");

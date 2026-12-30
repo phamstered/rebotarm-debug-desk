@@ -279,6 +279,28 @@ export type RobotTaskState = {
 /** Optional, fixed MIT-only gravity policy. Omission preserves strict / legacy J1,J3 settings. */
 export type GravitySamplingPolicy = "measured_j123" | "pos_vel_plateau";
 
+/** Jetson identification evidence. Validate raw state and report before consuming these fields. */
+export const identificationStartReasons = ["ready", "feedback", "speed", "gap", "span", "observing", "oscillation", "warming", "history"] as const;
+export type StartCheck = {
+  ready: boolean;
+  revision: number;
+  quiet_ms: number;
+  reason: (typeof identificationStartReasons)[number];
+  axis: number;
+  value: number;
+  invalidated: string;
+};
+
+export type WindowStability = {
+  position_span_rad: number[];
+  velocity_peak_rad_s: number[];
+  velocity_rms_rad_s: number[];
+  effort_std_nm: number[];
+  effort_span_nm: number[];
+  effort_slope_nm_s: number[];
+  effort_half_delta_nm: number[];
+};
+
 export type BridgeEnvelope = {
   runtime_gateway?: boolean;
   runtime?: RobotTaskState;

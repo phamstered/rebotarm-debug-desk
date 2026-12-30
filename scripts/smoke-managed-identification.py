@@ -10,6 +10,8 @@ sweep with the learned model and rollback, all in this mock-only namespace.
 TEST_GRAVITY_TABLE_HOLD=1 injects low synthetic feedback and checks the latched stop.
 """
 import json
+import math
+import statistics
 import os
 from pathlib import Path
 import socket
@@ -122,8 +124,11 @@ def exercise(ws, peer, preset, full, beta=None):
 
     def execute(cancel=False, trip=False, shutdown=False):
         wait_for(ready)
+        wait_for(lambda: manage("get_status")["start_check"]["ready"], timeout=8)
         plan = manage("preview", settings=cfg)
         assert plan["drive"] == mode and plan["clearance_mm"] >= 80, plan
+        assert plan["start_quiet_ms"] == 300 and plan["start_tolerance_rad"] == .03
+        assert not plan["start_check"]["invalidated"]
         if measured:
             assert plan["settings"]["sampling_policy"] == "measured_j123"
             assert plan["tolerance_by_joint_rad"] == [.055, .04, .065, .03, .03, .03]
@@ -247,6 +252,7 @@ def exercise(ws, peer, preset, full, beta=None):
                     assert w["min_sample_clearance_mm"] >= 80 and w["count"] >= 10
                     assert int(w["last_ns"]) - int(w["first_ns"]) >= 200000000
             frames, captured, previous = 0, 0, 0
+            accepted = {}
             sweep_origins, sweep_targets = set(), set()
             last_phase = None
             for line in events:
@@ -260,6 +266,8 @@ def exercise(ws, peer, preset, full, beta=None):
                 last_phase = row["phase"]
                 assert last_phase != "ABORTING"
                 captured += last_phase == "CAPTURING"
+                if kind == "gravity" and last_phase == "CAPTURING":
+                    accepted.setdefault(row["pose"], []).append(row)
                 if "sweep_band" in row:
                     assert kind == "friction" and last_phase == "MOVING"
                     origin = int(row["sweep_origin_ns"])
@@ -270,6 +278,15 @@ def exercise(ws, peer, preset, full, beta=None):
             assert last_phase == "VERIFY_STOP"
             if kind == "gravity":
                 assert captured == report["selected_frames"] and not sweep_targets
+                for window in report["windows"]:
+                    readings = accepted[window["pose"]]
+                    assert len(readings) == window["count"]
+                    for j in range(6):
+                        tau = [r["effort"][j] for r in readings]
+                        quality = window["stability"]
+                        assert math.isclose(quality["effort_std_nm"][j], statistics.pstdev(tau), abs_tol=1e-9)
+                        assert math.isclose(quality["effort_span_nm"][j], max(tau) - min(tau), abs_tol=1e-9)
+                        assert quality["velocity_peak_rad_s"][j] <= .02
             else:
                 speeds = report["preview"]["segments"][0]["speeds"]
                 assert len(sweep_origins) == 1

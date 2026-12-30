@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import type { BridgeClient } from "./bridge";
 import { bridgeReceivedAt } from "./nativeBridgeLogic";
-import { MAX_SAMPLES, readArmSample, type Dataset } from "./identificationDataLogic";
+import { StartMonitor, stillSpeed, type StartDiagnosis } from "./identificationStartLogic";
+import { MAX_SAMPLES, readTimedArmSample, type Dataset } from "./identificationDataLogic";
 import type { Report } from "./identificationActionLogic";
 import type { IdentificationSample } from "./identificationFitLogic";
 
@@ -19,7 +20,7 @@ export type CaptureInputs = {
   urdf: string;
   connectionKey?: string;
 };
-const moving = (s: IdentificationSample) => s.velocity.some((v) => Math.abs(v) > 0.02);
+const moving = (s: IdentificationSample) => s.velocity.some((v) => Math.abs(v) > stillSpeed);
 function snapshot(run: Capture) {
   const rows = run.samples;
   const end = rows.at(-1)?.timeS ?? 0;
@@ -44,8 +45,9 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
   const [progress, setProgress] = useState<ReturnType<typeof snapshot>>();
   const [feedback, setFeedback] = useState("等待六轴反馈");
   const [positions, setPositions] = useState<number[]>();
-  const [inMotion, setInMotion] = useState(false);
-  const latest = useRef<{ sample: IdentificationSample; at: number } | undefined>(undefined);
+  const [monitor] = useState(() => new StartMonitor());
+  const [diagnosis, setDiagnosis] = useState<StartDiagnosis>();
+  const latest = useRef<{ sample: IdentificationSample; sourceNs: bigint; at: number } | undefined>(undefined);
   const check = useRef("");
   check.current = blocked;
 
@@ -118,7 +120,8 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       setProgress(undefined);
       setPositions(undefined);
       setLegacy(undefined);
-      setInMotion(false);
+      monitor.reset();
+      setDiagnosis(undefined);
       setFeedback("等待六轴反馈");
       setPrevious(false);
       setNotice("");
@@ -135,18 +138,29 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       }
       if (row.op !== "topic_message" || row.topic !== topic) return;
       try {
-        const sample = readArmSample(row.data);
+        const { sample, sourceNs } = readTimedArmSample(row.data);
         const now = performance.now(),
           at = bridgeReceivedAt(row, now);
         if (now - at > 500) throw new Error("反馈在接收队列中已过期");
         const last = latest.current;
-        if (last && sample.timeS <= last.sample.timeS) {
-          if (sample.timeS === last.sample.timeS) return;
+        if (last && sourceNs <= last.sourceNs) {
+          if (sourceNs === last.sourceNs) return;
           throw new Error("关节源时间倒退，请重新采样");
         }
-        latest.current = { sample, at };
+        latest.current = { sample, sourceNs, at };
         issue = "";
-        if (!last || moving(last.sample) !== moving(sample)) setInMotion(moving(sample));
+        const before = monitor.check;
+        if (last && (at - last.at > 500 || sourceNs - last.sourceNs >= 250_000_000n))
+          monitor.reset("六轴反馈中断，请重新预览。");
+        monitor.observe(sourceNs, sample);
+        // Never wait for the display timer to revoke a confirmation.
+        if (
+          !last ||
+          before.ready !== monitor.check.ready ||
+          before.invalidated !== monitor.check.invalidated ||
+          moving(last.sample) !== moving(sample)
+        )
+          setDiagnosis(monitor.diagnostics());
         const run = session.current;
         if (!run || at < run.started) return;
         if (check.current) {
@@ -166,6 +180,8 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
         latest.current = undefined;
         issue = reason instanceof Error ? reason.message : String(reason);
         setFeedback(issue);
+        monitor.reset(issue);
+        setDiagnosis(undefined);
         setPositions(undefined);
         finish(issue);
       }
@@ -175,6 +191,8 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
       const last = latest.current;
       const error = issue || (!last ? "等待六轴反馈" : performance.now() - last.at > 500 ? "六轴反馈已过期" : "");
       setFeedback(error);
+      if (error && monitor.check.reason !== "feedback") monitor.reset(error);
+      setDiagnosis(error ? undefined : monitor.diagnostics());
       setPositions(error ? undefined : last?.sample.position);
       if (session.current) {
         if (check.current || error) finish(check.current || error);
@@ -205,6 +223,10 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
     const last = latest.current;
     finish(check.current || (!last || performance.now() - last.at > 500 ? "六轴反馈已过期" : ""));
   }
+  function latestPositions() {
+    const last = latest.current;
+    if (connected && last && performance.now() - last.at <= 500) return last.sample.position;
+  }
   function latestStationaryPositions() {
     const last = latest.current;
     if (!connected || !last || performance.now() - last.at > 500 || moving(last.sample)) return;
@@ -216,13 +238,15 @@ export function useIdentificationCapture({ bridge, connected, topic, blocked, ur
     legacy,
     positions,
     latestStationaryPositions,
+    latestPositions,
+    monitor,
+    diagnosis,
     progress,
     dataset,
     previous,
     notice,
     setNotice,
     feedback,
-    inMotion,
     fileTask,
     fileOperation,
     replaceDataset,

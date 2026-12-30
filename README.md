@@ -109,7 +109,7 @@ npm run tauri dev
 
 ### 一次更新 Mac 和 Jetson
 
-本版须先安装带 `Identification.action`、`IdentificationControl.srv`、重力回归与摩擦配对、MoveIt 工作台的配套控制栈。配套脚本只更新桌面和 Bridge。新进程须声明 `identification_action_version=2`。旧接口不能执行新版辨识。要使用按实测姿态采样，还需控制栈与 Bridge 同时支持 `sampling_policy=measured_j123`，预览应回显六轴上限。POS_VEL 新预览须回显 `motor_speed_limit`，连续短窗须支持 `sampling_policy=pos_vel_plateau`。
+本版须先安装带 `Identification.action`、`IdentificationControl.srv`、重力回归与摩擦配对、MoveIt 工作台的配套控制栈。配套脚本只更新桌面和 Bridge。新进程须声明 `identification_action_version=2`，并提供 `start_check`、0.030 rad 的预览起点检查和每姿力矩稳定性评价。旧接口不能执行新版辨识。要使用按实测姿态采样，还需控制栈与 Bridge 同时支持 `sampling_policy=measured_j123`，预览应回显六轴上限。POS_VEL 新预览须回显 `motor_speed_limit`，连续短窗须支持 `sampling_policy=pos_vel_plateau`。
 
 ### 安装到 macOS（`install:mac`）
 

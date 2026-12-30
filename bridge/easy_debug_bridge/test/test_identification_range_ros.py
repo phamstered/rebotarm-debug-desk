@@ -54,6 +54,23 @@ def main(binary):
                      dict(start=0), dict(speeds=[.08, .16]), dict(profile='triple_positive')):
             rejected(preview(ws, 'friction', **opts))
         assert not robot.previews and not robot.goals
+        # A syntactically valid request reaches the manager, but a reply
+        # without the continuous start guard must never produce a usable token.
+        robot.old_preview = True
+
+        def old_reply():
+            # DDS discovery can still reject the request before it reaches
+            # the peer. Check the very first reply from the legacy peer.
+            reply = preview(ws)
+            rejected(reply)
+            return reply if robot.previews else None
+
+        old = wait_for(old_reply)
+        assert '连续静稳' in old['message'] and len(robot.previews) == 1 and not robot.goals, old
+        rejected(submit(ws, 'legacy', robot.last_preview_id))
+        assert not robot.goals
+        assert ws.request('identification_server', kind='gravity', operation='get_status')['op'] == 'identification_server'
+        robot.old_preview = False
         accepted(speed=.5)
         accepted(speed=2.)
         for count in (12, 24):

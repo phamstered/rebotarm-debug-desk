@@ -236,6 +236,19 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 - 仅 MIT 按实测姿态采样在预览 `state.tolerance_by_joint_rad` 和报告 `preview` 中返回固定六元组，`windows[].min_sample_clearance_mm` 必须至少 80。窗口 `review_mask` 对所有入窗帧偏差大于 0.030 rad 的关节执行按位或，J1、J2、J3 分别占 1、2、4。未标记关节的窗口均值必须在 0.030 rad 内。标记关节的均值不得越过对应上限。`review_poses` 列出所有非零掩码的姿态序号。
 - 按实测姿态采样的 MIT JSONL 首行包含 `sampling_policy`、`tolerance_by_joint_rad` 和仅供记录的 `mode=9`。服务协议仍为 v2，不新增固件控制模式。
 
+`state.start_check` 是控制栈独立的静稳检查。状态查询与预览均返回该对象。服务顶层 `ready` 指驱动反馈可用，不能替代执行许可。Bridge 只缓存带 `start_tolerance_rad=0.03`、`start_quiet_ms=300` 和完整 `start_check` 的预览。旧管理器仍可查询或停止，不能沿用旧预览执行。
+
+| 静稳字段 | 含义 |
+| --- | --- |
+| `ready`、`quiet_ms`、`revision` | 当前能否通过静稳检查，累计时长（最多 300 ms），静稳中断代次。两端任一中断都要撤销原确认。 |
+| `reason` | `feedback` 等待新鲜反馈、`warming` 累计静稳、`history` 建立 2 s 连续历史、`speed` 速度超限、`span` 角度峰峰值超限、`gap` 缺帧、`observing` 位移后观察、`oscillation` 反复往返、`ready` 达标。恢复计时期间可保留上次中断原因。 |
+| `axis`、`value` | 关节 1–6，无特定轴为 0。`speed` 为绝对值 rad/s，`span` 为 rad，`gap` 为间隔 ms，`history / observing` 为剩余 ms，其他为 0。 |
+| `invalidated` | 空字符串或预览失效的原因。暂时失稳与令牌失效分别处理。 |
+
+执行前按各自收到的源时间序列核对 2 s 连续历史，时间间隔 ≤ 50 ms，末段至少 300 ms 六轴原始速度绝对值 ≤ 0.020 rad/s、静稳段角度峰峰值 ≤ 0.002 rad。相对本段极值的位移每次超过 0.002 rad 都重新观察 2 s 后再累计静稳时间，包括同向移动。3 s 内同轴三段交替位移标记往返。桌面不传自定门限。起点偏差与 JTC 实际发送前的 0.003 rad 接缝各自校验。
+
+重力报告 `windows[].stability` 含七个按 J1–J6 排列的六元数组。`position_span_rad` 为角度峰峰值，`velocity_peak_rad_s`、`velocity_rms_rad_s` 为速度绝对值峰值、均方根。`effort_std_nm` 为总体标准差，`effort_span_nm` 为峰峰值，`effort_slope_nm_s` 为带截距的时间回归斜率，`effort_half_delta_nm` 为后半段减前半段均值。按首末时间戳中点分段，中点帧归后半段。仅使用本姿采样帧，缺失或畸形的新报告不能按成功报告复核。旧版 v2 报告可不含新字段。失败或取消时仅供查看已经完成的窗口。
+
 预览返回的 `state` 含 `kind / drive / settings`、`preview_id`、`valid_for_s`、`model_id`、`scene`、`session`、`start`、`gripper_m`、`pose_count`、`segments`、`duration_s`、`peak_effort_nm`、`clearance_mm`。`session` 绑定 `manager_pid / boot_id / source_id / control_epoch / lease_id`。各段 `index` 从 1 开始，包含六轴 `target`、时间、峰值和净空。摩擦还含 `limits / speeds`，重力整组还含 `rank / condition / worst_fold_condition`。预览的 `gravity_source` 指示采集期间使用的重力前馈，POS_VEL 为 `none`，MIT 重力任务为 `urdf`，MIT 摩擦任务允许 `urdf` 或 `regressor`。仅 `regressor` 同时返回 `gravity_beta[10]`，报告与本次预览必须一致。
 
 `scene=move_group` 表示在线场景，`local_moveit` 表示本地静态场景。两者都检查 MoveIt 场景和工作台路径。最小预检净空为 80 mm，实测和参考的实时保护底线为 60 mm。管理器为预览生成 32 位小写十六进制编号。Bridge 将编号绑定到当前连接和驱动身份，单次有效，最多 120 秒。不允许客户端提交任意姿态或轨迹点。

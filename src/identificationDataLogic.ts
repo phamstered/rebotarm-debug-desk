@@ -26,6 +26,10 @@ function six(values: unknown): values is number[] {
 }
 
 export function readArmSample(data: unknown): IdentificationSample {
+  return readTimedArmSample(data).sample;
+}
+
+export function readTimedArmSample(data: unknown) {
   const joint = data as { name?: string[]; position?: number[]; velocity?: number[]; effort?: number[];
     header?: { stamp?: { sec: number; nanosec: number } } } | null;
   const names = joint?.name;
@@ -43,8 +47,9 @@ export function readArmSample(data: unknown): IdentificationSample {
       !Number.isInteger(stamp.nanosec) || stamp.nanosec < 0 || stamp.nanosec >= 1e9) {
     throw new Error("缺少有效的 JointState 源时间戳，请检查时钟或更新 Bridge");
   }
-  return { timeS: stamp.sec + stamp.nanosec / 1e9, position: arm(joint.position, "位置"),
+  const sample: IdentificationSample = { timeS: stamp.sec + stamp.nanosec / 1e9, position: arm(joint.position, "位置"),
     velocity: arm(joint.velocity, "速度"), effort: arm(joint.effort, "实测力矩") };
+  return { sample, sourceNs: BigInt(stamp.sec) * 1_000_000_000n + BigInt(stamp.nanosec) };
 }
 
 function sweepMetadata(sweep?: TripleCapture) {
