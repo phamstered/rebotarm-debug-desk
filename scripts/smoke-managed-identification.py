@@ -3,6 +3,7 @@
 
 Load the two colcon overlays. Add the matching stack package test directory to
 PYTHONPATH. Reuse its mock-MCU launcher, controller readiness and safe shutdown.
+--full --measured-j123 injects recorded hold angles with independent synthetic torque.
 --full and --wide fit 12 or 24 poses. --preset friction tests the regular JTC.
 TEST_COMPENSATION=1 with --full in MIT tests actual apply, readback, a friction
 sweep with the learned model and rollback, all in this mock-only namespace.
@@ -60,11 +61,22 @@ def connect(port):
         return None
 
 
+# Sensor overrides only, never goals. Pose 5 uses a previous stationary
+# observation at the same nominal target, not the superseded path.
+HOLDS = {
+    1: [.414474, -.291638, -.299649, .277523, .239758, .340085],
+    2: [-.419051, -.291257, -.300031, -.304990, .239758, -.341611],
+    3: [.408751, -1.078622, -.744450, .279812, -.247005, .340085],
+    5: [.408751, -.332074, -1.215571, .279812, .235943, -.341611],
+}
+
+
 def exercise(ws, peer, preset, full, beta=None):
     assert ws.request("hello")["identification_action_version"] == 2
     kind = "friction" if preset == "friction" else "gravity"
     other = "gravity" if kind == "friction" else "friction"
     mode = "POS_VEL" if peer.pos_vel_gravity else "MIT"
+    measured = kind == "gravity" and getattr(peer, "measured_j123", False)
 
     def ready():
         drive = ws.request("position_motion_observe").get("trajectory_drive", {})
@@ -107,6 +119,9 @@ def exercise(ws, peer, preset, full, beta=None):
         wait_for(ready)
         plan = manage("preview", settings=cfg)
         assert plan["drive"] == mode and plan["clearance_mm"] >= 80, plan
+        if measured:
+            assert plan["settings"]["sampling_policy"] == "measured_j123"
+            assert plan["tolerance_by_joint_rad"] == [.055, .04, .065, .03, .03, .03]
         expected = "none" if peer.pos_vel_gravity else ("regressor" if beta else "urdf")
         assert plan["gravity_source"] == expected and plan.get("gravity_beta") == beta, plan
         if kind == "gravity":
@@ -152,7 +167,21 @@ def exercise(ws, peer, preset, full, beta=None):
                         injected = True
                     if injected and peer.model.position[0] < .39:
                         peer.feedback_positions = {}
-                time.sleep(.045 if peer.measured else .12)
+                if measured and ws.states and not (cancel or trip or shutdown):
+                    # Keep each reading through planning and both start fences.
+                    # Release it when the mock drive actually leaves that setpoint.
+                    pose = ws.states[-1]["pose_index"] + 1
+                    if injected:
+                        previous = plan["segments"][injected - 1]["target"]
+                        if max(abs(a-b) for a, b in zip(peer.model.position, previous)) > .015:
+                            peer.feedback_positions = {}
+                            injected = False
+                    if not injected and pose in HOLDS:
+                        target = plan["segments"][pose - 1]["target"]
+                        if max(abs(a-b) for a, b in zip(peer.model.position, target)) <= .012:
+                            peer.feedback_positions = dict(enumerate(HOLDS[pose]))
+                            injected = pose
+                time.sleep(.045 if peer.measured or measured else .12)
             raise AssertionError((status, ws.states[-1:]))
         finally:
             peer.feedback_positions = {}
@@ -197,6 +226,9 @@ def exercise(ws, peer, preset, full, beta=None):
             assert header.get("gravity_beta") == report["preview"].get("gravity_beta") == beta
             assert header["preview_id"] == report["preview"]["preview_id"]
             assert header["command_id"] == report["command_id"]
+            if measured:
+                assert header["mode"] == 9 and header["sampling_policy"] == "measured_j123"
+                assert header["tolerance_by_joint_rad"] == report["preview"]["tolerance_by_joint_rad"]
             frames, captured, previous = 0, 0, 0
             sweep_origins, sweep_targets = set(), set()
             last_phase = None
@@ -235,6 +267,14 @@ def exercise(ws, peer, preset, full, beta=None):
             assert report["pose_count"] == len(report["windows"]) == peer.count
             assert report["validation_error"] < 1.e-4 < report["baseline_error"]
             assert {s["pose_index"] for s in ws.states if s["stage"] == "CAPTURING"} == set(range(peer.count))
+            if measured:
+                assert report["review_poses"] == sorted(HOLDS), report["review_poses"]
+                for window in report["windows"]:
+                    assert window["min_sample_clearance_mm"] >= 80
+                    pose = window["pose"]
+                    if pose in HOLDS:
+                        assert window["review_mask"] == (7 if pose == 5 else 5), window
+                        assert max(abs(a-b) for a, b in zip(window["position"], HOLDS[pose])) < 1.e-6
             if peer.measured:
                 assert 1 in report["review_poses"] and report["windows"][0]["review_mask"] == 5, report
                 for j, value in [(0, .414474), (2, -.299649)]:

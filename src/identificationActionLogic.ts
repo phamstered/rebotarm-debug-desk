@@ -11,7 +11,7 @@ import { tripleSchedule } from "./frictionSweepLogic";
 import { gravityTablePlan } from "./gravityTableLogic";
 import { controllerStatusFresh } from "./controllersInfoLogic";
 import type { IdentificationKind as Kind } from "./identificationDataLogic";
-import type { BridgeEnvelope, RosControlStatus, TrajectoryDriveStatus } from "./types";
+import type { BridgeEnvelope, GravitySamplingPolicy, RosControlStatus, TrajectoryDriveStatus } from "./types";
 
 export type Drive = "MIT" | "POS_VEL";
 type SharedSettings = { max_effort_nm: number; timeout_ms: number };
@@ -24,7 +24,27 @@ export type GravitySettings = SharedSettings & {
   settle_s: number;
   window_s: number;
   relax_j13: boolean;
+  sampling_policy?: GravitySamplingPolicy;
 };
+export type SamplingChoice = "strict" | "relax_j13" | GravitySamplingPolicy;
+export const measuredLimits = [0.055, 0.04, 0.065, 0.03, 0.03, 0.03] as const;
+export function samplingChoice(c: GravitySettings): SamplingChoice {
+  return c.sampling_policy ?? (c.relax_j13 ? "relax_j13" : "strict");
+}
+
+export function selectSampling(c: GravitySettings, choice: SamplingChoice): GravitySettings {
+  const { sampling_policy: _, ...rest } = c;
+  if (choice === "measured_j123") return { ...rest, relax_j13: false, sampling_policy: choice };
+  return { ...rest, relax_j13: choice === "relax_j13" };
+}
+
+function validSampling(c: IdentificationSettings) {
+  if ("axis" in c) return !("sampling_policy" in c) && !("relax_j13" in c) && !("pose_count" in c);
+  if (typeof c.relax_j13 !== "boolean") return false;
+  if ("sampling_policy" in c && (c.sampling_policy !== "measured_j123" || c.relax_j13)) return false;
+  return samplingChoice(c) === "strict" || (c.drive === "MIT" && c.profile === "standard");
+}
+
 export type FrictionSettings = SharedSettings & {
   drive: "MIT";
   profile: "standard" | "wide" | "triple";
@@ -78,6 +98,7 @@ export type Plan = {
   segments: Segment[];
   settings: IdentificationSettings;
   pose_count: number;
+  tolerance_by_joint_rad?: number[];
   duration_s: number;
   peak_effort_nm: number;
   clearance_mm: number;
@@ -169,6 +190,7 @@ export type GravityWindow = {
   measured_effort_nm: number[];
   nominal_effort_nm: number[];
   review_mask: number;
+  min_sample_clearance_mm?: number;
   first_ns: string;
   last_ns: string;
 };
@@ -244,6 +266,35 @@ export type Terminal = {
   report?: Report;
   stopVerified: boolean;
 };
+
+// An advisory for an already stopped task only. The next preview and Action
+// always evaluate fresh telemetry. Never change a policy from diagnostic text.
+export function canSuggestMeasured(result: Terminal | undefined, settings: IdentificationSettings) {
+  if (
+    !result ||
+    result.history ||
+    !result.traceId ||
+    result.incomplete !== false ||
+    result.stage !== "FAILED" ||
+    !result.stopVerified ||
+    !("pose_count" in settings) ||
+    settings.drive !== "MIT" ||
+    settings.profile !== "standard" ||
+    settings.sampling_policy ||
+    !result.message.includes("等待到位超时")
+  )
+    return false;
+  const joints = result.message.match(/J\d+ 目标/g);
+  const errors = [...result.message.matchAll(/J([1-6]) 目标 [^，\n]+，实测 [^，\n]+，偏差 (\d+(?:\.\d+)?) rad/g)];
+  return (
+    errors.length === joints?.length &&
+    errors.every(([, axis, error]) => {
+      const j = Number(axis) - 1;
+      const current = settings.relax_j13 && (j === 0 || j === 2) ? 0.055 : 0.03;
+      return current < Number(error) && Number(error) <= measuredLimits[j];
+    })
+  );
+}
 
 export function stageGroups(kind: Kind): { label: string; stages: Stage[] }[] {
   return [
@@ -386,14 +437,14 @@ export function driveIssue(
 export function settingsIssue(c: IdentificationSettings, d?: TrajectoryDriveStatus) {
   if (!range(c.max_effort_nm, 0.001, 28) || !range(c.timeout_ms, 1, 250)) return "请核对模型力矩上限和反馈时限。";
   if (c.drive !== d?.drive_mode) return "驱动已切换，请核对当前模式。";
+  if (!validSampling(c)) return "仅 MIT 小行程重力辨识可选一种放宽策略。";
   if ("axis" in c)
     return integer(c.axis, 1, 6) && c.drive === "MIT" && ["standard", "wide", "triple"].includes(c.profile)
       ? ""
       : "请选择有效测试关节与行程。";
   if (![12, 24].includes(c.pose_count) || !integer(c.joint_mask, 2, 62) || c.joint_mask & 1)
     return "请选择 12 或 24 姿，以及 J2 至 J6 中的拟合关节。";
-  if (!["standard", "wide"].includes(c.profile) || (c.relax_j13 && (c.profile !== "standard" || c.drive !== "MIT")))
-    return "仅 MIT 小行程允许放宽 J1、J3。";
+  if (!["standard", "wide"].includes(c.profile)) return "请选择有效的重力辨识行程。";
   const cap = c.drive === "MIT" ? 0.15 : Math.min(0.15, d.motor_speed_limit ?? 0);
   if (!range(c.speed, 0.001, cap)) return `换姿速度须在 0.001 至 ${cap} rad/s 之间。`;
   if (!range(c.window_s, 0.1, 60) || !range(c.settle_s, 0.01, 60)) return "请核对静稳时长与采样窗口。";
@@ -485,12 +536,18 @@ export function readPlan(value: unknown, kind: Kind, expected: IdentificationSet
     new Set(value.segments.map((s) => JSON.stringify(s.target))).size !== count
   )
     throw new Error("预览数据不完整或与本次设置不符。");
+  const limits = value.tolerance_by_joint_rad;
+  const measured = "sampling_policy" in expected;
+  if (
+    !validSampling(expected) ||
+    (measured ? !vector(limits) || !limits.every((v, j) => v === measuredLimits[j]) : "tolerance_by_joint_rad" in value)
+  )
+    throw new Error("预览中的实测采样策略或逐轴容差不符，请核对配套版本。");
   if (kind === "gravity") {
     const table = gravityTablePlan(value.segments.map((s) => s.target))(value.start);
     if (table.issue) throw new Error(table.issue);
     if (
       !("pose_count" in expected) ||
-      typeof expected.relax_j13 !== "boolean" ||
       value.rank !== 10 ||
       !range(value.condition, 1, 100) ||
       !range(value.worst_fold_condition, 1, 100)
@@ -554,6 +611,8 @@ function reportConsistent(r: Report): boolean {
   if (r.kind === "gravity") {
     const s = p.settings;
     if (!("pose_count" in s) || !range(r.worst_fold_condition, 1) || !range(r.peak_held_out, 0)) return false;
+    const measured = s.sampling_policy === "measured_j123";
+    const allowedMask = measured ? 7 : s.relax_j13 ? 5 : 0;
     let last = 0n;
     const review: number[] = [];
     let used = 0;
@@ -563,17 +622,19 @@ function reportConsistent(r: Report): boolean {
         !id64(w.last_ns) ||
         BigInt(w.first_ns) <= last ||
         BigInt(w.last_ns) <= BigInt(w.first_ns) ||
-        w.review_mask & ~5 ||
-        (!s.relax_j13 && w.review_mask)
+        w.review_mask & ~allowedMask ||
+        (measured ? !range(w.min_sample_clearance_mm, 80) : "min_sample_clearance_mm" in w)
       )
         return false;
       last = BigInt(w.last_ns);
       if (w.review_mask) review.push(w.pose);
       used += w.count;
       if (
-        w.position.some(
-          (q, j) => Math.abs(q - p.segments[i].target[j]) > (w.review_mask & (1 << j) ? 0.055 : 0.03) + 1e-9,
-        )
+        w.position.some((q, j) => {
+          const limit = measured ? measuredLimits[j] : 0.055;
+          const allowed = w.review_mask & (1 << j) ? limit : 0.03;
+          return Math.abs(q - p.segments[i].target[j]) > allowed + 1e-9;
+        })
       )
         return false;
     }
@@ -691,7 +752,7 @@ export function readReport(value: unknown, kind: Kind, id: string, expected?: Pl
           vector(w.position) &&
           vector(w.measured_effort_nm) &&
           vector(w.nominal_effort_nm) &&
-          integer(w.review_mask, 0, 5) &&
+          integer(w.review_mask, 0, 7) &&
           typeof w.first_ns === "string" &&
           typeof w.last_ns === "string",
       )

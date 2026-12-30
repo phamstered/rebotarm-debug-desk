@@ -218,8 +218,20 @@ ROS Topic 从实际 `command_topic` 派生：命令追加 `_v2`，同父 namespa
 | 设置 | 范围 |
 | --- | --- |
 | 公共 | `profile=standard / wide`，`max_effort_nm` 为 0.001–28，`timeout_ms` 为 1–250。`drive` 必须匹配普通七轴轨迹 |
-| 重力 | `drive=MIT / POS_VEL`，`pose_count=12 / 24`，`joint_mask` 为 J2–J6 的非空位集（默认 30）。`speed` 为 0.001–0.15 rad/s，`settle_s` 为 0.01–60，`window_s` 为 0.1–60。布尔 `relax_j13` 仅 MIT 小行程允许为真 |
+| 重力 | `drive=MIT / POS_VEL`，`pose_count=12 / 24`，`joint_mask` 为 J2–J6 的非空位集（默认 30）。`speed` 为 0.001–0.15 rad/s，`settle_s` 为 0.01–60，`window_s` 为 0.1–60。布尔 `relax_j13` 和可选字符串 `sampling_policy` 见下表 |
 | 摩擦 | `drive=MIT`，`axis` 为 1–6 的单个整数。另支持小行程 `profile=triple` |
+
+重力预览按以下组合绑定到位策略。没有修改到位时限、JTC 跟踪条件或驱动模式。后两行仅限 `drive=MIT, profile=standard`，支持 12 / 24 姿。
+
+| `relax_j13` | `sampling_policy` | J1–J6 绝对偏差上限 rad | 允许的 `review_mask` 位 |
+| --- | --- | --- | --- |
+| `false` 或省略 | 省略 | 六轴均 0.030 | 0 |
+| `true` | 省略 | 0.055、0.030、0.055、0.030、0.030、0.030 | 1、4 |
+| `false` 或省略 | `"measured_j123"` | 0.055、0.040、0.065、0.030、0.030、0.030 | 1、2、4 |
+
+- 预览请求不能直接传容差向量。未知值、`null`、策略冲突或摩擦任务携带该策略时拒绝。Bridge 补齐缺省的 `relax_j13=false`。旧 Bridge 或控制栈不支持新字段时预览失败，不得静默降级。切换设置须重新预览、确认。执行仍只携带该预览编号和原确认字段。
+- 仅新策略在预览 `state.tolerance_by_joint_rad` 和报告 `preview` 中返回固定六元组，`windows[].min_sample_clearance_mm` 必须至少 80。窗口 `review_mask` 对所有入窗帧偏差大于 0.030 rad 的关节执行按位或，J1、J2、J3 分别占 1、2、4。未标记关节的窗口均值必须在 0.030 rad 内。标记关节的均值不得越过对应上限。`review_poses` 列出所有非零掩码的姿态序号。
+- 新策略的 MIT JSONL 首行包含 `sampling_policy`、`tolerance_by_joint_rad` 和仅供记录的 `mode=9`。服务协议仍为 v2，不新增固件控制模式。
 
 预览返回的 `state` 含 `kind / drive / settings`、`preview_id`、`valid_for_s`、`model_id`、`scene`、`session`、`start`、`gripper_m`、`pose_count`、`segments`、`duration_s`、`peak_effort_nm`、`clearance_mm`。`session` 绑定 `manager_pid / boot_id / source_id / control_epoch / lease_id`。各段 `index` 从 1 开始，包含六轴 `target`、时间、峰值和净空。摩擦还含 `limits / speeds`，重力整组还含 `rank / condition / worst_fold_condition`。预览的 `gravity_source` 指示采集期间使用的重力前馈，POS_VEL 为 `none`，MIT 重力任务为 `urdf`，MIT 摩擦任务允许 `urdf` 或 `regressor`。仅 `regressor` 同时返回 `gravity_beta[10]`，报告与本次预览必须一致。
 

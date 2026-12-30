@@ -36,7 +36,7 @@ inline std::string settings(const Tree &req) {
   const bool gravity=kind(req)=="gravity";
   const auto &cfg=req.get_child("settings");
   fields(cfg,gravity ? std::set<std::string>{"drive","profile","max_effort_nm","timeout_ms",
-    "speed","pose_count","joint_mask","settle_s","window_s","relax_j13"} :
+    "speed","pose_count","joint_mask","settle_s","window_s","relax_j13","sampling_policy"} :
     std::set<std::string>{"drive","profile","max_effort_nm","timeout_ms","axis"});
   const auto drive=cfg.get<std::string>("drive","");
   const auto profile=cfg.get<std::string>("profile","");
@@ -62,6 +62,12 @@ inline std::string settings(const Tree &req) {
     if (relax!="false" && (relax!="true" || drive!="MIT" || profile!="standard"))
       throw std::runtime_error("仅 MIT 标准行程可放宽 J1、J3");
     out << ",\"relax_j13\":" << relax;
+    if (cfg.count("sampling_policy")) {
+      if (cfg.get<std::string>("sampling_policy")!="measured_j123" || relax!="false" ||
+          drive!="MIT" || profile!="standard")
+        throw std::runtime_error("按实测姿态采样仅限 MIT 小行程，不能叠加其他策略");
+      out << ",\"sampling_policy\":\"measured_j123\"";
+    }
     number("speed",.001,.15);
     number("settle_s",.01,60);
     number("window_s",.1,60);

@@ -55,6 +55,8 @@ export FASTRTPS_DEFAULT_PROFILES_FILE="$STACK/src/joint_state_relay/config/fastd
 export PYTHONPATH="$STACK/src/plugin/microros_stm32h723_bridge/test:$PYTHONPATH"
 python3 scripts/smoke-managed-identification.py --full --poses 12
 TEST_STOP_SERVER=1 python3 scripts/smoke-managed-identification.py --full --measured --poses 24
+TEST_STOP_SERVER=1 python3 scripts/smoke-managed-identification.py --full --measured-j123 --poses 12
+python3 scripts/smoke-managed-identification.py --full --measured-j123 --poses 24
 python3 scripts/smoke-managed-identification.py --preset gravity_pos_vel --full --poses 12
 python3 scripts/smoke-managed-identification.py --wide --full --poses 24
 python3 scripts/smoke-managed-identification.py --preset friction
@@ -63,7 +65,7 @@ TEST_GRAVITY_TABLE_HOLD=1 python3 scripts/smoke-managed-identification.py
 TEST_GRAVITY_TABLE_HOLD=1 python3 scripts/smoke-managed-identification.py --preset gravity_pos_vel
 ```
 
-`--preset` 仅为隔离测试夹具的用例名称。实际控制使用普通 MIT 或 POS_VEL 轨迹。重力用例核对驱动身份、预览、确认、独占、取消、停稳与 12 / 24 姿回归。反馈由独立物理模型合成，可注入第 1 姿实测角偏差。摩擦验证 J1 往返和分档配对。保护测试注入低净空并核查锁存与拒绝。`TEST_COMPENSATION=1` 仅在此隔离用例中使用，向模拟会话应用重力结果并回读，复用该模型完成摩擦往返，再核验单轴应用、关闭摩擦和恢复 URDF。模拟关闭后核验卸载。测试不覆盖真实接线、运动安全和负载精度。
+`--preset` 仅为隔离测试夹具的用例名称。实际控制使用普通 MIT 或 POS_VEL 轨迹。重力用例核对驱动身份、预览、确认、独占、取消、停稳与 12 / 24 姿回归。力矩由独立物理模型合成。`--measured` 注入第 1 姿 J1、J3 角度偏差。`--measured-j123` 仅用于 MIT 小行程，向模拟反馈注入第 1、2、3、5 姿的实测角度，检查新策略的固定容差、窗口净空和复核关节。保持到下一段真正起步再撤掉反馈偏差，避免预检期间人造的位置跳变。摩擦验证 J1 往返和分档配对。保护测试注入低净空并核查锁存与拒绝。`TEST_COMPENSATION=1` 仅在此隔离用例中使用，向模拟会话应用重力结果并回读，复用该模型完成摩擦往返，再核验单轴应用、关闭摩擦和恢复 URDF。模拟关闭后核验卸载。测试不覆盖真实接线、运动安全和负载精度。
 
 ### 失败与恢复
 

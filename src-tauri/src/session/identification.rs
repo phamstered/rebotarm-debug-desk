@@ -34,6 +34,7 @@ fn settings(kind: &str, cfg: &Value) -> bool {
                 "joint_mask",
                 "pose_count",
                 "relax_j13",
+                "sampling_policy",
                 "settle_s",
                 "window_s",
             ],
@@ -47,6 +48,12 @@ fn settings(kind: &str, cfg: &Value) -> bool {
             .is_some_and(|mask| mask > 0 && mask & !62 == 0)
         && cfg.get("relax_j13").is_none_or(|r| {
             r == false || (r == true && cfg["drive"] == "MIT" && profile == Some("standard"))
+        })
+        && cfg.get("sampling_policy").is_none_or(|p| {
+            p == "measured_j123"
+                && cfg["drive"] == "MIT"
+                && profile == Some("standard")
+                && cfg["relax_j13"] != true
         })
         && range(&cfg["speed"], 0.001, 0.15)
         && range(&cfg["settle_s"], 0.01, 60.)
@@ -228,6 +235,22 @@ mod tests {
             bad["settings"][key] = value;
             assert!(validate(op, &bad).is_err());
         }
+        let mut measured = valid.clone();
+        measured["settings"]["sampling_policy"] = json!("measured_j123");
+        assert!(validate(op, &measured).is_err());
+        measured["settings"]["relax_j13"] = json!(false);
+        assert!(validate(op, &measured).is_ok());
+        for (key, value) in [
+            ("profile", json!("wide")),
+            ("drive", json!("POS_VEL")),
+            ("sampling_policy", json!(null)),
+            ("sampling_policy", json!("auto")),
+            ("tolerance_by_joint_rad", json!([0.1])),
+        ] {
+            let mut bad = measured.clone();
+            bad["settings"][key] = value;
+            assert!(validate(op, &bad).is_err());
+        }
         valid["settings"]["drive"] = json!("POS_VEL");
         valid["settings"]["relax_j13"] = json!(false);
         valid["settings"]["pose_count"] = json!(12);
@@ -244,6 +267,7 @@ mod tests {
             ("axis", json!(2.5)),
             ("drive", json!("POS_VEL")),
             ("speed", json!(0.1)),
+            ("sampling_policy", json!("measured_j123")),
             ("direction", json!("negative")),
         ] {
             let mut bad = valid.clone();

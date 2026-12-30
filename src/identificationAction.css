@@ -98,6 +98,25 @@
   font-weight: 400;
   margin-top: 3px;
 }
+.ia-sampling {
+  display: grid;
+  gap: 6px;
+}
+.ia-sampling .ia-check {
+  padding: 7px 9px;
+  border: 1px solid #334653;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.ia-sampling .ia-check:has(input:checked) {
+  color: #86f4df;
+  background: #103430;
+  border-color: #3f968d;
+}
+.ia-sampling small {
+  display: block;
+  line-height: 1.55;
+}
 .ia-check {
   display: flex;
   align-items: flex-start;

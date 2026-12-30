@@ -53,6 +53,20 @@ void identification_tasks() {
     for (const auto &entry:json(bad)) req.get_child("settings").put_child(entry.first,entry.second);
     rejects([&]{id_wire::control(req);});
   }
+  auto measured=gravity;
+  measured.put("settings.sampling_policy","measured_j123");
+  rejects([&]{id_wire::control(measured);});
+  measured.put("settings.relax_j13","false");
+  assert(json(id_wire::control(measured)).get<std::string>("sampling_policy")=="measured_j123");
+  for (auto bad:{R"({"sampling_policy":null})",R"({"sampling_policy":"auto"})",
+                 R"({"profile":"wide"})",R"({"drive":"POS_VEL"})",
+                 R"({"tolerance_by_joint_rad":[0.08]})"}) {
+    auto req=measured;
+    for (const auto &entry:json(bad)) req.get_child("settings").put_child(entry.first,entry.second);
+    rejects([&]{id_wire::control(req);});
+  }
+  measured.get_child("settings").push_back({"sampling_policy",Tree("measured_j123")});
+  rejects([&]{id_wire::control(measured);});
   auto wide=gravity;
   wide.put("settings.pose_count",24);
   wide.put("settings.drive","POS_VEL");
@@ -65,6 +79,9 @@ void identification_tasks() {
     friction.put("settings.profile",profile);
     assert(json(id_wire::control(friction)).get<unsigned>("axis")==3);
   }
+  auto mixed=friction;
+  mixed.put("settings.sampling_policy","measured_j123");
+  rejects([&]{id_wire::control(mixed);});
   for(const auto &value:{"-1","0","7","3.2"}) {
     auto bad=friction;bad.put("settings.axis",value);rejects([&]{id_wire::control(bad);});
   }
