@@ -43,7 +43,8 @@ def main(binary):
                 dict(sampling_policy='measured_j123', profile='wide'),
                 dict(tolerance_by_joint_rad=[.1]*6),
                 dict(pose_count=18), dict(pose_count=12.5), dict(joint_mask=1), dict(joint_mask=63),
-                dict(profile='wide', relax_j13=True), dict(drive='POS_VEL'), dict(speed=.16),
+                dict(profile='wide', relax_j13=True), dict(drive='POS_VEL'), dict(speed=2.001),
+                dict(sampling_policy='pos_vel_plateau', settle_s=.3, window_s=.2),
                 dict(timeout_ms=251), dict(max_effort_nm=29), dict(profile='triple'),
                 dict(target=[0.]*6), dict(poses=[]), dict(kp=30), dict(integral_limit=3),
                 dict(beta=[1.]*10), dict(relax_j13='yes'), dict(window_s=0), dict(settle_s=0)):
@@ -53,6 +54,8 @@ def main(binary):
                      dict(start=0), dict(speeds=[.08, .16]), dict(profile='triple_positive')):
             rejected(preview(ws, 'friction', **opts))
         assert not robot.previews and not robot.goals
+        accepted(speed=.5)
+        accepted(speed=2.)
         for count in (12, 24):
             accepted(pose_count=count, sampling_policy='measured_j123')
             for profile in ('standard', 'wide'):
@@ -88,6 +91,9 @@ def main(binary):
         rejected(preview(ws, 'friction'))
         rejected(preview(ws, drive='POS_VEL', sampling_policy='measured_j123'))
         rejected(preview(ws, drive='POS_VEL', relax_j13=True))
+        rejected(preview(ws, drive='POS_VEL', speed=1.001))
+        rejected(preview(ws, drive='POS_VEL', sampling_policy='pos_vel_plateau', settle_s=.29, window_s=.2))
+        accepted(drive='POS_VEL', speed=.2, sampling_policy='pos_vel_plateau', settle_s=.3, window_s=.2)
         rejected(preview(ws))
         assert not robot.goals and not robot.trajectories
         robot.finish = True

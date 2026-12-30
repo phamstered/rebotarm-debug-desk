@@ -44,7 +44,7 @@ void identification_tasks() {
     dup.get_child("settings").push_back({key,Tree("0")});
     rejects([&]{id_wire::control(dup);});
   }
-  for (auto bad:{R"({"speed":0.16})",R"({"max_effort_nm":29})",R"({"timeout_ms":500})",
+  for (auto bad:{R"({"speed":2.001})",R"({"max_effort_nm":29})",R"({"timeout_ms":500})",
                  R"({"drive":"POS_VEL"})",R"({"profile":"wide"})",R"({"joint_mask":31})",
                  R"({"window_s":0.01})",R"({"speed":"nan"})",R"({"pose_count":13})",
                  R"({"pose_count":12.1})", R"({"mode":3})",R"({"output_yaml_path":"x"})",
@@ -73,6 +73,23 @@ void identification_tasks() {
   wide.put("settings.relax_j13","false");
   wide.put("settings.profile","wide");
   assert(json(id_wire::control(wide)).get<int>("pose_count")==24);
+  auto fast=gravity;
+  for (const auto speed:{.16,.5,1.,2.}) {
+    fast.put("settings.speed",speed);
+    assert(json(id_wire::control(fast)).get<double>("speed")==speed);
+  }
+  auto plateau=wide;
+  plateau.put("settings.sampling_policy","pos_vel_plateau");
+  plateau.put("settings.speed",1.);
+  plateau.put("settings.settle_s",.30);
+  plateau.put("settings.window_s",.20);
+  assert(json(id_wire::control(plateau)).get<std::string>("sampling_policy")=="pos_vel_plateau");
+  for (auto bad:{R"({"speed":1.001})",R"({"drive":"MIT"})",R"({"relax_j13":true})",
+                 R"({"window_s":0.19})",R"({"settle_s":0.29})"}) {
+    auto req=plateau;
+    for (const auto &entry:json(bad)) req.get_child("settings").put_child(entry.first,entry.second);
+    rejects([&]{id_wire::control(req);});
+  }
   auto friction=json(R"({"operation":"preview","kind":"friction","settings":{
     "drive":"MIT","axis":3,"profile":"triple","timeout_ms":250,"max_effort_nm":10}})");
   for (const auto &profile:{"standard","triple","wide"}) {

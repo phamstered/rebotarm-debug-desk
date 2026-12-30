@@ -192,10 +192,12 @@ function reviewAxes(mask: number) {
 }
 
 export function ReportSummary({ report: r }: { report: Report }) {
+  const plateau = "pose_count" in r.preview.settings && r.preview.settings.sampling_policy === "pos_vel_plateau";
   return r.kind === "friction" ? (
     <FrictionMetrics report={r} />
   ) : (
     <>
+      {plateau && <p>POS_VEL 连续短窗 · 位置观察 2 s，静稳 0.30 s，采样 0.20 s。请复核各姿力矩与留出误差。</p>}
       {r.review_poses.length > 0 && (
         <p className="id-warning">
           第 {r.review_poses.join("、")} 姿超出 0.030 rad，请复核{" "}
@@ -214,7 +216,7 @@ export function ReportSummary({ report: r }: { report: Report }) {
                 {[1, 2, 3, 4, 5, 6].map((j) => (
                   <th key={j}>J{j} rad</th>
                 ))}
-                {r.preview.tolerance_by_joint_rad && <th>采样最小净空 mm</th>}
+                {(plateau || r.preview.tolerance_by_joint_rad) && <th>采样最小净空 mm</th>}
                 <th>复核</th>
               </tr>
             </thead>
@@ -228,7 +230,7 @@ export function ReportSummary({ report: r }: { report: Report }) {
                       {fmt(v, 4)}
                     </td>
                   ))}
-                  {r.preview.tolerance_by_joint_rad && <td>{fmt(w.min_sample_clearance_mm, 1)}</td>}
+                  {(plateau || r.preview.tolerance_by_joint_rad) && <td>{fmt(w.min_sample_clearance_mm, 1)}</td>}
                   <td>{reviewAxes(w.review_mask) || "—"}</td>
                 </tr>
               ))}

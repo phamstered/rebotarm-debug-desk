@@ -6,6 +6,7 @@ import {
   readReport,
   readServer,
   readTerminal,
+  selectSampling,
   settingsIssue,
   defaults,
   stages,
@@ -67,7 +68,7 @@ describe("identification actions v2", () => {
   );
 
   it("validates every limit, profile, observable joint and feedback threshold", () => {
-    expect(gravity).toMatchObject({ speed: 0.15, joint_mask: 30, pose_count: 12, relax_j13: false, max_effort_nm: 10 });
+    expect(gravity).toMatchObject({ speed: 0.5, joint_mask: 30, pose_count: 12, relax_j13: false, max_effort_nm: 10 });
     const check = (patch: Partial<GravitySettings>) => settingsIssue({ ...gravity, ...patch }, mit.trajectoryDrive);
     for (const key of ["speed", "window_s", "settle_s", "max_effort_nm", "timeout_ms", "joint_mask", "pose_count"]) {
       for (const n of [0, -1, Infinity, NaN, 1e60]) expect(check({ [key]: n })).not.toBe("");
@@ -76,13 +77,50 @@ describe("identification actions v2", () => {
       expect(check({ joint_mask: mask }) === "").toBe(mask > 0 && (mask & ~62) === 0);
     expect(check({ profile: "wide", relax_j13: true })).not.toBe("");
     expect(check({ relax_j13: true, pose_count: 24, max_effort_nm: 28 })).toBe("");
-    expect(check({ speed: 0.15001 })).not.toBe("");
+    for (const speed of [0.001, 0.15001, 0.5, 1, 2]) expect(check({ speed })).toBe("");
+    expect(check({ speed: 2.0001 })).not.toBe("");
     expect(check({ timeout_ms: 251 })).not.toBe("");
     const pos = environment("POS_VEL");
     const settings = defaults("gravity", "POS_VEL", 0.08) as GravitySettings;
     expect(settings.speed).toBe(0.08);
     expect(settingsIssue({ ...settings, relax_j13: true }, pos.trajectoryDrive)).not.toBe("");
     expect(settingsIssue(settings, { ...pos.trajectoryDrive, motor_speed_limit: 0.06 })).not.toBe("");
+  });
+
+  it.each([12, 24] as const)("checks the POS_VEL lease and continuous sample proof for %i poses", (pose_count) => {
+    const drive = environment("POS_VEL").trajectoryDrive;
+    const base = defaults("gravity", "POS_VEL", 0.5) as GravitySettings;
+    expect(base.speed).toBe(0.5);
+    const cfg = selectSampling({ ...base, pose_count, speed: 0.2 }, "pos_vel_plateau");
+    expect(cfg).toMatchObject({ relax_j13: false, settle_s: 0.3, window_s: 0.2 });
+    expect(selectSampling(cfg, "strict")).toEqual({ ...base, pose_count, speed: 0.2 });
+    expect(settingsIssue(cfg, drive)).toBe("");
+    for (const change of [{ relax_j13: true }, { speed: 0.201 }, { window_s: 0.19 }, { settle_s: 0.29 }])
+      expect(settingsIssue({ ...cfg, ...change }, drive)).not.toBe("");
+    for (const motor_speed_limit of [0, NaN, Infinity, undefined])
+      expect(settingsIssue(cfg, { ...drive, motor_speed_limit })).not.toBe("");
+    expect(settingsIssue({ ...cfg, speed: 1.001 }, { ...drive, motor_speed_limit: 2 })).not.toBe("");
+    expect(settingsIssue({ ...cfg, drive: "MIT" }, mit.trajectoryDrive)).not.toBe("");
+    const plan = examplePlan(cfg);
+    expect(readPlan(plan, "gravity", cfg)).toEqual(plan);
+    for (const change of [{ motor_speed_limit: 0.199 }, { motor_speed_limit: undefined }, { tolerance_by_joint_rad: [] }])
+      expect(() => readPlan({ ...plan, ...change }, "gravity", cfg)).toThrow();
+    const r = terminal("short", plan).report;
+    expect(readReport(r, "gravity", "short", plan).applicable).toBe(true);
+    const report = readReport(r, "gravity", "short", plan);
+    if (report.kind !== "gravity") throw new Error("expected gravity");
+    for (const change of [
+      { review_mask: 1 }, { count: 9 }, { last_ns: "200000000" }, { min_sample_clearance_mm: 79.9 },
+      { min_sample_clearance_mm: undefined }, { position: report.windows[0].position.map(q => q + 0.0051) },
+    ]) {
+      const windows = [{ ...report.windows[0], ...change }, ...report.windows.slice(1)];
+      expect(() => readReport({ ...report, windows }, "gravity", "short", plan)).toThrow();
+    }
+    const legacy = { ...base, speed: 0.15 };
+    const old = examplePlan(legacy);
+    delete old.motor_speed_limit;
+    expect(readPlan(old, "gravity", legacy)).toEqual(old);
+    expect(() => readPlan({ ...old, settings: base }, "gravity", base)).toThrow();
   });
 
   it("pins the gravity model used for friction and excludes it during gravity sampling", () => {

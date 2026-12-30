@@ -43,6 +43,8 @@ Bridge 源码在仓库 `bridge/easy_debug_bridge`，依赖 ROS 2 Humble、Boost.
 - 切换前再次检查 PID、启动时间、监听者、映像、硬件启动标识、控制代次和序列号。只向已核对的进程句柄发出退出请求，逐项交换该包的源码、运行时构建产物和安装目录。保留额外的现场源文件。新编译的测试与 CMake 缓存留在候选工作区，生产 `build/easy_debug_bridge` 仅保留安装所需的文件。要在生产路径重新执行 CTest 须先重新构建。
 - 只有 ROS 包路径、运行二进制、监听地址、`hello` 版本、辨识和轨迹能力及连续七轴反馈都匹配，才启动新桌面。确认输出「完成」后手动重连。重连不会恢复运动许可。可从摩擦力辨识页导入之前保存的样本进行只读复算。
 
+POS_VEL 重力辨识升级后，预览应返回当次会话的 `motor_speed_limit`。使用连续短窗须确保控制栈、Bridge 和桌面都支持 `pos_vel_plateau`。若提示速度或采样策略不匹配，先核对配套版本与会话限速。旧预览不能复用。
+
 ### 在隔离环境验证两个辨识服务
 
 `scripts/smoke-managed-identification.py` 用真实 Bridge、受管 JTC、模拟 MCU 和控制栈的 `smoke_gravity_controller.py` 夹具验证任务。仅在 `--network none`、不透传硬件和主机 DDS 的独立 Linux 容器运行，检查只有回环接口启用，固定使用本机域 209。此测试不在现场更新脚本内执行。
@@ -58,6 +60,7 @@ TEST_STOP_SERVER=1 python3 scripts/smoke-managed-identification.py --full --meas
 TEST_STOP_SERVER=1 python3 scripts/smoke-managed-identification.py --full --measured-j123 --poses 12
 python3 scripts/smoke-managed-identification.py --full --measured-j123 --poses 24
 python3 scripts/smoke-managed-identification.py --preset gravity_pos_vel --full --poses 12
+TEST_POS_PLATEAU=1 TEST_GRAVITY_SPEED=0.5 python3 scripts/smoke-managed-identification.py --preset gravity_pos_vel --full --poses 24
 python3 scripts/smoke-managed-identification.py --wide --full --poses 24
 python3 scripts/smoke-managed-identification.py --preset friction
 TEST_COMPENSATION=1 TEST_SWEEP_PROFILE=triple python3 scripts/smoke-managed-identification.py --full --poses 12

@@ -33,7 +33,10 @@ export function samplingChoice(c: GravitySettings): SamplingChoice {
 }
 
 export function selectSampling(c: GravitySettings, choice: SamplingChoice): GravitySettings {
-  const { sampling_policy: _, ...rest } = c;
+  const { sampling_policy: old, ...rest } = c;
+  if (choice === "pos_vel_plateau")
+    return { ...rest, relax_j13: false, sampling_policy: choice, settle_s: 0.3, window_s: 0.2 };
+  if (old === "pos_vel_plateau") return { ...rest, relax_j13: false, settle_s: 1.5, window_s: 1 };
   if (choice === "measured_j123") return { ...rest, relax_j13: false, sampling_policy: choice };
   return { ...rest, relax_j13: choice === "relax_j13" };
 }
@@ -41,6 +44,8 @@ export function selectSampling(c: GravitySettings, choice: SamplingChoice): Grav
 function validSampling(c: IdentificationSettings) {
   if ("axis" in c) return !("sampling_policy" in c) && !("relax_j13" in c) && !("pose_count" in c);
   if (typeof c.relax_j13 !== "boolean") return false;
+  if (c.sampling_policy === "pos_vel_plateau")
+    return c.drive === "POS_VEL" && !c.relax_j13 && c.settle_s === 0.3 && c.window_s === 0.2;
   if ("sampling_policy" in c && (c.sampling_policy !== "measured_j123" || c.relax_j13)) return false;
   return samplingChoice(c) === "strict" || (c.drive === "MIT" && c.profile === "standard");
 }
@@ -53,7 +58,12 @@ export type FrictionSettings = SharedSettings & {
 export type IdentificationSettings = GravitySettings | FrictionSettings;
 export const titles = { gravity: "重力辨识", friction: "摩擦力辨识" };
 export const basis = "b601-z-xy-j2-j6-v1";
-export function defaults(kind: Kind, drive: Drive, limit = 0.15): IdentificationSettings {
+export function transitionCap(drive: Drive, limit?: number) {
+  if (drive === "MIT") return 2;
+  return typeof limit === "number" && Number.isFinite(limit) && limit >= 0.001 ? Math.min(1, limit) : 0;
+}
+
+export function defaults(kind: Kind, drive: Drive, limit = 0.5): IdentificationSettings {
   const common = { profile: "standard" as const, max_effort_nm: 10, timeout_ms: 250 };
   return kind === "gravity"
     ? {
@@ -61,7 +71,7 @@ export function defaults(kind: Kind, drive: Drive, limit = 0.15): Identification
         drive,
         pose_count: 12,
         joint_mask: 30,
-        speed: drive === "MIT" ? 0.15 : Math.min(0.15, limit),
+        speed: Math.min(0.5, transitionCap(drive, limit) || 0.5),
         settle_s: 1.5,
         window_s: 1,
         relax_j13: false,
@@ -98,6 +108,7 @@ export type Plan = {
   segments: Segment[];
   settings: IdentificationSettings;
   pose_count: number;
+  motor_speed_limit?: number;
   tolerance_by_joint_rad?: number[];
   duration_s: number;
   peak_effort_nm: number;
@@ -437,7 +448,7 @@ export function driveIssue(
 export function settingsIssue(c: IdentificationSettings, d?: TrajectoryDriveStatus) {
   if (!range(c.max_effort_nm, 0.001, 28) || !range(c.timeout_ms, 1, 250)) return "请核对模型力矩上限和反馈时限。";
   if (c.drive !== d?.drive_mode) return "驱动已切换，请核对当前模式。";
-  if (!validSampling(c)) return "仅 MIT 小行程重力辨识可选一种放宽策略。";
+  if (!validSampling(c)) return "采样策略与驱动、行程或采样时长不匹配。";
   if ("axis" in c)
     return integer(c.axis, 1, 6) && c.drive === "MIT" && ["standard", "wide", "triple"].includes(c.profile)
       ? ""
@@ -445,7 +456,8 @@ export function settingsIssue(c: IdentificationSettings, d?: TrajectoryDriveStat
   if (![12, 24].includes(c.pose_count) || !integer(c.joint_mask, 2, 62) || c.joint_mask & 1)
     return "请选择 12 或 24 姿，以及 J2 至 J6 中的拟合关节。";
   if (!["standard", "wide"].includes(c.profile)) return "请选择有效的重力辨识行程。";
-  const cap = c.drive === "MIT" ? 0.15 : Math.min(0.15, d.motor_speed_limit ?? 0);
+  const cap = transitionCap(c.drive, d.motor_speed_limit);
+  if (!cap) return "等待 POS_VEL 会话速度上限。";
   if (!range(c.speed, 0.001, cap)) return `换姿速度须在 0.001 至 ${cap} rad/s 之间。`;
   if (!range(c.window_s, 0.1, 60) || !range(c.settle_s, 0.01, 60)) return "请核对静稳时长与采样窗口。";
   return "";
@@ -537,7 +549,16 @@ export function readPlan(value: unknown, kind: Kind, expected: IdentificationSet
   )
     throw new Error("预览数据不完整或与本次设置不符。");
   const limits = value.tolerance_by_joint_rad;
-  const measured = "sampling_policy" in expected;
+  const measured = "pose_count" in expected && expected.sampling_policy === "measured_j123";
+  if ("pose_count" in expected && expected.drive === "POS_VEL") {
+    // Older exports were bounded by 0.15 rad/s and did not carry the lease cap.
+    const legacy = !("motor_speed_limit" in value) && !expected.sampling_policy;
+    const cap = legacy ? 0.15 : value.motor_speed_limit;
+    if (!range(cap, 0.001) || !range(expected.speed, 0.001, Math.min(1, Number(cap))))
+      throw new Error("预览缺少有效的会话速度上限或换姿速度超限。");
+  } else if ("motor_speed_limit" in value || ("pose_count" in expected && !range(expected.speed, 0.001, 2))) {
+    throw new Error("预览中的驱动与换姿速度不一致。");
+  }
   if (
     !validSampling(expected) ||
     (measured ? !vector(limits) || !limits.every((v, j) => v === measuredLimits[j]) : "tolerance_by_joint_rad" in value)
@@ -612,6 +633,7 @@ function reportConsistent(r: Report): boolean {
     const s = p.settings;
     if (!("pose_count" in s) || !range(r.worst_fold_condition, 1) || !range(r.peak_held_out, 0)) return false;
     const measured = s.sampling_policy === "measured_j123";
+    const plateau = s.sampling_policy === "pos_vel_plateau";
     const allowedMask = measured ? 7 : s.relax_j13 ? 5 : 0;
     let last = 0n;
     const review: number[] = [];
@@ -623,7 +645,8 @@ function reportConsistent(r: Report): boolean {
         BigInt(w.first_ns) <= last ||
         BigInt(w.last_ns) <= BigInt(w.first_ns) ||
         w.review_mask & ~allowedMask ||
-        (measured ? !range(w.min_sample_clearance_mm, 80) : "min_sample_clearance_mm" in w)
+        (plateau && (w.count < 10 || BigInt(w.last_ns) - BigInt(w.first_ns) < 200000000n)) ||
+        (measured || plateau ? !range(w.min_sample_clearance_mm, 80) : "min_sample_clearance_mm" in w)
       )
         return false;
       last = BigInt(w.last_ns);
@@ -632,7 +655,7 @@ function reportConsistent(r: Report): boolean {
       if (
         w.position.some((q, j) => {
           const limit = measured ? measuredLimits[j] : 0.055;
-          const allowed = w.review_mask & (1 << j) ? limit : 0.03;
+          const allowed = plateau ? 0.005 : w.review_mask & (1 << j) ? limit : 0.03;
           return Math.abs(q - p.segments[i].target[j]) > allowed + 1e-9;
         })
       )
@@ -724,11 +747,13 @@ export function readReport(value: unknown, kind: Kind, id: string, expected?: Pl
   if (
     expected &&
     (!sameSession(p.session, expected.session) ||
+      p.motor_speed_limit !== expected.motor_speed_limit ||
       p.gravity_source !== expected.gravity_source ||
       JSON.stringify(p.gravity_beta) !== JSON.stringify(expected.gravity_beta))
   )
     throw bad;
-  if (settingsIssue(p.settings, { drive_mode: p.drive, motor_speed_limit: 0.15 } as TrajectoryDriveStatus)) throw bad;
+  const recordedDrive = { drive_mode: p.drive, motor_speed_limit: p.motor_speed_limit ?? 0.15 };
+  if (settingsIssue(p.settings, recordedDrive as TrajectoryDriveStatus)) throw bad;
   if (kind === "gravity") {
     if (
       !("pose_count" in p.settings) ||
