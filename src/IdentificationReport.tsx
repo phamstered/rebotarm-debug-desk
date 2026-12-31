@@ -249,6 +249,7 @@ export function IdentificationReport({ result, onBusy }: { result: Terminal; onB
   const [saving, setSaving] = useState(false);
   const latch = useRef(false);
   const r = result.report;
+  const stop = result.stopVerified ? "已核验停稳" : "未获得停稳证明";
   async function save() {
     if (!r || latch.current) return;
     latch.current = true;
@@ -269,6 +270,7 @@ export function IdentificationReport({ result, onBusy }: { result: Terminal; onB
     <section className="id-card ia-stack ia-wide" aria-label="辨识结果">
       <div className="id-row">
         <h2>{r ? "辨识报告" : "任务记录"}</h2>
+        {!r && <span className={result.stopVerified ? "id-good" : "id-warning"}>{stop}</span>}
         <span className="id-tag">{r?.applicable ? "验证通过 · 待人工复核" : "仅供诊断"}</span>
         {r && (
           <button type="button" onClick={() => void save()} disabled={saving}>
@@ -294,7 +296,8 @@ export function IdentificationReport({ result, onBusy }: { result: Terminal; onB
         </>
       )}
       <small className="ia-ids">
-        任务 {result.command_id}　{result.stopVerified ? "已核验停稳" : "未获得停稳证明"}
+        任务 {result.command_id}
+        {r && "　" + stop}
         {result.traceId && (
           <>
             　原始记录 {result.traceId}.jsonl {result.incomplete && "（未完整落盘）"}

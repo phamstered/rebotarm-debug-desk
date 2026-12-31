@@ -711,6 +711,134 @@ describe("shared identification action panels", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("终态与原任务不匹配");
     expect(h.goals()).toHaveLength(1);
   });
+  it("keeps the stopped task still while next-start telemetry changes, then checks a new preview live", async () => {
+    const h = await setup("POS_VEL");
+    fireEvent.click(screen.getByLabelText(/连续短窗/));
+    const id = await h.run();
+    const f = { ...feedback(id, h.plan()), pose_index: 7 };
+    h.emit({ op: "identification_feedback", command_id: id, kind: "gravity", state: f });
+    const message = "采样中检测到运动。J5 速度 0.021978 rad/s，漂移 0.001526 rad";
+    const success = terminal(id, h.plan());
+    const report = success.report as { windows: unknown[]; trace_id: string };
+    const failure = {
+      ...success,
+      message,
+      success: false,
+      task_phase: "failed",
+      report: {
+        kind: "gravity",
+        command_id: id,
+        trace_id: report.trace_id,
+        trace_complete: true,
+        windows: report.windows.slice(0, 7),
+      },
+    };
+    h.emit(failure);
+    h.state.last = failure;
+    const execution = screen.getByRole("region", { name: "执行进度" });
+    const record = screen.getByRole("region", { name: "辨识结果" });
+    expect(execution).toHaveTextContent("任务失败");
+    expect(record).toHaveTextContent(message);
+    expect(record).toHaveTextContent("中断前完成 7 姿");
+    expect(record).toHaveTextContent("已核验停稳");
+    fireEvent.click(within(record).getByText("逐姿查看力矩波动与漂移"));
+    const select = within(record).getByLabelText("力矩稳定性姿态");
+    fireEvent.change(select, { target: { value: "4" } });
+    const status = execution.textContent;
+    for (const v of [0.021978, 0.007326, 0.036631, 0]) {
+      h.sample(start, v);
+      await tick(100);
+      expect(execution.textContent).toBe(status);
+    }
+    expect(execution).toHaveTextContent("末次反馈 · 第 8 / 12 姿");
+    expect(execution).toHaveTextContent("速度绝对值 ≤ 0.020 rad/s，漂移 ≤ 0.002 rad");
+    expect(within(execution).queryByLabelText("起点静稳诊断")).toBeNull();
+    expect(screen.queryByLabelText("起点静稳诊断")).toBeNull();
+    expect(screen.getByText("采样").closest("li")).toHaveAttribute("data-seen", "true");
+    await click("下次预览的起点诊断");
+    h.sample(start, 0.021978);
+    expect(button("预览路径")).toBeDisabled();
+    expect(screen.getByLabelText("起点静稳诊断")).toHaveTextContent("等待静稳");
+    for (let i = 0; i < 7; ++i) {
+      h.sample();
+      await tick(100);
+    }
+    h.emit({ op: "identification_feedback", command_id: id, kind: "gravity", state: { ...f, sequence: 10 } });
+    expect(screen.getByRole("region", { name: "辨识结果" })).toBe(record);
+    expect(select).toHaveValue("4");
+    expect(select).toBeVisible();
+    expect(execution.textContent).toBe(status);
+    expect(h.goals()).toHaveLength(1);
+    await click("预览路径");
+    expect(screen.queryByText(message)).toBeNull();
+    expect(within(execution).getByLabelText("起点静稳诊断")).toHaveTextContent("等待静稳");
+    expect(confirm()).toBeDisabled();
+    for (let i = 0; i < 20; ++i) h.sample();
+    expect(confirm()).toBeEnabled();
+    expect(confirm()).not.toBeChecked();
+    expect(h.goals()).toHaveLength(1);
+  });
+  it("does not regress from stop verification on a late cancel query or manager feedback", async () => {
+    const h = await setup();
+    const id = await h.run();
+    const status = deferred<BridgeEnvelope>();
+    h.overrides.identification_task_status = () => status.promise;
+    await click("核验状态");
+    h.emit({ op: "identification_status", command_id: id, status: "awaiting_stop", busy: true, terminal: false });
+    expect(screen.getByText("核验停稳")).toBeVisible();
+    await act(async () =>
+      status.resolve({
+        op: "identification_task_status",
+        command_id: id,
+        known: true,
+        terminal: false,
+        status: "canceling",
+      }),
+    );
+    expect(screen.getByText("核验停稳")).toBeVisible();
+    h.emit({ op: "identification_feedback", command_id: id, kind: "gravity", state: feedback(id, h.plan()) });
+    expect(screen.getByText("核验停稳")).toBeVisible();
+    expect(screen.queryByText("已停稳，正在采样")).toBeNull();
+    expect(button("取消中，等待停稳")).toBeDisabled();
+    expect(button("预览路径")).toBeDisabled();
+    expect(h.goals()).toHaveLength(1);
+  });
+  it("keeps live safety warnings visible and does not invent a pose on historical failures", async () => {
+    const h = await setup();
+    const id = crypto.randomUUID();
+    h.state.last = {
+      kind: "gravity",
+      command_id: id,
+      terminal: true,
+      success: false,
+      stage: "FAILED",
+      stop_verified: true,
+      message: "静稳或采样超时",
+    };
+    h.sample();
+    await tick(1000);
+    expect(screen.getByText(/上次任务记录/)).toBeVisible();
+    expect(screen.queryByText(/末次反馈/)).toBeNull();
+    expect(screen.getByText("六轴反馈已过期")).toBeVisible();
+    expect(button("预览路径")).toBeDisabled();
+    h.sample();
+    await tick(100);
+    await click("下次预览的起点诊断");
+    h.view.rerender(
+      <GravityIdentificationPage
+        {...h.props}
+        trajectoryDrive={{ ...h.props.trajectoryDrive, identification_locked: true }}
+      />,
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("保护锁定");
+    expect(screen.getByText("静稳或采样超时")).toBeVisible();
+    expect(screen.queryByLabelText("起点静稳诊断")).toBeNull();
+    expect(button("预览路径")).toBeDisabled();
+    h.emit({ op: "disconnected" });
+    expect(screen.queryByText("静稳或采样超时")).toBeNull();
+    expect(screen.getByRole("alert")).toHaveTextContent("已断线");
+    expect(h.goals()).toHaveLength(0);
+  });
   it("keeps a partial trace and prior review markers without exporting a failed model", async () => {
     const h = await setup();
     const id = await h.run();

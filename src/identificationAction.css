@@ -307,6 +307,14 @@
   width: 100%;
   white-space: nowrap;
 }
+/* Keep columns in place as live feedback changes sign and digit count. */
+.ia-layout .ia-feedback {
+  table-layout: fixed;
+  min-width: 620px;
+}
+.ia-feedback th:first-child {
+  width: 52px;
+}
 .ia-path {
   display: flex;
   gap: 10px;
@@ -404,7 +412,7 @@
   .ia-sidebar {
     display: contents;
   }
-  .ia-layout[data-executing="true"] .ia-primary {
+  .ia-layout:is([data-executing="true"], [data-reviewing="true"]) .ia-primary {
     grid-row: 1;
   }
   .ia-layout .id-card {

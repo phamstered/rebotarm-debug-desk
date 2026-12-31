@@ -41,7 +41,9 @@ type Session = {
   warning?: string;
   preview?: Proposed;
   active?: Active;
-  result?: Terminal;
+  result?: Terminal & {
+    progress?: { pose: number; count: number; seen: Stage[]; plateau: boolean };
+  };
   bridgeBusy?: boolean;
   approval?: string;
   reconfirm?: boolean;
@@ -64,6 +66,11 @@ type Inputs = {
 
 function task(id: string, plan?: Plan): Active {
   return { id, plan, stage: plan ? "SUBMITTING" : "UNCERTAIN", seen: [] };
+}
+
+// A late cancel ACK or status poll must not rewind a stop already being verified.
+function stopping(active: Active): Active {
+  return { ...active, stopping: true, stage: active.stage === "VERIFY_STOP" ? "VERIFY_STOP" : "STOPPING" };
 }
 
 // Only the native session owns the heartbeat. WebViews read status and can
@@ -123,9 +130,30 @@ export function useIdentificationAction({
   }
 
   function applyTerminal(result: Terminal) {
-    if (current.current.active?.id !== result.command_id) return;
+    const active = current.current.active;
+    if (active?.id !== result.command_id) return;
+    // Only describe feedback actually seen for this goal. A history record
+    // or a count of completed windows cannot identify the interrupted pose.
+    const f = active.feedback;
+    const settings = active.plan?.settings;
+    const progress =
+      f && f.goal_uuid === result.traceId
+        ? {
+            pose: f.pose_index + 1,
+            count: f.pose_count,
+            seen: active.seen,
+            plateau: !!settings && "sampling_policy" in settings && settings.sampling_policy === "pos_vel_plateau",
+          }
+        : undefined;
     ++serial.current;
-    patch({ active: undefined, pending: undefined, warning: "", error: "", result, preview: undefined });
+    patch({
+      active: undefined,
+      pending: undefined,
+      warning: "",
+      error: "",
+      result: { ...result, progress },
+      preview: undefined,
+    });
   }
 
   function observeFeedback(input: unknown) {
@@ -134,6 +162,7 @@ export function useIdentificationAction({
     const f = readFeedback(input, kind, active.id);
     if (
       !f ||
+      (active.stage === "VERIFY_STOP" && f.stage !== "VERIFY_STOP") ||
       (active.plan && (!sameSession(f.session, active.plan.session) || f.pose_count !== active.plan.pose_count)) ||
       (active.feedback &&
         (f.goal_uuid !== active.feedback.goal_uuid ||
@@ -172,7 +201,7 @@ export function useIdentificationAction({
     } else if (reply.status === "awaiting_stop") {
       patch({ active: { ...active, uncertain: undefined, stage: "VERIFY_STOP", stopping: true } });
     } else if (reply.status === "canceling") {
-      patch({ active: { ...active, uncertain: undefined, stage: "STOPPING", stopping: true } });
+      patch({ active: { ...stopping(active), uncertain: undefined } });
     } else if (active.uncertain) {
       patch({ active: { ...active, uncertain: undefined } });
     }
@@ -440,7 +469,7 @@ export function useIdentificationAction({
       } else {
         syncServer(reply, op);
         const active = current.current.active;
-        if (active && op === "stop_server") patch({ active: { ...active, stopping: true, stage: "STOPPING" } });
+        if (active && op === "stop_server") patch({ active: stopping(active) });
       }
     } catch (error) {
       if (turn === generation.current && ticket === serial.current) patch({ error: errorText(error) });
@@ -529,7 +558,7 @@ export function useIdentificationAction({
       if (turn !== generation.current || now?.id !== active.id) return;
       if (reply.op !== "identification_cancel_ack" || reply.accepted !== true || reply.command_id !== active.id)
         throw new Error(reply.message || "取消尚未核验，请查询原任务。");
-      patch({ active: { ...now, stopping: true, stage: now.stage === "VERIFY_STOP" ? now.stage : "STOPPING" } });
+      patch({ active: stopping(now) });
     } catch (error) {
       if (turn === generation.current && current.current.active?.id === active.id) patch({ error: errorText(error) });
     } finally {
