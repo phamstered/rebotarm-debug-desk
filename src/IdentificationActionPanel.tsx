@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { StartEvidence } from "./IdentificationDiagnostics";
 import type { StartMonitor, StartDiagnosis } from "./identificationStartLogic";
@@ -337,16 +337,30 @@ function Preview({ plan: p }: { plan: Plan }) {
   );
 }
 
+function NextStartEvidence({ children }: { children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>
+        下次预览的起点诊断
+      </button>
+      {open && children}
+    </>
+  );
+}
+
 function Execution({
   kind,
   stage,
   feedback: f,
+  lastPose,
   seen,
   success,
 }: {
   kind: Kind;
   stage: Stage;
   feedback?: Feedback;
+  lastPose?: { pose: number; count: number };
   seen: Stage[];
   success: boolean;
 }) {
@@ -355,6 +369,11 @@ function Execution({
     <div className="ia-stack">
       <div className="id-row">
         <h2>执行状态</h2>
+        {gravity && lastPose && (
+          <small>
+            末次反馈 · 第 {lastPose.pose} / {lastPose.count} 姿
+          </small>
+        )}
         <span role="status" className="ia-status" data-stage={stage}>
           {stages[stage]}
         </span>
@@ -411,7 +430,7 @@ function Execution({
             <small>关节角 rad　速度 rad/s　力矩 N·m</small>
           </div>
           <div className="id-scroll">
-            <table>
+            <table className="ia-feedback">
               <thead>
                 <tr>
                   <th>关节</th>
@@ -462,7 +481,7 @@ function Execution({
           <small className="ia-ids">
             反馈 #{f.sequence}　源时间 {f.source_ns} ns　记录 {f.goal_uuid}
           </small>
-          {f.message && <p className="ia-message">{f.message}</p>}
+          {f.stage === stage && f.message && <p className="ia-message">{f.message}</p>}
         </>
       )}
     </div>
@@ -599,13 +618,29 @@ export function IdentificationActionPanel(props: Props) {
     });
   }, [mode, drive?.motor_speed_limit, kind]);
 
+  const review = !active && !plan ? result : undefined;
+  const progress = pending !== "preview" ? review?.progress : undefined;
+  const record = useMemo(
+    () => review && <IdentificationReport key={review.command_id} result={review} onBusy={setSaving} />,
+    [review],
+  );
+  const evidence = !active && !locked && !other && !issue && !waiting && !driveBlock && diagnosis && (
+    <StartEvidence
+      data={diagnosis}
+      server={s?.start_check}
+      plan={plan}
+      armed={a.armed}
+      quiet={a.quiet}
+      reconfirm={a.reconfirm}
+    />
+  );
   const layout = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (active?.id) layout.current?.scrollIntoView?.({ block: "start" });
   }, [active?.id]);
 
   return (
-    <div className="ia-layout" data-executing={!!active} ref={layout}>
+    <div className="ia-layout" data-executing={!!active} data-reviewing={!!review} ref={layout}>
       {/* Keep the one goal-scoped cancel action outside the scrolling feedback table. */}
       {active &&
         props.taskBar &&
@@ -681,6 +716,7 @@ export function IdentificationActionPanel(props: Props) {
           >
             {pending === "preview" ? "规划检查中…" : plan ? "重新预览" : "预览路径"}
           </button>
+          {review && evidence && <NextStartEvidence key={review.command_id}>{evidence}</NextStartEvidence>}
         </section>
       </div>
       <div className="ia-primary ia-stack">
@@ -689,7 +725,8 @@ export function IdentificationActionPanel(props: Props) {
             kind={kind}
             stage={stage}
             feedback={active?.feedback}
-            seen={active?.seen ?? []}
+            lastPose={!review?.report ? progress : undefined}
+            seen={active?.seen ?? progress?.seen ?? []}
             success={stage === "SUCCEEDED"}
           />
           {(message || active || other) && (
@@ -710,16 +747,12 @@ export function IdentificationActionPanel(props: Props) {
               </div>
             </div>
           )}
-          {!active && !locked && !other && !issue && !waiting && !driveBlock && diagnosis && (
-            <StartEvidence
-              data={diagnosis}
-              server={s?.start_check}
-              plan={plan}
-              armed={a.armed}
-              quiet={a.quiet}
-              reconfirm={a.reconfirm}
-            />
+          {progress?.plateau && review?.stage === "FAILED" && (
+            <small>
+              本次连续短窗要求连续采样 0.20 s，速度绝对值 ≤ 0.020 rad/s，漂移 ≤ 0.002 rad。中断的窗口不参与拟合。
+            </small>
           )}
+          {!review && evidence}
           {!active && !locked && !plan && canSuggestMeasured(result, settings) && (
             <p className="ia-note">
               先检查是否碰桌、受外力或持续运动。确认无接触且已停稳后，可选“按实测姿态采样”重新预览。不会自动重试。
@@ -762,10 +795,9 @@ export function IdentificationActionPanel(props: Props) {
             mm。停止服务不会失能，任务结束不自动回零或应用参数。
           </small>
         </section>
+        {!review?.report && record}
       </div>
-      {result && !active && !plan && (
-        <IdentificationReport key={result.command_id} result={result} onBusy={setSaving} />
-      )}
+      {review?.report && record}
     </div>
   );
 }
