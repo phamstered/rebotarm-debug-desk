@@ -41,7 +41,7 @@
 .motor-parameters .parameter-warning { color: #ffc581; }
 .parameter-explorer {
   flex: 1 1 0;
-  min-height: 285px;
+  min-height: 220px;
   display: grid;
   grid-template-columns: 156px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
@@ -170,7 +170,7 @@
   .parameter-sidebar button { font-size: 12px; padding: 4px 7px; width: auto; min-height: 28px; gap: 6px; margin: 0; }
 }
 @container parameters (max-width: 760px) {
-  .parameter-explorer { min-height: 335px; }
+  .parameter-explorer { min-height: 310px; }
   .parameter-top { padding: 8px 10px; }
   .parameter-summary { gap: 4px 10px; }
   .parameter-summary, .parameter-summary strong { font-size: 11px; }
@@ -182,13 +182,13 @@
 @container readings (max-width: 1040px) {
   .parameter-scroll table { min-width: 850px; --name-width: 220px; }
   .parameter-scroll th, .parameter-scroll td { padding-inline: 6px; }
-  .parameter-scroll thead th:first-child { padding-inline: 6px; }
+  .parameter-scroll thead th:first-child, .parameter-scroll thead button { padding-inline: 6px; }
   .parameter-scroll td { font-size: 12px; }
   .parameter-name { grid-template-columns: 1fr 61px 24px; gap: 4px; }
 }
-@container readings (max-width: 920px) {
-  .parameter-scroll table { --name-width: 198px; }
-  .parameter-scroll td { padding-inline: 4px; }
+@container readings (max-width: 940px) {
+  .parameter-scroll table { min-width: 840px; --name-width: 198px; }
+  .parameter-scroll td, .parameter-scroll thead button { padding-inline: 3px; }
   .parameter-name { grid-template-columns: 1fr 60px 20px; }
   .parameter-name i { margin-left: 3px; }
 }
@@ -205,7 +205,6 @@
   .parameter-axes { display: none; }
   .parameter-search { flex: 1; min-width: 90px; }
   .parameter-scroll table { --name-width: 126px; }
-  .parameter-scroll thead th:first-child { padding-inline: 6px; }
   .parameter-scroll .single-axis td { padding-inline: 8px; }
 }
 @container readings (max-width: 425px) {
