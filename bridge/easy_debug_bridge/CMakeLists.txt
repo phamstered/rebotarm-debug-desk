@@ -225,6 +225,10 @@ if(BUILD_TESTING)
     set_tests_properties(object_clusters_cuda PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
   endif()
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME motor_parameters_ros
+    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_motor_parameters_ros.py $<TARGET_FILE:bridge_node>)
+  set_tests_properties(motor_parameters_ros PROPERTIES
+    ENVIRONMENT "ROS_DOMAIN_ID=225;ROS_LOCALHOST_ONLY=1" RUN_SERIAL TRUE TIMEOUT 45)
   add_test(NAME motor_control_ros
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/test/test_motor_control_ros.py $<TARGET_FILE:bridge_node>)
   set_tests_properties(motor_control_ros PROPERTIES

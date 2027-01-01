@@ -137,6 +137,30 @@ MIT 手动 `joint_command` 仍要求 `|effort| ≤ 1 N·m`。在支持主动 HOL
 
 ROS 2 控制器直接发布的前馈使用[逐轴限幅](./basic-features#mit-feedforward)。固件拒绝越限整帧。Motor 手动指令的限幅和消息字段保持不变。
 
+### 只读七轴电机参数
+
+`hello.motor_parameters_supported` 与 `motor_control.parameters_supported` 表示 Bridge 已编入 `ReadMotorParameters` 接口，`motor_control.parameters_available` 表示当前发现了服务。旧 Bridge 可缺少这些字段。客户端仅发送以下两个字段，额外或重复字段会被拒绝。
+
+```json
+{"op":"motor_parameters","request_id":"uuid"}
+```
+
+Bridge 同时只允许一轮。使用不到 1 秒的有效驱动状态，要求 DISABLE、无使能轴、无故障、无租约且无未完成的模式或停止操作。固件另行逐轴验证停机后 100 ms 内的新鲜失能反馈。上电后的实际失能反馈可用于读取，运动准入仍按原规则校验 `disabled_verified`。该请求没有控制参数或写权限，不触发模式切换、自动 DISABLE 或自动使能。
+
+服务 `/stm32/read_motor_parameters` 与 `command_topic` 共用父命名空间。Bridge 以随机非零 `snapshot_id`、`boot_id`、`control_epoch`、`command_sequence` 和 `page=0` 提交固定扫描，收到 PENDING 后以约 80 ms 间隔查询页 1。整轮 READY 后按顺序收齐七个关节页。单次服务响应上限 1 秒，Bridge 总期限 9 秒，桌面请求期限 11 秒。服务不可用、超时、断连、失能条件丢失、身份变化、页号或结果校验失败时不交付残缺快照。在线客户端收到原 `request_id` 的 `error`，不会触发控制路径的故障停机。
+
+成功响应 `op="motor_parameters"` 回显 `request_id`。其 `motor_parameters` 对象包含下列字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `snapshot_id`、`boot_id` | 非零 uint64 十进制字符串 |
+| `control_epoch`、`command_sequence` | uint32 控制代次与采集起点的最后指令序列号 |
+| `duration_ms` | 固件单调时钟的扫描耗时，整轮上限 6000 ms |
+| `register_ids` | 固定顺序 `[4,5,6,7,8,9,11,12,13,14,20,21,22,23,24,25,26,27,28,31,32,33,34,36]` |
+| `motors` | 依次为 `joint=1…7` 的七个对象，各有等长 24 项的 `results` 和 `raw_values` |
+
+结果为 1 成功、2 应答超时、3 CAN 发送失败、4 非有限值。`raw_values` 保留 uint32 小端 CAN 原始字。RID 7、8、9、13、14、36 解作无符号整数，其余按 IEEE-754 float32 位模式解码。超时与发送失败的占位字只能为 0。非有限值保留原始字，只有结果 1 可作数值比较。导出格式 `rebotarm.motor-parameters.v1` 用 `received_at` 记录桌面接收时间，每轴的 `parameters` 以 `rid/name/type/result/raw/value` 记录完整清单。
+
 ### Motor V2：能力、模式事务与 POS_VEL
 
 V1 `JointCommand` 类型/Topic/布局冻结为 MIT。非 DISABLE 的 `joint_command` 若带 `control_mode`、`drive_mode`、`pos_vel`、boot/epoch/lease/source 字段会返回 error，不忽略这些字段后执行 MIT；DISABLE 仍忽略控制值、清零并在所有驱动模式下可请求。

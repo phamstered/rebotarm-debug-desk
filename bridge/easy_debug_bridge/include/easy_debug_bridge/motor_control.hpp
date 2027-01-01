@@ -19,6 +19,7 @@ class MotorControl {
                Sequence sequence, SyncSequence sync_sequence, Safety safety);
   ~MotorControl();
   bool supported() const;
+  bool parameters_supported() const;
   bool busy() const;
   void require_mit() const;
   motor_v2::Cache snapshot() const;

@@ -939,3 +939,24 @@ it("preserves firmware HOLD after lease expiry, fences targets and keeps explici
   fireEvent.click(screen.getByRole("button", { name: "停止并 DISABLE" })); await flush();
   expect(bridge.command).toHaveBeenLastCalledWith(expect.objectContaining({ op: "joint_command", mode: 3 }));
 });
+
+describe("Motor parameter sessions", () => {
+  it("reads all axes without selecting, arming or disarming, then clears the snapshot on disconnect", async () => {
+    const caps = capabilities({ parameters_supported: true, parameters_available: true });
+    const { bridge } = mount(bridgeDouble(caps));
+    await flush();
+    bridge.command.mockResolvedValueOnce({ op: "motor_parameters", motor_parameters: {
+      snapshot_id: "113", boot_id: caps.boot_id, control_epoch: caps.control_epoch,
+      command_sequence: caps.last_command_sequence, duration_ms: 705,
+      register_ids: [4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 26, 27, 28, 31, 32, 33, 34, 36],
+      motors: Array.from({ length: 7 }, (_, i) => ({ joint: i + 1, results: Array(24).fill(1), raw_values: Array(24).fill(0) })),
+    } });
+    fireEvent.click(screen.getByRole("button", { name: "读取七轴参数" }));
+    expect(await screen.findByText("168 / 168 项有效")).toBeInTheDocument();
+    expect(bridge.command.mock.calls).toEqual([[{ op: "motor_parameters" }]]);
+    expect(screen.getByLabelText("安全确认")).not.toBeChecked();
+    act(() => bridge.emit({ op: "disconnected" }));
+    expect(screen.queryByRole("table", { name: "电机寄存器快照" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "导出 JSON" })).not.toBeInTheDocument();
+  });
+});

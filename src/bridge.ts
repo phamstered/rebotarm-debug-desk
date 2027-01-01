@@ -6,6 +6,7 @@ export type BridgeHello = {
   split_preview?: boolean;
   split_resources?: boolean;
   motor_control_supported?: boolean;
+  motor_parameters_supported?: boolean;
   controllers_info_supported?: boolean;
   topic_unsubscribe_supported?: boolean;
   delivery_stats_supported?: boolean;
@@ -124,6 +125,7 @@ export class BridgeClient {
             topic_unsubscribe_supported: message.topic_unsubscribe_supported,
             delivery_stats_supported: message.delivery_stats_supported,
             motor_control_supported: message.motor_control_supported,
+            motor_parameters_supported: message.motor_parameters_supported,
             controllers_info_supported: message.controllers_info_supported,
             bridge_version: message.bridge_version,
             bridge_build_id: message.bridge_build_id,
