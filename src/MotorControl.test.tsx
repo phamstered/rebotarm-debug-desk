@@ -941,6 +941,30 @@ it("preserves firmware HOLD after lease expiry, fences targets and keeps explici
 });
 
 describe("Motor parameter sessions", () => {
+  it("keeps an in-flight read across local tabs but rejects a late response from a previous boot", async () => {
+    const caps = capabilities({ parameters_supported: true, parameters_available: true });
+    const { bridge } = mount(bridgeDouble(caps));
+    await flush();
+    let reply!: (response: BridgeEnvelope) => void;
+    bridge.command.mockReturnValueOnce(new Promise(resolve => { reply = resolve; }));
+    const open = (name: string) => fireEvent.click(screen.getByRole("tab", { name }));
+    open("电机参数");
+    start("读取七轴参数");
+    open("关节控制");
+    open("电机参数");
+    expect(screen.getByRole("button", { name: "读取中…" })).toBeDisabled();
+    open("关节控制");
+    const restarted = { ...caps, boot_id: "243", stamp_ns: "2000000000" };
+    bridge.setCapabilities(restarted);
+    act(() => bridge.emit({ op: "motor_capabilities_result", motor_control: restarted }));
+    await act(async () => reply({ op: "error", message: "旧连接的迟到响应" }));
+    open("电机参数");
+    expect(screen.getByRole("button", { name: "读取七轴参数" })).toBeEnabled();
+    expect(screen.queryByText(/旧连接的迟到响应/)).not.toBeInTheDocument();
+    expect(bridge.command).toHaveBeenCalledTimes(1);
+    expect(bridge.send).not.toHaveBeenCalled();
+  });
+
   it("reads all axes without selecting, arming or disarming, then clears the snapshot on disconnect", async () => {
     const caps = capabilities({ parameters_supported: true, parameters_available: true });
     const { bridge } = mount(bridgeDouble(caps));
@@ -951,12 +975,73 @@ describe("Motor parameter sessions", () => {
       register_ids: [4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 20, 21, 22, 23, 24, 25, 26, 27, 28, 31, 32, 33, 34, 36],
       motors: Array.from({ length: 7 }, (_, i) => ({ joint: i + 1, results: Array(24).fill(1), raw_values: Array(24).fill(0) })),
     } });
+    fireEvent.click(screen.getByRole("tab", { name: "电机参数" }));
+    expect(bridge.command).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "读取七轴参数" }));
     expect(await screen.findByText("168 / 168 项有效")).toBeInTheDocument();
     expect(bridge.command.mock.calls).toEqual([[{ op: "motor_parameters" }]]);
+    fireEvent.click(screen.getByRole("button", { name: "J6" }));
+    fireEvent.click(screen.getByRole("tab", { name: "关节控制" }));
     expect(screen.getByLabelText("安全确认")).not.toBeChecked();
+    expect(screen.getByLabelText("全选轴")).not.toBeChecked();
+    fireEvent.click(screen.getByRole("tab", { name: "电机参数" }));
+    expect(screen.getByRole("button", { name: "J6" })).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("168 / 168 项有效")).toBeVisible();
+    expect(bridge.command).toHaveBeenCalledTimes(1);
     act(() => bridge.emit({ op: "disconnected" }));
     expect(screen.queryByRole("table", { name: "电机寄存器快照" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "导出 JSON" })).not.toBeInTheDocument();
+  });
+});
+
+describe("Motor workspace navigation", () => {
+  it("navigates by keyboard without applying control drafts or preserving a pending confirmation", async () => {
+    const { bridge } = mount(bridgeDouble(capabilities({ parameters_supported: true, parameters_available: true })));
+    await flush();
+    const control = screen.getByRole("tab", { name: "关节控制" });
+    const parameters = screen.getByRole("tab", { name: "电机参数" });
+    expect(control).toHaveAttribute("aria-selected", "true");
+    select(2);
+    fireEvent.change(screen.getByLabelText("joint2 Position · rad"), { target: { value: "0.3" } });
+    arm();
+    expect(screen.getByLabelText("安全确认")).toBeChecked();
+    fireEvent.keyDown(control, { key: "ArrowRight" });
+    expect(parameters).toHaveFocus();
+    expect(screen.getByRole("tabpanel", { name: "电机参数" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "开始控制" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "停止并 DISABLE" })).toBeEnabled();
+    fireEvent.keyDown(parameters, { key: "Home" });
+    expect(control).toHaveFocus();
+    expect(screen.getByLabelText("joint2 选择控制")).toBeChecked();
+    expect(screen.getByLabelText("joint2 Position · rad")).toHaveValue("0.3");
+    expect(screen.getByLabelText("安全确认")).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "开始控制" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "应用驱动模式…" }));
+    fireEvent.click(screen.getByLabelText("现场支撑确认"));
+    fireEvent.keyDown(control, { key: "End" });
+    fireEvent.keyDown(parameters, { key: "ArrowLeft" });
+    expect(screen.queryByLabelText("现场支撑确认")).not.toBeInTheDocument();
+    expect(bridge.command).not.toHaveBeenCalled();
+    expect(bridge.send).not.toHaveBeenCalled();
+  });
+
+  it("does not interrupt a live stream on tab navigation and keeps DISABLE independent of read access", async () => {
+    vi.useFakeTimers();
+    const { bridge, props } = mount(bridgeDouble(capabilities({ parameters_supported: true, parameters_available: true })));
+    await flush();
+    select(); arm(); start(); await flush();
+    fireEvent.click(screen.getByRole("tab", { name: "电机参数" }));
+    expect(screen.getByRole("button", { name: "读取七轴参数" })).toBeDisabled();
+    expect(screen.getByText("持续控制中")).toBeVisible();
+    await act(async () => vi.advanceTimersByTimeAsync(100));
+    expect(bridge.send).toHaveBeenCalledTimes(2);
+    expect(bridge.command).toHaveBeenCalledTimes(1);
+    expect(props.onStreamingChange).toHaveBeenLastCalledWith(true);
+    start("停止并 DISABLE"); await flush();
+    expect(bridge.command).toHaveBeenCalledTimes(2);
+    expect(bridge.command).toHaveBeenLastCalledWith(expect.objectContaining({ op: "joint_command", mode: 3, active_joint_mask: 0 }));
+    await act(async () => vi.advanceTimersByTimeAsync(100));
+    expect(bridge.send).toHaveBeenCalledTimes(2);
+    expect(screen.getByText("停止确认中")).toBeVisible();
   });
 });

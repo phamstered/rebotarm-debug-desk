@@ -1,6 +1,7 @@
 import { currentPositionDraft } from "./motorControlLogic";
 import { MotorArrivalTracker, hasArrivalTarget, type ArrivalState, type ArrivalFeedback } from "./motorArrivalLogic";
 import { MotorFaultRecovery, recoveryAvailable } from "./MotorFaultRecovery";
+import { MotorWorkspace } from "./MotorWorkspace";
 import { MotorParameters } from "./MotorParameters";
 import { MotorJointTable } from "./MotorJointTable";
 import { TerminalLink } from "./TerminalLink";
@@ -487,22 +488,43 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
   const posUnavailable = !capabilities?.supported || !capabilities.fresh || capabilities.pos_vel_supported_mask === 0;
   const posReason = capabilityError || capabilities?.reason || (capabilities?.pos_vel_supported_mask === 0 ? "尚无通过台架验证的 POS_VEL 轴" : "当前 Bridge / 固件未提供 POS_VEL 能力");
   const mainLabel = pending === "updating" ? "正在更新…" : streaming ? mode === 1 ? "更新目标并保持" : "持续控制中" : pending === "starting" ? "正在开始…" : mode === 0 ? "保持当前位置" : drive === "POS_VEL" ? "执行目标并保持" : "开始控制";
-  return <div className="motor-control motor-unified">
-    <section className="motor-status-card">
-      <div className="control-status-row">
-        <span className={faultCode === 0 ? "ok" : "fault"} title={currentFault?.description}>STM32 {capabilities?.supported ? `${capabilities.mode === 3 ? "DISABLE" : modes.find(item => item.value === capabilities.mode)?.label ?? "UNKNOWN"} · fault ${faultCode}` : status ? `${status.mode_name ?? status.mode} · fault ${faultCode} · ${currentFault?.name}` : "等待状态"}</span>
-        <span>实际驱动：{!capabilities && !legacyConfirmed ? "等待能力探测" : actualDriveMode(capabilities, streaming ? appliedMask : mask)}</span><span>固件可用轴 {firmwareActive}</span>
-        <span>{pending === "configuring" ? "模式申请中" : leaseHold ? "租约失效 · 本地保持" : stopRequested ? "停止确认中" : streaming ? "持续控制中" : "未开始控制"}</span>
-      </div>
-      {selectionNotice && <div className="motor-selection-notice" role="status">{selectionNotice}</div>}
+  const driveFeedback = !capabilities && !legacyConfirmed ? "等待能力探测"
+    : actualDriveMode(capabilities, streaming ? appliedMask : mask || 0x7f);
+  const sessionState = pending === "configuring" ? "模式申请中" : pending === "recovering" ? "故障恢复中"
+    : leaseHold ? "租约失效 · 本地保持" : stopRequested ? "停止确认中"
+    : pending === "starting" ? "正在开始控制" : streaming ? "持续控制中" : "未开始控制";
+  return <MotorWorkspace
+    onStop={() => void disable("用户点击停止按钮", true)}
+    onInspect={() => { setArmed(false); setShowConfiguration(false); setSupportConfirmed(false); }}
+    status={<>
+      <span className={faultCode ? "fault" : faultCode === 0 && (!capabilities?.supported || capabilities.fresh) ? "ok" : ""} title={currentFault?.description}>STM32 {capabilities?.supported ? `${capabilities.mode === 3 ? "DISABLE" : modes.find(item => item.value === capabilities.mode)?.label ?? "UNKNOWN"} · fault ${faultCode}` : status ? `${status.mode_name ?? status.mode} · fault ${faultCode} · ${currentFault?.name}` : "等待状态"}</span>
+      <span>实际驱动：{driveFeedback}</span>
+      <span>{sessionState}</span>
+    </>}
+    alerts={<>
       {stopRequested && <p className="mode-description">模式选择已锁定：正在等待输出关闭证明；DISABLE 状态本身不代表全部电机输出已核验关闭。请核对现场支撑后点击“停止并 DISABLE”。</p>}
-      {posUnavailable && <p className="mode-description">POS_VEL 不可用：{posReason}</p>}
-      {(draftError || inputError) && <p className="error" role="alert" id="motor-target-error">{draftError || inputError}</p>}
       {leaseHold && <div role="status">控制租约已失效 · {capabilities?.fresh && capabilities.mode === 0 ? "固件 HOLD 保持位置" : "保持状态待核验"} · 禁止恢复旧目标；关闭输出需显式操作</div>}
       {streaming && <div className="streaming-indicator"><span />持续控制中 · {drive} / {selectedMode.label} · {appliedCount} 轴{selectionChanged ? ` · 待应用选轴 ${selectedCount} 轴` : ""}{targetDirty ? " · 草稿待提交" : ""}{hasArrivalTarget(streamRef.current?.payload ?? null) && <strong aria-label="目标到位状态" title="针对已下发目标：位置误差 ≤0.01 rad、速度 ≤0.01 rad/s，连续稳定 300 ms；到位后仍保持输出。"> · {arrival === "arrived" ? "已到位·保持中" : arrival === "settling" ? "到位确认中" : arrival === "moving" ? "目标跟踪中" : "到位待核验"}</strong>}</div>}
-      {capabilities?.supported && !selectionNotice && !stopRequested && <p className="motor-top-guidance">{!capabilities.disabled_verified ? "先停止并验证输出关闭，才能应用驱动模式" : gate || `实际 ${drive} 已确认`}</p>}
-      <MotorFaultRecovery capabilities={capabilities} blocked={!active || controlLocked || streaming || (pending !== null && pending !== "recovering")} pending={pending === "recovering"} onRecover={mask => void recoverFault(mask)} />
       {currentFault && faultCode !== 0 && <div className="fault-detail" role="status"><strong>FAULT {faultCode} · {currentFault.name}</strong><span>{currentFault.description}</span></div>}
+    </>}
+    parameters={
+      <MotorParameters key={[parameterSession, commandTopic, capabilities?.source_id, capabilities?.boot_id].join("/")}
+        bridge={bridge} caps={capabilities} busy={!active || busy || leaseHold}
+        unavailable={legacyConfirmed ? "当前 Bridge 缺少七轴参数接口" : capabilityError} />
+    }>
+    <section className="motor-status-card">
+      <div className="motor-page-safety" role="note">
+        <strong>发送前确认现场安全</strong>
+        <span>核对所选关节与现场支撑。停止或离开 Motor 页会请求关闭输出，结果以新鲜固件反馈为准。切换页签不会停机。</span>
+      </div>
+      <div className="motor-control-context">
+        <span>固件可用轴 {firmwareActive}</span>
+        {capabilities?.supported && !selectionNotice && !stopRequested && <p className="motor-top-guidance">{!capabilities.disabled_verified ? "先停止并验证输出关闭，才能应用驱动模式" : gate || `实际 ${drive} 已确认`}</p>}
+      </div>
+      {selectionNotice && <div className="motor-selection-notice" role="status">{selectionNotice}</div>}
+      {posUnavailable && <p className="mode-description">POS_VEL 不可用：{posReason}</p>}
+      {(draftError || inputError) && <p className="error" role="alert" id="motor-target-error">{draftError || inputError}</p>}
+      <MotorFaultRecovery capabilities={capabilities} blocked={!active || controlLocked || streaming || (pending !== null && pending !== "recovering")} pending={pending === "recovering"} onRecover={mask => void recoverFault(mask)} />
     </section>
     <section className="motor-command-toolbar" aria-label="电机控制">
       <div className="motor-toolbar-primary">
@@ -513,7 +535,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
       <label>执行状态<select value={mode} disabled={busy} onChange={event => chooseExecutionMode(Number(event.target.value) as CommandMode)}>{modes.filter(item => item.value !== 3 && (drive === "MIT" || item.value !== 2)).map(item => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
 
       <label className="arm-check"><input type="checkbox" checked={armed} disabled={targetLocked || !!gate} aria-label="安全确认" onChange={event => setArmed(event.target.checked)} />已核对参数及现场安全</label>
-      <div className="control-actions"><ActionButton className="send-command" aria-describedby={draftError ? "motor-target-error" : undefined} disabled={targetLocked || !armed || !!gate || !!draftError || (streaming && !targetDirty)} onClick={() => void (streaming ? updateTarget() : start())}>{mainLabel}</ActionButton><ActionButton className="stop-command" onClick={() => void disable("用户点击停止按钮", true)}>停止并 DISABLE</ActionButton></div>
+      <div className="control-actions"><ActionButton className="send-command" aria-describedby={draftError ? "motor-target-error" : undefined} disabled={targetLocked || !armed || !!gate || !!draftError || (streaming && !targetDirty)} onClick={() => void (streaming ? updateTarget() : start())}>{mainLabel}</ActionButton></div>
 
       </div>
       {drive === "MIT" && <div className="command-grid shared-command-grid">{([["Velocity · rad/s", velocity, setVelocity], ["Kp", kp, setKp], ["Kd", kd, setKd], ["Effort · Nm", effort, setEffort]] as const).map(([label, value, setter]) =>
@@ -525,9 +547,6 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
       </div>}
       {showConfiguration && <div className="motor-mode-confirmation"><strong>{drive === "MIT" ? "恢复整组 MIT（7 轴）：" : "应用至 "}{motors.slice(0, 7).flatMap((row, i) => (drive === "MIT" || row.enabled) ? [jointState?.name?.[i] ?? jointLabel(i)] : []).join("、")}</strong><p>{actualDriveMode(capabilities, configurationMask)} → {drive}；申请期间会关闭输出，并逐轴写入、读回模式。</p><label className="arm-check"><input type="checkbox" aria-label="现场支撑确认" checked={supportConfirmed} disabled={busy} onChange={event => setSupportConfirmed(event.target.checked)} />已支撑机械臂，确认失能及模式切换不会造成跌落</label><ActionButton disabled={busy || !supportConfirmed} onClick={() => void applyMode()}>确认应用驱动模式</ActionButton><ActionButton disabled={busy} onClick={() => setShowConfiguration(false)}>取消</ActionButton></div>}
     </section>
-    <MotorParameters key={[parameterSession, commandTopic, capabilities?.source_id, capabilities?.boot_id].join("/")}
-      bridge={bridge} caps={capabilities} busy={!active || busy || leaseHold}
-      unavailable={legacyConfirmed ? "当前 Bridge 缺少七轴参数接口" : capabilityError} />
     <MotorJointTable motors={motors} jointState={jointState} ranges={targetRanges} posVel={drive === "POS_VEL"} hold={mode === 0}
       selectionLocked={selectionLocked} targetLocked={targetLocked} selectionChanged={selectionChanged}
       velocityLimits={velocityLimits} batchVelocity={batchVelocity}
@@ -543,5 +562,5 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
         <small className="safety-note">停止或离开页面会请求关闭输出，结果以新鲜固件反馈为准。滑块范围来自当前 URDF；POS_VEL 下发还须满足固件已验证范围。未选择的轴不发送运动目标。断流可能触发故障锁存，不会自动恢复控制。</small></details>
       <TerminalLink source="Motor">查看操作日志</TerminalLink>
     </div>
-  </div>;
+  </MotorWorkspace>;
 }

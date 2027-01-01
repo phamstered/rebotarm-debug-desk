@@ -1,11 +1,61 @@
-/* Unified Motor workspace: one scrolling page, one row per joint. */
-.motor-control.motor-unified { display: flex; flex-direction: column; gap: 12px; width: 100%; padding: 12px 20px 20px; }
+/* The stop control and current drive state are outside both scroll regions. */
+main.motor-page {
+  display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+  container: motor / inline-size;
+}
+.motor-page .motor-page-header { flex: none; }
+.motor-page .motor-page-locked { flex: none; max-height: 20%; overflow: auto; overflow-wrap: anywhere; }
+.motor-control.motor-unified {
+  display: flex; flex: 1 1 0; flex-direction: column; gap: 0; min-height: 0;
+  width: 100%; max-width: 1720px; padding: 0; --motor-gutter: 18px;
+}
 .motor-unified > * { width: 100%; min-width: 0; }
-.motor-unified .motor-status-card { padding: 9px 12px; }
+.motor-workspace-bar {
+  display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 6px 20px;
+  flex: none; padding: 0 var(--motor-gutter); border-bottom: 1px solid #2a4555; background: #0c1c27;
+}
+.motor-view-tabs { display: flex; gap: 4px; }
+.motor-view-tabs button {
+  display: inline-flex; gap: 8px; align-items: center; padding: 0 16px; min-height: 48px;
+  background: transparent; color: #9ab2c1; border: 0; border-bottom: 3px solid transparent;
+  font-size: 14px; font-weight: 600; white-space: nowrap;
+}
+.motor-view-tabs button:hover { background: #142e3a; color: #d6ecf5; }
+.motor-view-tabs button[aria-selected=true] { color: #8aeee0; border-color: var(--cyan); background: #102f37; }
+.motor-view-tabs button:focus-visible { outline: 2px solid var(--cyan); outline-offset: -3px; }
+.motor-workspace-bar .stop-command {
+  justify-self: end; white-space: nowrap; --button-height: 32px;
+}
+.motor-workspace-bar .stop-command::before {
+  content: ""; display: inline-block; background: #fa9488; width: 9px; height: 9px;
+  border-radius: 1px; margin-right: 7px;
+}
+.motor-workspace-state {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px;
+  color: #b3c9d4; font-size: 12px; line-height: 1.45; overflow-wrap: anywhere;
+}
+.motor-workspace-state span:first-child { font: 12px/1.5 ui-monospace, monospace; }
+.motor-workspace-state span:first-child::before {
+  content: ""; display: inline-block; margin: 0 7px 1px 0; width: 7px; height: 7px;
+  border-radius: 50%; background: currentColor;
+}
+.motor-workspace-state .ok { color: #84debf; }
+.motor-workspace-state .fault { color: #ff9f93; }
+.motor-live-alerts:not(:empty) { flex: none; max-height: 24%; overflow: auto; padding: 0 var(--motor-gutter) 6px; font-size: 12px; }
+.motor-control-view, .motor-parameter-view {
+  flex: 1 1 0; min-height: 0; overflow: auto; padding: 12px var(--motor-gutter) 16px;
+}
+.motor-control-view:not([hidden]) { display: flex; flex-direction: column; gap: 10px; }
+.motor-control-view > * { flex: none; min-width: 0; }
+.motor-control-view .motor-status-card { border: none; border-radius: 0; padding: 0; background: none; box-shadow: none; }
+.motor-control-view .motor-page-safety { padding: 8px 12px; width: 100%; border-radius: 5px; margin: 0; gap: 5px 12px; }
+.motor-control-view .motor-page-safety span { font-size: 11px; color: #d0b889; }
+.motor-control-context { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 8px 0 0; align-items: center; color: #b2cbd3; font-size: 11px; }
+.motor-unified .motor-control-context .motor-top-guidance { margin: 0; }
 .motor-unified .mode-description, .motor-unified .motor-top-guidance { margin: 6px 0 0; min-height: 0; color: #a7bdc8; font-size: 11px; line-height: 1.5; }
 .motor-unified .motor-selection-notice { margin-top: 6px; font-size: 11px; }
 .motor-unified .streaming-indicator { margin-top: 6px; }
-.motor-command-toolbar { position: sticky; top: 54px; z-index: 7; padding: 10px 12px; border: 1px solid #294252; border-radius: 8px; background: #0b1b25; }
+.motor-command-toolbar { position: sticky; top: 0; z-index: 7; padding: 10px 12px; border: 1px solid #294252; border-radius: 8px; background: #0b1b25; }
 .motor-toolbar-primary { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
 .motor-unified .motor-drive-selector { display: flex; align-items: center; gap: 5px; margin: 0; }
 .motor-unified .motor-drive-selector legend { float: left; margin: 0 7px 0 0; font-size: 11px; }
@@ -36,11 +86,11 @@
 .motor-axis-table .axis-feedback-col { width: 105px; }
 .motor-axis-table .axis-speed-col { width: 110px; }
 .motor-axis-table .axis-range-col { width: 172px; }
-.motor-axis-table th, .motor-axis-table td { padding: 7px 10px; border-top: 1px solid #233b49; text-align: left; }
+.motor-axis-table th, .motor-axis-table td { padding: 5px 10px; border-top: 1px solid #233b49; text-align: left; }
 .motor-axis-table thead { color: #a8c1ce; background: #132a36; }
 .motor-axis-table thead th { height: 36px; font-size: 11px; font-weight: 600; }
 .motor-axis-table thead small { color: #7897a6; font-size: 10px; }
-.motor-axis-table tbody tr { height: 52px; }
+.motor-axis-table tbody tr { height: 46px; }
 .motor-axis-table tbody tr.selected { background: #0c2325; }
 .motor-axis-table tbody tr:focus-within { background: #113136; }
 .motor-axis-table tbody th { color: #d6e8ef; overflow-wrap: anywhere; }
@@ -48,7 +98,7 @@
 .axis-target { display: grid; grid-template-columns: minmax(30px, 1fr) 100px; align-items: center; gap: 12px; }
 .motor-axis-table input { min-width: 0; max-width: 100%; }
 .motor-axis-table input[type="text"] { width: 100%; height: 30px; padding: 4px 7px; text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; }
-.motor-axis-table input[type="range"] { width: 100%; accent-color: #42d6c7; }
+.motor-axis-table input[type="range"] { width: 100%; height: 30px; padding: 0; margin: 0; accent-color: #42d6c7; }
 .motor-axis-table input:focus-visible, .motor-axis-batch input:focus-visible { outline: 2px solid #42d6c7; outline-offset: 2px; }
 .axis-range { display: flex; align-items: center; }
 .axis-range > span { flex: 1; min-width: 0; display: flex; align-items: center; }
@@ -58,8 +108,8 @@
 .motor-table-details { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .motor-table-details .motor-control-details { flex: 1; margin: 0; }
 .motor-table-details > button { white-space: nowrap; }
-@media (max-width: 1100px) {
-  .motor-control.motor-unified { padding: 10px 12px 16px; }
+@container motor (max-width: 1100px) {
+  .motor-control.motor-unified { --motor-gutter: 12px; }
   .motor-axis-table .axis-select-col { width: 36px; }
   .motor-axis-table .axis-name-col { width: 85px; }
   .motor-axis-table .axis-feedback-col { width: 85px; }
@@ -76,3 +126,62 @@
 .axis-target input[type="range"][aria-invalid="true"] { opacity: 0.35; }
 .axis-target-correction { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 5px; color: var(--danger, #f3a394); font-size: 12px; }
 .axis-target-correction button { min-height: 28px; padding: 3px 8px; font-size: 12px; color: inherit; background: #102630; border: 1px solid #355566; border-radius: 6px; }
+
+@container motor (min-width: 900px) {
+  .motor-axis-panel { display: grid; grid-template-columns: auto 1fr; }
+  .motor-axis-heading { gap: 14px; border-bottom: 0; }
+  .motor-axis-batch { justify-content: flex-end; }
+  .motor-axis-table, .motor-axis-footer { grid-column: 1 / -1; }
+}
+@container motor (max-width: 940px) {
+  .motor-workspace-bar { column-gap: 10px; }
+  .motor-view-tabs button { padding-inline: 10px; font-size: 13px; }
+  .motor-workspace-state { column-gap: 10px; font-size: 11px; }
+  .motor-workspace-state span:first-child { font-size: 11px; }
+}
+@container motor (max-width: 780px) {
+  .motor-workspace-bar { grid-template-columns: 1fr auto; row-gap: 0; }
+  .motor-workspace-state { grid-row: 2; grid-column: 1 / -1; padding: 5px 0; }
+  .motor-view-tabs button { min-height: 40px; }
+  .motor-command-toolbar { position: static; }
+  .motor-control-view .motor-page-safety { grid-template-columns: 1fr; }
+  .motor-unified .shared-command-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 16px; }
+  .motor-unified .shared-command-grid label { justify-content: space-between; }
+  .motor-unified .shared-command-grid input { min-width: 0; width: 68px; }
+  .motor-control-view, .motor-parameter-view { padding-block: 7px; }
+}
+@container motor (max-width: 640px) {
+  .motor-page .motor-page-topic { display: none; }
+  .motor-page-header .native-page-actions { margin-left: auto; }
+  .motor-control.motor-unified { --motor-gutter: 8px; }
+  .motor-view-tabs button { padding-inline: 8px; }
+  .motor-axis-table, .motor-axis-table tbody { display: block; }
+  .motor-axis-table colgroup { display: none; }
+  .motor-axis-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .motor-axis-table tbody tr {
+    display: grid; grid-template-columns: 28px 1fr 1fr; align-items: center;
+    height: auto; padding: 7px 9px; row-gap: 6px; border-top: 1px solid #294352;
+  }
+  .motor-axis-table tbody :is(th,td) { border: 0; padding: 0; }
+  .motor-axis-table tbody td:nth-child(4), .motor-axis-table tbody td:last-child,
+  .motor-axis-table.pos-vel tbody td:nth-child(5) { grid-column: 1 / -1; }
+  .motor-axis-table tbody td:nth-child(4), .motor-axis-table.pos-vel tbody td:nth-child(5) {
+    display: grid; grid-template-columns: auto 1fr; gap: 8px; align-items: center;
+  }
+  .motor-axis-table tbody td:nth-child(4)::before { content: "目标 rad"; }
+  .motor-axis-table.pos-vel tbody td:nth-child(5)::before { content: "速度上限 rad/s"; }
+  .motor-axis-table .axis-feedback::before { content: "实测 "; }
+  .motor-axis-table .axis-feedback::after { content: " rad"; }
+  .motor-axis-table .axis-range { max-width: 180px; float: left; }
+  .motor-axis-table .axis-range-source { font-size: 10px; line-height: 20px; }
+  .motor-axis-table .axis-target-correction { grid-column: 1 / -1; }
+}
+@container motor (max-width: 440px) {
+  .motor-view-tabs .action-icon { display: none; }
+  .motor-unified .shared-command-grid { grid-template-columns: 1fr; }
+  .motor-table-details { flex-wrap: wrap; }
+  .motor-table-details .motor-control-details { flex-basis: 100%; }
+}
+@media (max-height: 620px) {
+  .motor-unified .motor-command-toolbar { position: static; }
+}

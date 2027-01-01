@@ -144,7 +144,9 @@ Bridge 将 WebSocket 请求排队到 ROS executor 的互斥回调组，管理全
 
 ## 七轴电机参数快照
 
-Motor 页通过当前共享连接发起一次 `motor_parameters` 请求。Bridge 在 `MotorControl` 的互斥回调组上使用独立的异步客户端，基于新鲜 `MotorControlStatus` 生成一次性快照标识。请求按 `command_topic` 的父命名空间定位 `read_motor_parameters`，与模式切换、控制租约和周期指令分离。该路径不需要解锁运动、不持有控制权，也不发布 DISABLE。
+Motor 的关节控制和电机参数共用同一个 `MotorControl` 会话。局部页签切换不改变页面活动状态，控制流、停止回执和草稿由上层保留。参数面板首次打开后保留在当前会话内。分组、搜索、查看轴、差异和异常筛选均在本地执行，导出沿用完整快照。切换页签不会触发设备请求或替代离开 Motor 页时的停止逻辑。
+
+只有点击读取按钮才通过当前共享连接发起一次 `motor_parameters` 请求。Bridge 在 `MotorControl` 的互斥回调组上使用独立的异步客户端，基于新鲜 `MotorControlStatus` 生成一次性快照标识。请求按 `command_topic` 的父命名空间定位 `read_motor_parameters`，与模式切换、控制租约和周期指令分离。该路径不需要解锁运动、不持有控制权，也不发布 DISABLE。
 
 配套的 [ROS 2 包](https://github.com/phamstered/rebotarm-ros2-stack/blob/main/docs/motor-control-v2.md)提供 `ReadMotorParameters.srv`，由[普通七轴固件](https://github.com/phamstered/rebotarm-executor/blob/main/docs/ros2-interface.md)在确认真实失能反馈后执行固定 CAN 读取。Bridge 等待整轮完成再取七页，只向发起窗口返回完整、同一身份的快照。服务超时、断开、身份变化或控制抢占时不再轮询。固件独立执行截止时间与抢占检查。
 
