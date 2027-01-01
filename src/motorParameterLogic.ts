@@ -110,9 +110,52 @@ export function parameterText(cell: ParameterValue & { rid: number }) {
   if (cell.result !== "OK") return failures[cell.result];
   const value = cell.value!;
   if (cell.rid === 7 || cell.rid === 8) return "0x" + value.toString(16).padStart(2, "0");
-  return Number.isInteger(value) ? String(value) : String(Number(value.toPrecision(7)));
+  if (Object.is(value, -0)) return "-0";
+  if (Number.isInteger(value)) return String(value);
+  // Two different raw float32 values must not look identical in a comparison.
+  for (let digits = 7; digits <= 9; digits++) {
+    const rounded = Number(value.toPrecision(digits));
+    if (Math.fround(rounded) === value) return String(rounded);
+  }
+  return String(value);
 }
 
 export function changedParameter(value: ParameterValue, previous?: ParameterValue) {
   return previous?.result === "OK" && value.result === "OK" && value.raw !== previous.raw;
+}
+
+export const parameterJoints = [1, 2, 3, 4, 5, 6, 7] as const;
+export type ParameterCategory = ParameterGroup | "全部";
+export type ParameterFilter = "different" | "changed" | "failed";
+
+export function matchesParameter(field: typeof motorParameterFields[number], query: string) {
+  const text = query.toLowerCase().replace(/[\s_-]+/g, "");
+  const rid = /^(?:rid[:：]?|#)?(\d+)$/.exec(text);
+  if (rid) return field.rid === Number(rid[1]);
+  return [field.name, field.label].some(name => name.toLowerCase().replace(/[\s_-]+/g, "").includes(text));
+}
+
+// Field order in the decoded snapshot differs from the wire RID order.
+// A failed read can never establish a difference or a change to/from zero.
+export function parameterRows(snapshot?: MotorParameterSnapshot, previous?: MotorParameterSnapshot, joint = 0) {
+  const columns = parameterJoints.filter(axis => !joint || joint === axis).map(axis => {
+    const motor = snapshot?.motors[axis - 1];
+    const failed = motor?.parameters.filter(cell => cell.result !== "OK").length;
+    return { axis, failed };
+  });
+  const rows = motorParameterFields.map((field, index) => {
+    const cells = columns.map(({ axis }) => {
+      const cell = snapshot?.motors[axis - 1].parameters[index];
+      const last = previous?.motors[axis - 1].parameters[index];
+      return { axis, cell, last, changed: !!cell && changedParameter(cell, last) };
+    });
+    const values = cells.flatMap(({ cell }) => cell?.result === "OK" ? [cell.raw] : []);
+    return {
+      field, cells,
+      different: new Set(values).size > 1,
+      changed: cells.some(cell => cell.changed),
+      failed: cells.some(({ cell }) => cell && cell.result !== "OK"),
+    };
+  });
+  return { columns, rows };
 }
