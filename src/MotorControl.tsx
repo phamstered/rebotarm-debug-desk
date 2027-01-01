@@ -1,6 +1,7 @@
 import { currentPositionDraft } from "./motorControlLogic";
 import { MotorArrivalTracker, hasArrivalTarget, type ArrivalState, type ArrivalFeedback } from "./motorArrivalLogic";
 import { MotorFaultRecovery, recoveryAvailable } from "./MotorFaultRecovery";
+import { MotorParameters } from "./MotorParameters";
 import { MotorJointTable } from "./MotorJointTable";
 import { TerminalLink } from "./TerminalLink";
 import "./motorTable.css";
@@ -43,6 +44,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
   const [armed, setArmed] = useState(false), [supportConfirmed, setSupportConfirmed] = useState(false), [showConfiguration, setShowConfiguration] = useState(false);
   const [streaming, setStreaming] = useState(false), [pending, setPending] = useState<Pending>(null), [stopRequested, setStopRequested] = useState(false);
   const [capabilities, setCapabilities] = useState<MotorControlCapabilities | null>(null), [capabilityError, setCapabilityError] = useState("");
+  const [parameterSession, setParameterSession] = useState(0);
   const [legacyConfirmed, setLegacyConfirmed] = useState(false);
   const [targetDirty, setTargetDirty] = useState(false);
   const [leaseHold, setLeaseHold] = useState(false);
@@ -228,6 +230,7 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
   useEffect(() => bridge.onMessage(message => {
     if (message.motor_control) acceptCapabilities(message.motor_control, message.op === "motor_capabilities");
     if (message.op === "disconnected") {
+      setParameterSession(value => value + 1);
       modeEvidenceRef.current = "";
       ++operationRef.current; stopTimer(); setArmed(false); setSupportConfirmed(false); setLegacyConfirmed(false); setOperation(null); callbackRef.current(false);
       reconnectStopRef.current = true; stopProofRef.current = null; setStopRequested(true);
@@ -522,6 +525,9 @@ export function MotorControl({ bridge, jointState, urdfXml = "", status, statusT
       </div>}
       {showConfiguration && <div className="motor-mode-confirmation"><strong>{drive === "MIT" ? "恢复整组 MIT（7 轴）：" : "应用至 "}{motors.slice(0, 7).flatMap((row, i) => (drive === "MIT" || row.enabled) ? [jointState?.name?.[i] ?? jointLabel(i)] : []).join("、")}</strong><p>{actualDriveMode(capabilities, configurationMask)} → {drive}；申请期间会关闭输出，并逐轴写入、读回模式。</p><label className="arm-check"><input type="checkbox" aria-label="现场支撑确认" checked={supportConfirmed} disabled={busy} onChange={event => setSupportConfirmed(event.target.checked)} />已支撑机械臂，确认失能及模式切换不会造成跌落</label><ActionButton disabled={busy || !supportConfirmed} onClick={() => void applyMode()}>确认应用驱动模式</ActionButton><ActionButton disabled={busy} onClick={() => setShowConfiguration(false)}>取消</ActionButton></div>}
     </section>
+    <MotorParameters key={[parameterSession, commandTopic, capabilities?.source_id, capabilities?.boot_id].join("/")}
+      bridge={bridge} caps={capabilities} busy={!active || busy || leaseHold}
+      unavailable={legacyConfirmed ? "当前 Bridge 缺少七轴参数接口" : capabilityError} />
     <MotorJointTable motors={motors} jointState={jointState} ranges={targetRanges} posVel={drive === "POS_VEL"} hold={mode === 0}
       selectionLocked={selectionLocked} targetLocked={targetLocked} selectionChanged={selectionChanged}
       velocityLimits={velocityLimits} batchVelocity={batchVelocity}

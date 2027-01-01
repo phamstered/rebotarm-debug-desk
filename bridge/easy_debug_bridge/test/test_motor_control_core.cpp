@@ -1,3 +1,6 @@
+#ifdef NDEBUG
+#undef NDEBUG  // Run host assertions in Release colcon tests too.
+#endif
 #include "easy_debug_bridge/motor_control_core.hpp"
 #include "motor_delivery_checks.hpp"
 #include <cassert>
@@ -11,6 +14,7 @@ static Status fixture() {
   s.control_modes.fill(mit); s.velocity_limit_max.fill(2); s.position_min.fill(-3); s.position_max.fill(3);
   return s;
 }
+#include "motor_parameters_checks.hpp"
 static void check_command_stream() {
   const auto start = Clock::now(); Cache cache; auto status = fixture();
   status.control_modes[0] = pos_vel; status.owner_source_id = 55;
@@ -116,6 +120,7 @@ static void check_expired_lease_hold() {
   assert(!lease_expiry_hold(cache,command,now+std::chrono::seconds(2)));
 }
 int main() {
+  check_parameter_scan();
   {
     const auto now = Clock::now();
     Cache c;

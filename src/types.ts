@@ -1,6 +1,13 @@
 export type MotorDriveMode = "UNKNOWN" | "MIT" | "POS_VEL";
 /** Runtime firmware evidence, never inferred from a requested drive mode. */
+export type MotorParameterWire = {
+  snapshot_id: string; boot_id: string; control_epoch: number; command_sequence: number;
+  duration_ms: number; register_ids: number[];
+  motors: { joint: number; results: number[]; raw_values: number[] }[];
+};
 export type MotorControlCapabilities = {
+  parameters_supported?: boolean;
+  parameters_available?: boolean;
   supported: boolean; fresh: boolean; reason: string; age_ms: number;
   protocol_version: number; /* 3 adds drive fault recovery; 4 adds masked MIT, with the same status layout. */ boot_id: string; control_epoch: number;
   source_id: string; owner_source_id: string; lease_id: number;
@@ -313,6 +320,8 @@ export type BridgeEnvelope = {
   split_resources?: boolean;
   ready?: boolean;
   motor_control?: MotorControlCapabilities;
+  motor_parameters?: MotorParameterWire;
+  motor_parameters_supported?: boolean;
   motor_control_supported?: boolean;
   control_mode?: MotorDriveMode;
   boot_id?: string;

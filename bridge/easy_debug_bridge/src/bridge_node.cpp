@@ -1013,6 +1013,7 @@ class BridgeNode : public rclcpp::Node {
                      EASY_DEBUG_BRIDGE_BUILD_ID + "\",\"ros_distro\":\"humble\",\"delivery_stats_supported\":true,\"motion_observation_supported\":true,\"rgbd_subscription_id_supported\":true,\"controllers_info_supported\":" +
                      (controller_registry_->supported() ? "true" : "false") +
                      ",\"topic_unsubscribe_supported\":true,\"motor_control_supported\":" + (motor_control_->supported() ? "true" : "false") +
+                     ",\"motor_parameters_supported\":" + (motor_control_->parameters_supported() ? "true" : "false") +
                      ",\"joint4_task_supported\":" + (joint4_calibration_->supported() ? "true" : "false") +
                      ",\"identification_action_version\":" + (identification_supported() ? "2" : "0") +
                      ",\"trajectory_task_supported\":" + (position_motion_->trajectory_supported() ? "true" : "false") +
@@ -1086,7 +1087,7 @@ class BridgeNode : public rclcpp::Node {
         subscribe_rgbd(session, request, request_id);
       } else if (op == "unsubscribe_rgbd") {
         unsubscribe_rgbd(session, request_id);
-      } else if (motor_v2 || op == "motor_capabilities") {
+      } else if (motor_v2 || op == "motor_capabilities" || op == "motor_parameters") {
         const std::weak_ptr<WebSocketSession> weak=session;
         motor_control_->request(session->id(), request, [weak](const std::string &reply, easy_debug_bridge::motor_delivery::Time generated) { if (const auto target=weak.lock()) target->send_motor(reply, generated); },
           [this,motor_generation] { return motor_stop_generation_.load() == motor_generation; });

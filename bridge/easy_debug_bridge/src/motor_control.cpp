@@ -18,6 +18,11 @@
 #include <microros_stm32h723_bridge/msg/joint_command_v2.hpp>
 #include <microros_stm32h723_bridge/msg/motor_control_status.hpp>
 #include <microros_stm32h723_bridge/srv/motor_control.hpp>
+#if __has_include(<microros_stm32h723_bridge/srv/read_motor_parameters.hpp>)
+#define EASY_DEBUG_HAS_MOTOR_PARAMETERS 1
+#include <microros_stm32h723_bridge/srv/read_motor_parameters.hpp>
+#include "easy_debug_bridge/motor_parameters_core.hpp"
+#endif
 #endif
 
 namespace easy_debug_bridge {
@@ -106,6 +111,20 @@ struct MotorControl::Impl {
   rclcpp::Publisher<CommandMessage>::SharedPtr publisher;
   std::optional<int64_t> service_request;
 #endif
+#ifdef EASY_DEBUG_HAS_MOTOR_PARAMETERS
+  using ParameterService = microros_stm32h723_bridge::srv::ReadMotorParameters;
+  using ParameterClient = rclcpp::Client<ParameterService>;
+  struct Reading {
+    uint64_t owner;
+    std::string id;
+    Send send;
+    motor_parameters::Scan scan;
+    Time next;
+    std::optional<ParameterClient::FutureAndRequestId> future;
+  };
+  ParameterClient::SharedPtr parameter_client;
+  std::optional<Reading> reading;
+#endif
   Impl(rclcpp::Node &n, const std::string &topic, Disable d, Sequence q, SyncSequence sync, Safety s)
       : node(n), disable_output(std::move(d)), next_sequence(std::move(q)), sync_sequence(std::move(sync)), safety(std::move(s)) {
     group = node.create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
@@ -115,6 +134,9 @@ struct MotorControl::Impl {
     const auto qos = rclcpp::QoS(10).best_effort().durability_volatile();
     publisher = node.create_publisher<CommandMessage>(topic + "_v2", qos);
     client = node.create_client<Service>(prefix + "motor_control", rmw_qos_profile_services_default, group);
+#ifdef EASY_DEBUG_HAS_MOTOR_PARAMETERS
+    parameter_client = node.create_client<ParameterService>(prefix + "read_motor_parameters", rmw_qos_profile_services_default, group);
+#endif
     rclcpp::SubscriptionOptions options; options.callback_group = group;
     subscription = node.create_subscription<StatusMessage>(prefix + "motor_control_status",
       rclcpp::QoS(1).best_effort().durability_volatile(),
@@ -169,7 +191,13 @@ struct MotorControl::Impl {
         !cache.seen ? "未发现 V2 固件能力，仅支持旧 MIT" : !fresh ? "V2 固件状态缺失或过期" :
         !s.pos_vel_supported_mask ? "固件尚未开放通过台架验证的 POS_VEL 关节" : "";
     std::ostringstream out;
-    out << "{\"supported\":" << (cache.seen && compiled() ? "true" : "false") << ",\"fresh\":" << (fresh ? "true" : "false")
+#ifdef EASY_DEBUG_HAS_MOTOR_PARAMETERS
+    out << "{\"parameters_supported\":true,\"parameters_available\":"
+        << (parameter_client->service_is_ready() ? "true," : "false,");
+#else
+    out << "{\"parameters_supported\":false,\"parameters_available\":false,";
+#endif
+    out << "\"supported\":" << (cache.seen && compiled() ? "true" : "false") << ",\"fresh\":" << (fresh ? "true" : "false")
         << ",\"reason\":" << quote(reason) << ",\"age_ms\":" << age << ",\"protocol_version\":" << unsigned(s.protocol_version)
         << ",\"boot_id\":" << quote(std::to_string(s.boot_id)) << ",\"control_epoch\":" << s.control_epoch
         << ",\"source_id\":" << quote(std::to_string(source(owner))) << ",\"owner_source_id\":" << quote(std::to_string(s.owner_source_id))
@@ -185,7 +213,66 @@ struct MotorControl::Impl {
         << ",\"reject_code\":" << s.reject_code << ",\"stamp_ns\":" << quote(std::to_string(s.stamp_ns)) << '}';
     return out.str();
   }
+#ifdef EASY_DEBUG_HAS_MOTOR_PARAMETERS
+  // Independent from the control transaction. Failure or cancellation of a
+  // diagnostic must never issue DISABLE, acquire a lease, or stop a task.
+  void end_parameters(const std::string &reason, bool notify = true) {
+    if (!reading) return;
+    if (reading->future) parameter_client->remove_pending_request(reading->future->request_id);
+    if (notify) enqueue(reading->owner, reading->send, error(reading->id, reason));
+    reading.reset();
+  }
+  void check_parameters(Time now) const {
+    if (stop_barrier || pending || stream_owner)
+      throw std::runtime_error("控制操作尚未结束，请等待七轴失能后再读取");
+    reading->scan.check(cache, now);
+  }
+  void read_parameters(uint64_t owner, const std::string &id, const Send &send, Time now) {
+    if (reading) throw std::runtime_error("正在读取七轴参数，请等待本次采集完成");
+    if (!parameter_client->service_is_ready())
+      throw std::runtime_error("未发现 read_motor_parameters 服务，请检查 STM32 固件和 micro-ROS 连接");
+    std::random_device random;
+    uint64_t nonce;
+    do { nonce = (uint64_t(random()) << 32u) | random(); } while (!nonce);
+    const auto &s = cache.status;
+    reading.emplace(Reading{owner, id, send, {nonce, s.boot_id, s.control_epoch, s.last_command_sequence, now}, now, {}});
+    tick_parameters(now);
+  }
+  void tick_parameters(Time now) {
+    if (!reading) return;
+    try {
+      check_parameters(now);
+      auto &r = *reading;
+      if (r.future) {
+        if (now >= r.next) throw std::runtime_error("固件参数服务响应超时");
+        if (r.future->wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
+        const auto result = r.future->get();
+        r.future.reset();
+        if (r.scan.accept(*result)) {
+          enqueue(r.owner, r.send, "{\"op\":\"motor_parameters\",\"request_id\":" + quote(r.id)
+              + ",\"motor_parameters\":" + r.scan.json() + "}");
+          reading.reset();
+          return;
+        }
+        r.next = result->state == ParameterService::Response::PENDING ?
+            now + std::chrono::milliseconds(80) : now;
+      }
+      if (now < r.next) return;
+      auto request = std::make_shared<ParameterService::Request>();
+      request->snapshot_id = r.scan.snapshot_id;
+      request->boot_id = r.scan.boot_id;
+      request->control_epoch = r.scan.epoch;
+      request->command_sequence = r.scan.sequence;
+      request->page = r.scan.page;
+      r.future.emplace(parameter_client->async_send_request(request));
+      r.next = now + std::chrono::seconds(1);
+    } catch (const std::exception &e) { end_parameters(e.what()); }
+  }
+#endif
   void revoke(const std::string &reason) {
+#ifdef EASY_DEBUG_HAS_MOTOR_PARAMETERS
+    end_parameters("控制状态已变化，已取消参数读取");
+#endif
     ++generation; stream_owner = 0; waiting_first_frame = false; stream.clear();
 #ifdef EASY_DEBUG_HAS_MOTOR_V2
     if (service_request) { client->remove_pending_request(*service_request); service_request.reset(); }
@@ -311,6 +398,9 @@ struct MotorControl::Impl {
       } catch (const std::exception &e) { stop(std::string("V2 操作中止：") + e.what()); }
     }
 #endif
+#ifdef EASY_DEBUG_HAS_MOTOR_PARAMETERS
+    tick_parameters(now);
+#endif
     if (cache.seen && now - last_broadcast >= std::chrono::milliseconds(100)) {
       last_broadcast = now;
       for (const auto &entry : connections) enqueue(entry.first, entry.second.send,
@@ -323,6 +413,13 @@ MotorControl::MotorControl(rclcpp::Node &node, const std::string &topic, Disable
     : impl_(std::make_unique<Impl>(node, topic, std::move(d), std::move(q), std::move(sync), std::move(s))) {}
 MotorControl::~MotorControl() = default;
 bool MotorControl::supported() const { return Impl::compiled(); }
+bool MotorControl::parameters_supported() const {
+#ifdef EASY_DEBUG_HAS_MOTOR_PARAMETERS
+  return true;
+#else
+  return false;
+#endif
+}
 motor_v2::Cache MotorControl::snapshot() const {
   std::lock_guard<std::mutex> lock(impl_->mutex);
   auto result = impl_->cache;
@@ -356,6 +453,9 @@ void MotorControl::disconnected(uint64_t owner) {
   if (found == impl_->connections.end()) return;
   if ((impl_->pending && impl_->pending->owner == owner) || impl_->stream_owner == owner ||
       (impl_->cache.have && impl_->cache.status.owner_source_id == found->second.source)) impl_->stop("控制连接已断开，已请求 DISABLE");
+#ifdef EASY_DEBUG_HAS_MOTOR_PARAMETERS
+  if (impl_->reading && impl_->reading->owner == owner) impl_->end_parameters("", false);
+#endif
   impl_->connections.erase(found);
   impl_->replies.erase(owner);
 }
@@ -377,6 +477,16 @@ void MotorControl::request(uint64_t owner, const Tree &request, Send send, std::
       lock.unlock(); send(json, now); return;
     }
     if (!current()) throw std::runtime_error("较早的 Motor 请求已被 DISABLE 撤销");
+    if (op == "motor_parameters") {
+      fields(request, {"op", "request_id"});
+      if (id.empty()) throw std::runtime_error("读取参数需要 request_id");
+#ifdef EASY_DEBUG_HAS_MOTOR_PARAMETERS
+      impl_->read_parameters(owner, id, send, now);
+      return;
+#else
+      throw std::runtime_error("当前 Bridge 未编入 ReadMotorParameters 接口");
+#endif
+    }
     if (!Impl::compiled()) throw std::runtime_error("当前 Bridge 未构建 V2 支持，旧 MIT 可继续使用");
     if (request.get<std::string>("confirmation", "") != "ARMED") throw std::runtime_error("控制面板尚未安全确认");
     const auto boot = integer(request, "boot_id", UINT64_MAX);

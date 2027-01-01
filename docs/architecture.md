@@ -142,6 +142,14 @@ Bridge 将 WebSocket 请求排队到 ROS executor 的互斥回调组，管理全
 
 `start_arm_mode` 的 `moveit` 操作通过固定原生 SSH 命令启动真实 `real_move_group.launch.py`。Trajectory 使用同一规划器管理逻辑；Mac 不加入 DDS，WebView 不提交任意 shell 命令。原生 helper 在目标域核验 Action、参数与 Planning Scene 服务，保存本应用创建的进程身份。arm 模式互斥锁覆盖规划器启动与退出，DISABLE 后才清理受管理规划器；外部规划器只读探测并复用。日志沿用本机会话游标与 SSH 路径，不改变 WebSocket 协议、Bridge 构建 ID 或运动执行白名单。
 
+## 七轴电机参数快照
+
+Motor 页通过当前共享连接发起一次 `motor_parameters` 请求。Bridge 在 `MotorControl` 的互斥回调组上使用独立的异步客户端，基于新鲜 `MotorControlStatus` 生成一次性快照标识。请求按 `command_topic` 的父命名空间定位 `read_motor_parameters`，与模式切换、控制租约和周期指令分离。该路径不需要解锁运动、不持有控制权，也不发布 DISABLE。
+
+配套的 [ROS 2 包](https://github.com/phamstered/rebotarm-ros2-stack/blob/main/docs/motor-control-v2.md)提供 `ReadMotorParameters.srv`，由[普通七轴固件](https://github.com/phamstered/rebotarm-executor/blob/main/docs/ros2-interface.md)在确认真实失能反馈后执行固定 CAN 读取。Bridge 等待整轮完成再取七页，只向发起窗口返回完整、同一身份的快照。服务超时、断开、身份变化或控制抢占时不再轮询。固件独立执行截止时间与抢占检查。
+
+先构建并加载包含新服务的 ROS 2 overlay，再构建 Bridge。旧 overlay 仍可编译 Bridge，参数能力会显示为不可用。安装新版桌面端或 Bridge 不会自动更新 STM32。桌面端仅保留当前连接的最近两次结果，显式导出走已有的本机诊断 JSON 保存接口。
+
 ## STM32 原始关节反馈
 
 两条路径任选其一，桌面、硬件插件和 TF 转发继续使用同一个标准话题。
